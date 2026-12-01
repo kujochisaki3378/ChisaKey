@@ -1,0 +1,310 @@
+package com.padkeyext.data.symbol
+
+import android.content.Context
+import android.util.Log
+import com.padkeyext.data.db.SymbolUsageEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import java.io.BufferedReader
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.util.zip.GZIPInputStream
+
+/**
+ * In-memory index over gzipped assets/emoji_dict.bin and assets/kaomoji_dict.bin.
+ */
+object SymbolAssetsIndex {
+
+    private const val TAG = "PadKeyExtSymAssets"
+    private const val EMOJI_ASSET = "emoji_dict.bin"
+    private const val KAOMOJI_ASSET = "kaomoji_dict.bin"
+
+    private val loadLock = Any()
+
+    @Volatile
+    private var emojiLoaded = false
+
+    @Volatile
+    private var kaomojiLoaded = false
+
+    @Volatile
+    var emojiEntries: List<SymbolEntry> = emptyList()
+        private set
+
+    @Volatile
+    var kaomojiEntries: List<SymbolEntry> = emptyList()
+        private set
+
+    @Volatile
+    private var bySymbolMap: Map<String, SymbolEntry> = emptyMap()
+
+    @Volatile
+    private var pinyinToEmojiMap: Map<String, SymbolEntry> = emptyMap()
+
+    private val _emojiCount = MutableStateFlow(0)
+    val emojiCount: StateFlow<Int> = _emojiCount.asStateFlow()
+
+    private val _kaomojiCount = MutableStateFlow(0)
+    val kaomojiCount: StateFlow<Int> = _kaomojiCount.asStateFlow()
+
+    private val preferredPinyinEmojis: Map<String, String> = mapOf(
+        "kaixin" to "😊",
+        "xiaolian" to "😊",
+        "xiaoku" to "😂",
+        "weixiao" to "🙂",
+        "goutou" to "🐶",
+        "duihao" to "✅",
+        "cuohao" to "❌",
+        "aixin" to "❤️",
+        "jiayou" to "💪",
+        "dianzan" to "👍",
+        "zan" to "👍",
+        "daku" to "😭"
+    )
+
+    suspend fun ensureLoaded(context: Context) {
+        if (emojiLoaded && kaomojiLoaded) return
+        withContext(Dispatchers.IO) {
+            synchronized(loadLock) {
+                if (!emojiLoaded) {
+                    try {
+                        val count = context.assets.open(EMOJI_ASSET).use { loadEmojiFromStream(it) }
+                        _emojiCount.value = count
+                        Log.i(TAG, "Loaded $count emoji entries")
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed to load $EMOJI_ASSET", e)
+                    }
+                }
+                if (!kaomojiLoaded) {
+                    try {
+                        val count = context.assets.open(KAOMOJI_ASSET).use { loadKaomojiFromStream(it) }
+                        _kaomojiCount.value = count
+                        Log.i(TAG, "Loaded $count kaomoji entries")
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed to load $KAOMOJI_ASSET", e)
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun loadEmojiFromStreamForTest(inputStream: InputStream) {
+        synchronized(loadLock) {
+            _emojiCount.value = loadEmojiFromStream(inputStream)
+        }
+    }
+
+    internal fun loadKaomojiFromStreamForTest(inputStream: InputStream) {
+        synchronized(loadLock) {
+            _kaomojiCount.value = loadKaomojiFromStream(inputStream)
+        }
+    }
+
+    private fun loadEmojiFromStream(raw: InputStream): Int {
+        val list = ArrayList<SymbolEntry>(360)
+        GZIPInputStream(raw).use { gz ->
+            BufferedReader(InputStreamReader(gz, Charsets.UTF_8)).use { reader ->
+                var line = reader.readLine()
+                while (line != null) {
+                    val cols = line.split('\t')
+                    if (cols.size >= 2) {
+                        val emoji = cols[0].trim()
+                        val name = cols[1].trim()
+                        val aliases = cols.getOrNull(2)
+                            ?.split(',')
+                            ?.map { it.trim().lowercase() }
+                            ?.filter { it.isNotEmpty() }
+                            ?: emptyList()
+                        if (emoji.isNotEmpty()) {
+                            list.add(
+                                SymbolEntry(
+                                    symbol = emoji,
+                                    name = name.ifEmpty { emoji },
+                                    category = SymbolRepository.CAT_EMOJI,
+                                    aliases = aliases
+                                )
+                            )
+                        }
+                    }
+                    line = reader.readLine()
+                }
+            }
+        }
+        emojiEntries = list
+        emojiLoaded = true
+        rebuildLookupMaps()
+        return list.size
+    }
+
+    private fun loadKaomojiFromStream(raw: InputStream): Int {
+        val list = ArrayList<SymbolEntry>(220)
+        GZIPInputStream(raw).use { gz ->
+            BufferedReader(InputStreamReader(gz, Charsets.UTF_8)).use { reader ->
+                var line = reader.readLine()
+                while (line != null) {
+                    val cols = line.split('\t')
+                    if (cols.size >= 2) {
+                        val value = unescapeValue(cols[0])
+                        val label = cols[1].trim()
+                        val aliases = cols.getOrNull(2)
+                            ?.split(',')
+                            ?.map { it.trim().lowercase() }
+                            ?.filter { it.isNotEmpty() }
+                            ?: emptyList()
+                        if (value.isNotEmpty()) {
+                            list.add(
+                                SymbolEntry(
+                                    symbol = value,
+                                    name = label.ifEmpty { value.lineSequence().firstOrNull().orEmpty() },
+                                    category = SymbolRepository.CAT_KAOMOJI,
+                                    aliases = aliases
+                                )
+                            )
+                        }
+                    }
+                    line = reader.readLine()
+                }
+            }
+        }
+        kaomojiEntries = list
+        kaomojiLoaded = true
+        rebuildLookupMaps()
+        return list.size
+    }
+
+    private fun rebuildLookupMaps() {
+        val symMap = HashMap<String, SymbolEntry>(emojiEntries.size + kaomojiEntries.size + 16)
+        for (e in emojiEntries) symMap[e.symbol] = e
+        for (k in kaomojiEntries) symMap.putIfAbsent(k.symbol, k)
+        bySymbolMap = symMap
+
+        val pyMap = HashMap<String, SymbolEntry>(emojiEntries.size * 2)
+        for (e in emojiEntries) {
+            val primaryAlias = e.aliases.firstOrNull()
+            if (primaryAlias != null && (primaryAlias.length >= 3 || primaryAlias in setOf("ok", "ku", "nu", "tu", "yu"))) {
+                pyMap.putIfAbsent(primaryAlias, e)
+            }
+        }
+        for (e in emojiEntries) {
+            for (alias in e.aliases) {
+                if ((alias.length >= 3 || alias in setOf("ok", "ku", "nu", "tu", "yu")) && alias.all { it in 'a'..'z' }) {
+                    pyMap.putIfAbsent(alias, e)
+                }
+            }
+        }
+        for ((py, sym) in preferredPinyinEmojis) {
+            symMap[sym]?.let { pyMap[py] = it }
+        }
+        pinyinToEmojiMap = pyMap
+    }
+
+    private fun unescapeValue(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val c = raw[i]
+            if (c == '\\' && i + 1 < raw.length) {
+                when (val next = raw[i + 1]) {
+                    'n' -> { sb.append('\n'); i += 2 }
+                    't' -> { sb.append('\t'); i += 2 }
+                    '\\' -> { sb.append('\\'); i += 2 }
+                    else -> { sb.append(c).append(next); i += 2 }
+                }
+            } else {
+                sb.append(c)
+                i++
+            }
+        }
+        return sb.toString()
+    }
+
+    fun lookupBySymbol(symbol: String): SymbolEntry? = bySymbolMap[symbol]
+
+    fun matchEmojiForPinyin(cleanPinyin: String): SymbolEntry? {
+        if (cleanPinyin.length < 2) return null
+        return pinyinToEmojiMap[cleanPinyin.lowercase()]
+    }
+
+    fun searchEmoji(
+        query: String,
+        usageMap: Map<String, SymbolUsageEntity>,
+        now: Long = System.currentTimeMillis(),
+        limit: Int = 24
+    ): List<SymbolEntry> {
+        return searchEntries(emojiEntries, query, usageMap, now, limit)
+    }
+
+    fun searchKaomoji(
+        query: String,
+        usageMap: Map<String, SymbolUsageEntity>,
+        now: Long = System.currentTimeMillis(),
+        limit: Int = 24
+    ): List<SymbolEntry> {
+        val merged = CustomLexiconStore.mergeKaomojiEntries(kaomojiEntries)
+        return searchEntries(merged, query, usageMap, now, limit)
+    }
+
+    fun searchEntries(
+        source: List<SymbolEntry>,
+        query: String,
+        usageMap: Map<String, SymbolUsageEntity>,
+        now: Long = System.currentTimeMillis(),
+        limit: Int = 32
+    ): List<SymbolEntry> {
+        if (source.isEmpty()) return emptyList()
+        val trimmed = query.trim().lowercase()
+        val noSpaces = trimmed.replace(" ", "")
+
+        if (trimmed.isEmpty()) {
+            return source.sortedWith(
+                compareByDescending<SymbolEntry> { entry ->
+                    val u = usageMap[entry.symbol]
+                    if (u != null) SymbolRepository.frecencyScore(u.useCount, u.lastUsedAt, now) else 0.0
+                }
+            ).take(limit)
+        }
+
+        return source.mapNotNull { entry ->
+            val matchScore = scoreEntry(entry, trimmed, noSpaces)
+            if (matchScore <= 0.0) return@mapNotNull null
+            val u = usageMap[entry.symbol]
+            val frecency = if (u != null) SymbolRepository.frecencyScore(u.useCount, u.lastUsedAt, now) else 0.0
+            entry to (matchScore + frecency * 35.0)
+        }.sortedByDescending { it.second }
+            .take(limit)
+            .map { it.first }
+    }
+
+    private fun scoreEntry(entry: SymbolEntry, rawLower: String, noSpaces: String): Double {
+        val primaryAlias = entry.aliases.getOrNull(0)
+        val primaryInitials = entry.aliases.getOrNull(1)
+        if (entry.symbol.equals(rawLower, ignoreCase = true) ||
+            entry.name.equals(rawLower, ignoreCase = true) ||
+            (primaryAlias != null && primaryAlias.equals(noSpaces, ignoreCase = true)) ||
+            (primaryInitials != null && primaryInitials.equals(noSpaces, ignoreCase = true))
+        ) {
+            return 1100.0
+        }
+        if (entry.aliases.any { it.equals(noSpaces, ignoreCase = true) }) {
+            return 1000.0
+        }
+        if (entry.name.lowercase().startsWith(rawLower) ||
+            (primaryAlias != null && primaryAlias.startsWith(noSpaces, ignoreCase = true)) ||
+            (primaryInitials != null && primaryInitials.startsWith(noSpaces, ignoreCase = true))
+        ) {
+            return 650.0
+        }
+        if (entry.aliases.any { it.startsWith(noSpaces, ignoreCase = true) }) {
+            return 600.0
+        }
+        if (entry.name.contains(rawLower, ignoreCase = true) ||
+            entry.aliases.any { it.contains(noSpaces, ignoreCase = true) }
+        ) {
+            return 250.0
+        }
+        return 0.0
+    }
+}

@@ -1,0 +1,31 @@
+name: 功能建议
+description: 提出新交互想法、快捷键建议或平板/物理键盘体验改进
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: 建议归属模块
+      options:
+        - 平板触控（拇指热区 / 微触控 / 选区手势）
+        - 实体外接键盘（悬浮条 / 快捷键 / 学术符号）
+        - 词库与输入引擎（中 / 英 / 日 / 排版规则）
+        - 客制化界面（主题 / 顶栏 / 底栏 / 布局）
+        - 手机端体验 / 多设备同步 / 其他
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你遇到的痛点是什么？
+      placeholder: 例如：横屏用右手单手操作时，某个按钮够不到…
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 你期望的解决方案
+      placeholder: 描述你理想中的交互或设置开关，方便的话可以贴草图/参考截图。
+    validations:
+      required: true

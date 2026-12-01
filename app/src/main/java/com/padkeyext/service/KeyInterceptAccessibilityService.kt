@@ -1,0 +1,770 @@
+package com.padkeyext.service
+
+import android.accessibilityservice.AccessibilityService
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Intent
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.KeyEvent
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Toast
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import com.padkeyext.data.db.AppDatabase
+import com.padkeyext.data.db.ClipEntity
+import com.padkeyext.data.db.SymbolUsageEntity
+import com.padkeyext.data.prefs.AppPrefs
+import com.padkeyext.data.symbol.RadicalDictIndex
+import com.padkeyext.data.symbol.SymbolRepository
+import com.padkeyext.ime.PadKeyImeService
+import com.padkeyext.model.ClipPreviewItem
+import com.padkeyext.model.OverlayUiState
+import com.padkeyext.model.PanelMode
+import com.padkeyext.model.formatRelativeTime
+import com.padkeyext.overlay.OverlayWindowManager
+import com.padkeyext.ui.overlay.OverlayCallbacks
+import com.padkeyext.ui.overlay.OverlayPanel
+import com.padkeyext.ui.overlay.computeSymbolColumns
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/**
+ * Core AccessibilityService:
+ * - Customizable global shortcuts + per-app ignore list + Paste Stack (Alt+Q).
+ * - Sensitive clipboard filtering (EXTRA_IS_SENSITIVE + ignored packages).
+ * - Touch/stylus + pure keyboard dual interaction in non-focusable Compose overlay.
+ * - Full 132K+ radical-pinyin search with tone-marked pinyin + Frecency learning.
+ */
+class KeyInterceptAccessibilityService : AccessibilityService() {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private lateinit var overlayWindowManager: OverlayWindowManager
+    private lateinit var clipboardManager: ClipboardManager
+    private lateinit var database: AppDatabase
+
+    private val _uiState = MutableStateFlow(OverlayUiState())
+    private var cachedFocusNode: AccessibilityNodeInfo? = null
+    private val swallowedKeyCodes = mutableSetOf<Int>()
+    private val pasteQueue = mutableListOf<ClipEntity>()
+
+    @Volatile
+    private var currentForegroundPackage: String? = null
+
+    @Volatile
+    private var cachedClips: List<ClipEntity> = emptyList()
+
+    @Volatile
+    private var cachedSymbolUsage: Map<String, SymbolUsageEntity> = emptyMap()
+
+    @Volatile
+    private var isInternalClipboardWrite = false
+
+    private val overlayCallbacks = OverlayCallbacks(
+        onClose = { closePanel() },
+        onSwitchMode = { targetMode -> openOrSwitchPanel(targetMode) },
+        onSelectClipTab = { tabIdx -> selectClipboardTab(tabIdx) },
+        onSelectClip = { index, cleanPaste -> commitClipboardAt(index, cleanPaste) },
+        onTogglePinClip = { id -> togglePinClipById(id) },
+        onDeleteClip = { id -> deleteClipById(id) },
+        onToggleQueueClip = { id -> toggleQueueClipById(id) },
+        onPasteNextQueue = { pasteNextFromQueue() },
+        onSelectSymbolTab = { tabIdx -> updateSymbolFilter(_uiState.value.query, tabIdx) },
+        onSelectSymbol = { symbol ->
+            recordSymbolUsageAsync(symbol)
+            commitText(symbol)
+        },
+        onDragMove = { dxPx, dyPx ->
+            overlayWindowManager.moveBy(dxPx, dyPx)
+        },
+        onDragEnd = {
+            overlayWindowManager.saveCurrentPosition()
+        },
+        onResizeDelta = { dWidthDp, dHeightDp ->
+            _uiState.update { state ->
+                val newW = (state.overlayWidthDp + dWidthDp)
+                    .coerceIn(AppPrefs.MIN_OVERLAY_WIDTH_DP, AppPrefs.MAX_OVERLAY_WIDTH_DP)
+                val newH = (state.overlayHeightDp + dHeightDp)
+                    .coerceIn(AppPrefs.MIN_OVERLAY_HEIGHT_DP, AppPrefs.MAX_OVERLAY_HEIGHT_DP)
+                state.copy(overlayWidthDp = newW, overlayHeightDp = newH)
+            }
+        },
+        onResizeEnd = {
+            val st = _uiState.value
+            AppPrefs.setOverlaySize(st.overlayWidthDp, st.overlayHeightDp)
+        },
+        onResetBounds = {
+            overlayWindowManager.resetPosition()
+            _uiState.update {
+                it.copy(
+                    overlayWidthDp = AppPrefs.DEFAULT_OVERLAY_WIDTH_DP,
+                    overlayHeightDp = AppPrefs.DEFAULT_OVERLAY_HEIGHT_DP
+                )
+            }
+        }
+    )
+
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
+        if (isInternalClipboardWrite) {
+            isInternalClipboardWrite = false
+            return@OnPrimaryClipChangedListener
+        }
+        captureLiveClipboardAsync()
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        _isRunning.value = true
+        AppPrefs.init(applicationContext)
+        overlayWindowManager = OverlayWindowManager(this)
+        clipboardManager = getSystemService(ClipboardManager::class.java)
+        database = AppDatabase.getInstance(applicationContext)
+
+        try {
+            clipboardManager.addPrimaryClipChangedListener(clipListener)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to register clip listener", e)
+        }
+
+        serviceScope.launch {
+            RadicalDictIndex.ensureLoaded(applicationContext)
+            seedDatabaseIfEmpty()
+            refreshCachesFromDb()
+            captureLiveClipboardInternal()
+            database.clipDao().observeAllClips().collect { clips ->
+                cachedClips = clips
+            }
+        }
+        Log.i(TAG, "KeyInterceptAccessibilityService connected (Stage 6)")
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null) return
+
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            event.packageName?.toString()?.takeIf { it.isNotBlank() }?.let { pkg ->
+                if (pkg != packageName) {
+                    currentForegroundPackage = pkg
+                }
+            }
+        }
+
+        if (_uiState.value.mode == PanelMode.NONE &&
+            (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
+                event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED ||
+                event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED)
+        ) {
+            event.source?.let { node ->
+                if (TextInjector.isDirectlyEditable(node)) {
+                    cachedFocusNode = node
+                }
+            }
+        }
+    }
+
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        val currentMode = _uiState.value.mode
+        if (currentMode == PanelMode.NONE && PadKeyImeService.isSessionActive) {
+            return false
+        }
+
+        if (event.action == KeyEvent.ACTION_UP) {
+            if (swallowedKeyCodes.remove(event.keyCode)) {
+                return true
+            }
+            if (currentMode != PanelMode.NONE && !isModifierKey(event.keyCode)) {
+                return true
+            }
+            return false
+        }
+
+        if (event.action != KeyEvent.ACTION_DOWN) {
+            return currentMode != PanelMode.NONE && !isModifierKey(event.keyCode)
+        }
+
+        val settings = AppPrefs.settings.value
+
+        // 1. Panel closed: obey ignored apps, check global hotkeys & Alt+Q sequential paste
+        if (currentMode == PanelMode.NONE) {
+            val fgPkg = currentForegroundPackage
+            if (fgPkg != null && fgPkg in settings.ignoredPackages) {
+                return false
+            }
+
+            if (event.repeatCount == 0) {
+                if (settings.clipboardHotkey.matches(event)) {
+                    swallowedKeyCodes.add(event.keyCode)
+                    openOrSwitchPanel(PanelMode.CLIPBOARD)
+                    return true
+                }
+                if (settings.symbolHotkey.matches(event)) {
+                    swallowedKeyCodes.add(event.keyCode)
+                    openOrSwitchPanel(PanelMode.SYMBOL)
+                    return true
+                }
+                if (pasteQueue.isNotEmpty() && event.isAltPressed && !event.isCtrlPressed &&
+                    !event.isShiftPressed && event.keyCode == KeyEvent.KEYCODE_Q
+                ) {
+                    swallowedKeyCodes.add(event.keyCode)
+                    pasteNextFromQueue()
+                    return true
+                }
+            }
+            return false
+        }
+
+        // 2. Panel open: let modifier keys update metastate cleanly
+        if (isModifierKey(event.keyCode)) {
+            return false
+        }
+
+        swallowedKeyCodes.add(event.keyCode)
+        return handlePanelKeyDown(event, currentMode)
+    }
+
+    private fun handlePanelKeyDown(event: KeyEvent, mode: PanelMode): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_ESCAPE || event.keyCode == KeyEvent.KEYCODE_BACK) {
+            closePanel()
+            return true
+        }
+
+        val settings = AppPrefs.settings.value
+
+        if (settings.clipboardHotkey.matches(event)) {
+            if (mode == PanelMode.CLIPBOARD) closePanel() else openOrSwitchPanel(PanelMode.CLIPBOARD)
+            return true
+        }
+        if (settings.symbolHotkey.matches(event)) {
+            if (mode == PanelMode.SYMBOL) closePanel() else openOrSwitchPanel(PanelMode.SYMBOL)
+            return true
+        }
+
+        if (mode == PanelMode.CLIPBOARD && event.isAltPressed && !event.isCtrlPressed) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_P -> {
+                    _uiState.value.clipboardItems.getOrNull(_uiState.value.selectedIndex)?.let {
+                        togglePinClipById(it.id)
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_A -> {
+                    _uiState.value.clipboardItems.getOrNull(_uiState.value.selectedIndex)?.let {
+                        toggleQueueClipById(it.id)
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_Q -> {
+                    if (pasteQueue.isNotEmpty()) {
+                        pasteNextFromQueue()
+                    }
+                    return true
+                }
+                in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9 -> {
+                    commitClipboardAt(event.keyCode - KeyEvent.KEYCODE_1, cleanPaste = event.isShiftPressed)
+                    return true
+                }
+            }
+        }
+
+        val state = _uiState.value
+        val itemCount = when (mode) {
+            PanelMode.CLIPBOARD -> state.clipboardItems.size
+            PanelMode.SYMBOL -> state.symbolItems.size
+            PanelMode.NONE -> 0
+        }
+
+        if (mode == PanelMode.CLIPBOARD &&
+            (event.keyCode == KeyEvent.KEYCODE_FORWARD_DEL ||
+                (event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_D))
+        ) {
+            state.clipboardItems.getOrNull(state.selectedIndex)?.let { deleteClipById(it.id) }
+            return true
+        }
+
+        val symCols = computeSymbolColumns(state.overlayWidthDp, state.activeTabIndex, state.query.isEmpty())
+        when {
+            event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
+                (event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_N) -> {
+                val step = if (mode == PanelMode.SYMBOL) symCols else 1
+                moveSelection(+step, itemCount)
+                return true
+            }
+            event.keyCode == KeyEvent.KEYCODE_DPAD_UP ||
+                (event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_P) -> {
+                val step = if (mode == PanelMode.SYMBOL) symCols else 1
+                moveSelection(-step, itemCount)
+                return true
+            }
+            event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && mode == PanelMode.SYMBOL -> {
+                moveSelection(+1, itemCount)
+                return true
+            }
+            event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT && mode == PanelMode.SYMBOL -> {
+                moveSelection(-1, itemCount)
+                return true
+            }
+        }
+
+        if (event.keyCode == KeyEvent.KEYCODE_TAB) {
+            if (mode == PanelMode.SYMBOL) {
+                val catCount = SymbolRepository.categories.size
+                val delta = if (event.isShiftPressed) -1 else +1
+                val nextTab = ((state.activeTabIndex + delta) % catCount + catCount) % catCount
+                updateSymbolFilter(query = state.query, activeTabIndex = nextTab)
+            } else if (mode == PanelMode.CLIPBOARD) {
+                val nextTab = if (state.clipboardTabIndex == 0) 1 else 0
+                selectClipboardTab(nextTab)
+            }
+            return true
+        }
+
+        if (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+            commitSelectedItem(cleanPaste = event.isShiftPressed)
+            return true
+        }
+
+        if (mode == PanelMode.CLIPBOARD && state.query.isEmpty() &&
+            event.keyCode in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9
+        ) {
+            commitClipboardAt(event.keyCode - KeyEvent.KEYCODE_1, cleanPaste = event.isShiftPressed)
+            return true
+        }
+
+        if (event.keyCode == KeyEvent.KEYCODE_DEL) {
+            if (state.query.isNotEmpty()) {
+                updateQuery(mode, state.query.dropLast(1), state.activeTabIndex)
+            }
+            return true
+        }
+
+        val unicode = event.unicodeChar
+        if (unicode != 0 && !event.isCtrlPressed && !event.isAltPressed) {
+            val ch = unicode.toChar()
+            if (!ch.isISOControl()) {
+                updateQuery(mode, state.query + ch, state.activeTabIndex)
+                return true
+            }
+        }
+
+        return true
+    }
+
+    private fun openOrSwitchPanel(targetMode: PanelMode) {
+        if (_uiState.value.mode == PanelMode.NONE) {
+            TextInjector.findActiveInputNode(this)?.let {
+                cachedFocusNode = it
+            }
+        }
+
+        val settings = AppPrefs.settings.value
+
+        when (targetMode) {
+            PanelMode.CLIPBOARD -> {
+                captureLiveClipboardAsync(refreshUiIfClipboardOpen = true)
+                _uiState.value = OverlayUiState(
+                    mode = PanelMode.CLIPBOARD,
+                    query = "",
+                    selectedIndex = 0,
+                    clipboardTabIndex = 0,
+                    clipboardItems = buildFilteredClipItems("", tabIndex = 0),
+                    pasteQueueCount = pasteQueue.size,
+                    clipboardHotkeyLabel = settings.clipboardHotkey.label,
+                    symbolHotkeyLabel = settings.symbolHotkey.label,
+                    overlayWidthDp = settings.overlayWidthDp,
+                    overlayHeightDp = settings.overlayHeightDp
+                )
+            }
+            PanelMode.SYMBOL -> {
+                _uiState.value = OverlayUiState(
+                    mode = PanelMode.SYMBOL,
+                    query = "",
+                    selectedIndex = 0,
+                    activeTabIndex = 0,
+                    symbolItems = SymbolRepository.search("", 0, cachedSymbolUsage),
+                    clipboardHotkeyLabel = settings.clipboardHotkey.label,
+                    symbolHotkeyLabel = settings.symbolHotkey.label,
+                    overlayWidthDp = settings.overlayWidthDp,
+                    overlayHeightDp = settings.overlayHeightDp
+                )
+            }
+            PanelMode.NONE -> Unit
+        }
+
+        if (!overlayWindowManager.isShowing) {
+            val shown = overlayWindowManager.show {
+                val uiState by _uiState.collectAsState()
+                OverlayPanel(state = uiState, callbacks = overlayCallbacks)
+            }
+            if (!shown) {
+                _uiState.value = OverlayUiState(mode = PanelMode.NONE)
+                Toast.makeText(this, "悬浮窗显示失败，请在系统设置开启悬浮窗权限", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun closePanel() {
+        _uiState.value = OverlayUiState(mode = PanelMode.NONE)
+        overlayWindowManager.hide()
+    }
+
+    private fun selectClipboardTab(tabIndex: Int) {
+        _uiState.update { state ->
+            val updated = buildFilteredClipItems(state.query, tabIndex = tabIndex)
+            state.copy(
+                clipboardTabIndex = tabIndex,
+                selectedIndex = 0,
+                clipboardItems = updated
+            )
+        }
+    }
+
+    private fun moveSelection(delta: Int, count: Int) {
+        if (count <= 0) return
+        _uiState.update { state ->
+            val next = (state.selectedIndex + delta).coerceIn(0, count - 1)
+            state.copy(selectedIndex = next)
+        }
+    }
+
+    private fun updateQuery(mode: PanelMode, query: String, activeTabIndex: Int) {
+        when (mode) {
+            PanelMode.CLIPBOARD -> {
+                _uiState.update {
+                    it.copy(
+                        query = query,
+                        selectedIndex = 0,
+                        clipboardItems = buildFilteredClipItems(query, it.clipboardTabIndex)
+                    )
+                }
+            }
+            PanelMode.SYMBOL -> updateSymbolFilter(query, activeTabIndex)
+            PanelMode.NONE -> Unit
+        }
+    }
+
+    private fun updateSymbolFilter(query: String, activeTabIndex: Int) {
+        _uiState.update {
+            it.copy(
+                query = query,
+                activeTabIndex = activeTabIndex,
+                selectedIndex = 0,
+                symbolItems = SymbolRepository.search(query, activeTabIndex, cachedSymbolUsage)
+            )
+        }
+    }
+
+    private fun buildFilteredClipItems(query: String, tabIndex: Int): List<ClipPreviewItem> {
+        val now = System.currentTimeMillis()
+        val trimmed = query.trim()
+        val base = if (tabIndex == 1) cachedClips.filter { it.isPinned } else cachedClips
+
+        val matched = if (trimmed.isEmpty()) {
+            base.sortedWith(
+                compareByDescending<ClipEntity> { it.isPinned }
+                    .thenByDescending { it.updatedAt }
+            )
+        } else {
+            base.filter { it.text.contains(trimmed, ignoreCase = true) }
+                .sortedWith(
+                    compareByDescending<ClipEntity> { it.isPinned }
+                        .thenByDescending { it.text.startsWith(trimmed, ignoreCase = true) }
+                        .thenByDescending { SymbolRepository.frecencyScore(it.useCount, it.lastUsedAt, now) }
+                        .thenByDescending { it.updatedAt }
+                )
+        }
+
+        val queueIndexById = pasteQueue.mapIndexed { idx, entity -> entity.id to (idx + 1) }.toMap()
+
+        return matched.map { entity ->
+            ClipPreviewItem(
+                id = entity.id,
+                text = entity.text,
+                isPinned = entity.isPinned,
+                useCount = entity.useCount,
+                queueOrder = queueIndexById[entity.id] ?: 0,
+                timestampLabel = formatRelativeTime(entity.updatedAt, now)
+            )
+        }
+    }
+
+    private fun togglePinClipById(id: Long) {
+        val target = cachedClips.firstOrNull { it.id == id } ?: return
+        val newPinned = !target.isPinned
+        val now = System.currentTimeMillis()
+
+        cachedClips = cachedClips.map {
+            if (it.id == id) it.copy(isPinned = newPinned, updatedAt = now) else it
+        }
+        refreshClipboardUi()
+
+        serviceScope.launch {
+            database.clipDao().setPinned(id, newPinned, now)
+            refreshCachesFromDb()
+        }
+    }
+
+    private fun deleteClipById(id: Long) {
+        cachedClips = cachedClips.filterNot { it.id == id }
+        pasteQueue.removeAll { it.id == id }
+        refreshClipboardUi()
+
+        serviceScope.launch {
+            database.clipDao().deleteById(id)
+            refreshCachesFromDb()
+        }
+    }
+
+    private fun toggleQueueClipById(id: Long) {
+        val existingIdx = pasteQueue.indexOfFirst { it.id == id }
+        if (existingIdx >= 0) {
+            pasteQueue.removeAt(existingIdx)
+        } else {
+            val entity = cachedClips.firstOrNull { it.id == id } ?: return
+            pasteQueue.add(entity)
+        }
+        refreshClipboardUi()
+    }
+
+    private fun pasteNextFromQueue() {
+        val nextItem = pasteQueue.removeFirstOrNull() ?: return
+        recordClipUsageAsync(nextItem.id)
+        val remaining = pasteQueue.size
+        commitText(nextItem.text)
+        if (remaining > 0) {
+            Toast.makeText(this, "顺序粘贴完成，队列剩余 $remaining 项 (Alt+Q 继续)", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "顺序队列已全部粘贴完毕", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun refreshClipboardUi() {
+        _uiState.update { state ->
+            val updated = buildFilteredClipItems(state.query, state.clipboardTabIndex)
+            state.copy(
+                clipboardItems = updated,
+                pasteQueueCount = pasteQueue.size,
+                selectedIndex = state.selectedIndex.coerceIn(0, (updated.size - 1).coerceAtLeast(0))
+            )
+        }
+    }
+
+    private fun commitSelectedItem(cleanPaste: Boolean = false) {
+        val state = _uiState.value
+        when (state.mode) {
+            PanelMode.CLIPBOARD -> commitClipboardAt(state.selectedIndex, cleanPaste)
+            PanelMode.SYMBOL -> {
+                val symbol = state.symbolItems.getOrNull(state.selectedIndex)?.symbol ?: return
+                recordSymbolUsageAsync(symbol)
+                commitText(symbol)
+            }
+            PanelMode.NONE -> Unit
+        }
+    }
+
+    private fun commitClipboardAt(index: Int, cleanPaste: Boolean = false) {
+        val item = _uiState.value.clipboardItems.getOrNull(index) ?: return
+        recordClipUsageAsync(item.id)
+        val finalText = if (cleanPaste) {
+            item.text.trim().replace(Regex("[\\r\\n]+"), " ").replace(Regex("\\s{2,}"), " ")
+        } else {
+            item.text
+        }
+        commitText(finalText)
+    }
+
+    private fun commitText(text: String) {
+        val nodeSnapshot = cachedFocusNode
+        closePanel()
+        mainHandler.postDelayed({
+            val result = TextInjector.inject(
+                service = this,
+                cachedNode = nodeSnapshot,
+                text = text,
+                writeClipboard = ::writeClipboardInternally
+            )
+            if (result == InjectionResult.COPIED_FALLBACK) {
+                Toast.makeText(this, "目标输入框不支持直注，已复制请按 Ctrl+V", Toast.LENGTH_SHORT).show()
+            }
+        }, 50L)
+    }
+
+    private fun writeClipboardInternally(text: String) {
+        isInternalClipboardWrite = true
+        clipboardManager.setPrimaryClip(ClipData.newPlainText("ChisaKey", text))
+    }
+
+    private fun isSensitiveClip(clip: ClipData): Boolean {
+        val extras = clip.description.extras ?: return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false)) return true
+        }
+        return extras.getBoolean("android.content.extra.IS_SENSITIVE", false)
+    }
+
+    private fun extractSafeClipboardText(): String? {
+        val settings = AppPrefs.settings.value
+        val fgPkg = currentForegroundPackage
+        if (fgPkg != null && fgPkg in settings.ignoredPackages) {
+            Log.d(TAG, "Skipped clipboard from ignored package: $fgPkg")
+            return null
+        }
+
+        val clip = try {
+            clipboardManager.primaryClip
+        } catch (e: Exception) {
+            Log.d(TAG, "Clipboard read skipped: ${e.message}")
+            null
+        } ?: return null
+
+        if (settings.ignoreSensitiveClips && isSensitiveClip(clip)) {
+            Log.i(TAG, "Skipped sensitive clipboard item")
+            return null
+        }
+
+        if (clip.itemCount <= 0) return null
+        return clip.getItemAt(0)
+            ?.coerceToText(this)
+            ?.toString()
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    private fun captureLiveClipboardAsync(refreshUiIfClipboardOpen: Boolean = false) {
+        val liveText = extractSafeClipboardText() ?: return
+
+        serviceScope.launch {
+            saveClipboardText(liveText)
+            refreshCachesFromDb()
+            if (refreshUiIfClipboardOpen) {
+                mainHandler.post {
+                    if (_uiState.value.mode == PanelMode.CLIPBOARD) {
+                        refreshClipboardUi()
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun captureLiveClipboardInternal() {
+        val liveText = extractSafeClipboardText() ?: return
+        saveClipboardText(liveText)
+        refreshCachesFromDb()
+    }
+
+    private suspend fun saveClipboardText(text: String) {
+        val clipDao = database.clipDao()
+        val now = System.currentTimeMillis()
+        val existing = clipDao.findByExactText(text)
+        if (existing != null) {
+            clipDao.update(existing.copy(updatedAt = now))
+        } else {
+            clipDao.insert(
+                ClipEntity(
+                    text = text,
+                    isPinned = false,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+            val nonPinnedCount = clipDao.countNonPinned()
+            if (nonPinnedCount > MAX_NON_PINNED_CLIPS) {
+                clipDao.deleteLowestValueOverflow(nonPinnedCount - MAX_NON_PINNED_CLIPS)
+            }
+        }
+    }
+
+    private fun recordClipUsageAsync(id: Long) {
+        val now = System.currentTimeMillis()
+        cachedClips = cachedClips.map {
+            if (it.id == id) it.copy(useCount = it.useCount + 1, lastUsedAt = now, updatedAt = now) else it
+        }
+        serviceScope.launch {
+            database.clipDao().recordUse(id, now)
+            refreshCachesFromDb()
+        }
+    }
+
+    private fun recordSymbolUsageAsync(symbol: String) {
+        val now = System.currentTimeMillis()
+        val prev = cachedSymbolUsage[symbol]
+        val updated = SymbolUsageEntity(
+            symbol = symbol,
+            useCount = (prev?.useCount ?: 0) + 1,
+            lastUsedAt = now
+        )
+        cachedSymbolUsage = cachedSymbolUsage + (symbol to updated)
+        serviceScope.launch {
+            database.symbolUsageDao().upsert(updated)
+        }
+    }
+
+    private suspend fun seedDatabaseIfEmpty() {
+        val clipDao = database.clipDao()
+        if (clipDao.getAllClips().isEmpty()) {
+            val now = System.currentTimeMillis()
+            val seeds = listOf(
+                ClipEntity(text = "PadKeyExt 剪贴板直注测试文本", isPinned = true, createdAt = now, updatedAt = now),
+                ClipEntity(text = "https://github.com/fcitx5-android/fcitx5-android", isPinned = false, createdAt = now - 60_000, updatedAt = now - 60_000),
+                ClipEntity(text = "E = mc² ≈ 8.98755 × 10¹⁶ J/kg", isPinned = false, createdAt = now - 120_000, updatedAt = now - 120_000)
+            )
+            seeds.forEach { clipDao.insert(it) }
+        }
+    }
+
+    private suspend fun refreshCachesFromDb() {
+        cachedClips = database.clipDao().getAllClips()
+        cachedSymbolUsage = database.symbolUsageDao().getAllUsage().associateBy { it.symbol }
+    }
+
+    private fun isModifierKey(keyCode: Int): Boolean {
+        return keyCode == KeyEvent.KEYCODE_ALT_LEFT ||
+            keyCode == KeyEvent.KEYCODE_ALT_RIGHT ||
+            keyCode == KeyEvent.KEYCODE_CTRL_LEFT ||
+            keyCode == KeyEvent.KEYCODE_CTRL_RIGHT ||
+            keyCode == KeyEvent.KEYCODE_SHIFT_LEFT ||
+            keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT ||
+            keyCode == KeyEvent.KEYCODE_META_LEFT ||
+            keyCode == KeyEvent.KEYCODE_META_RIGHT
+    }
+
+    override fun onInterrupt() {
+        closePanel()
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        _isRunning.value = false
+        closePanel()
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        _isRunning.value = false
+        try {
+            clipboardManager.removePrimaryClipChangedListener(clipListener)
+        } catch (_: Exception) {
+        }
+        closePanel()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val TAG = "PadKeyExt"
+        private const val MAX_NON_PINNED_CLIPS = 200
+
+        private val _isRunning = MutableStateFlow(false)
+        val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+    }
+}

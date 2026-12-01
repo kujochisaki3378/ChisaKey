@@ -1,0 +1,39 @@
+name: Bug 反馈
+description: 反馈在使用 ChisaKey 过程中遇到的闪退、显示异常或输入问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: ChisaKey 版本号
+      placeholder: 例如 v1.3.2
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: 设备型号与系统版本
+      placeholder: 例如 小米平板 6S Pro / HyperOS 2 (Android 14)
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: 触发场景
+      options:
+        - 平板横屏分体软键盘
+        - 平板/手机竖屏软键盘
+        - 外接蓝牙/磁吸实体键盘（已开悬浮窗）
+        - 外接蓝牙/磁吸实体键盘（未开悬浮窗）
+        - 符号面板 / 剪贴板面板
+        - 设置页 / 备份恢复
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤
+      placeholder: 请简述在哪个 App（如 QQ / 笔记 / 浏览器）下如何操作触发了该问题，最好附带截图或录屏。
+    validations:
+      required: true

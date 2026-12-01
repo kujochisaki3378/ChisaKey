@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ChisaKey</string>
+    <string name="accessibility_service_label">ChisaKey 物理键盘增强</string>
+    <string name="accessibility_service_description">监听物理键盘快捷键（Alt+V / Alt+S / Esc），提供纯键盘剪贴板历史与符号检索悬浮面板，不替换系统输入法。</string>
+    <string name="ime_service_label">ChisaKey 输入法</string>
+    <string name="ime_subtype_zh">中文 · 英文 · 日语（双形态）</string>
+</resources>

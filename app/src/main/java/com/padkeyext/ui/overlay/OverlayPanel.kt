@@ -1,0 +1,1894 @@
+package com.padkeyext.ui.overlay
+
+import android.content.res.Configuration
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.IntSize
+import com.padkeyext.R
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.hypot
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.padkeyext.data.prefs.AppPrefs
+import com.padkeyext.data.symbol.SymbolEntry
+import com.padkeyext.data.symbol.SymbolRepository
+import com.padkeyext.ime.KeyboardThemePresets
+import com.padkeyext.ime.ResolvedKeyboardPalette
+import com.padkeyext.model.ClipPreviewItem
+import com.padkeyext.model.OverlayUiState
+import com.padkeyext.model.PanelMode
+
+fun effectiveSymbolPanelWidthDp(overlayWidthDp: Int): Int =
+    (overlayWidthDp * 0.72f).toInt().coerceIn(390, 580)
+
+fun effectiveSymbolPanelHeightDp(overlayHeightDp: Int): Int =
+    (overlayHeightDp * 0.82f).toInt().coerceIn(176, 360)
+
+fun computeSymbolColumns(
+    widthDp: Int,
+    activeTabIndex: Int = 0,
+    isQueryEmpty: Boolean = true
+): Int {
+    val gridW = effectiveSymbolPanelWidthDp(widthDp) - 48 - 16
+    if (isQueryEmpty && activeTabIndex == SymbolRepository.CAT_KAOMOJI) {
+        return (gridW / 138).coerceIn(2, 3)
+    }
+    return (gridW / 60).coerceIn(5, 10)
+}
+
+@Composable
+fun DotDragGripCanvas(modifier: Modifier = Modifier) {
+    val dotColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+    Canvas(modifier = modifier.size(width = 9.dp, height = 18.dp)) {
+        val r = 1.1.dp.toPx()
+        val colGap = 4.2.dp.toPx()
+        val rowGap = 4.3.dp.toPx()
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        for (row in listOf(-1.5f, -0.5f, 0.5f, 1.5f)) {
+            for (col in listOf(-0.5f, 0.5f)) {
+                drawCircle(
+                    color = dotColor,
+                    radius = r,
+                    center = Offset(cx + col * colGap, cy + row * rowGap)
+                )
+            }
+        }
+    }
+}
+
+data class OverlayCallbacks(
+    val onClose: () -> Unit = {},
+    val onSwitchMode: (PanelMode) -> Unit = {},
+    val onSelectClipTab: (Int) -> Unit = {},
+    val onSelectClip: (index: Int, cleanPaste: Boolean) -> Unit = { _, _ -> },
+    val onTogglePinClip: (id: Long) -> Unit = {},
+    val onDeleteClip: (id: Long) -> Unit = {},
+    val onToggleQueueClip: (id: Long) -> Unit = {},
+    val onPasteNextQueue: () -> Unit = {},
+    val onSelectSymbolTab: (Int) -> Unit = {},
+    val onToggleSymbolLock: () -> Unit = {},
+    val onSelectSymbol: (String) -> Unit = {},
+    val onDragMove: (dxPx: Int, dyPx: Int) -> Unit = { _, _ -> },
+    val onDragEnd: () -> Unit = {},
+    val onResizeDelta: (dWidthDp: Int, dHeightDp: Int) -> Unit = { _, _ -> },
+    val onResizeEnd: () -> Unit = {},
+    val onResetBounds: () -> Unit = {}
+)
+
+@Composable
+fun OverlayPanel(
+    state: OverlayUiState,
+    callbacks: OverlayCallbacks = OverlayCallbacks(),
+    isDockedSoftKeyboard: Boolean = false
+) {
+    if (state.mode == PanelMode.NONE) return
+
+    val settings by AppPrefs.settings.collectAsState()
+    val palette = KeyboardThemePresets.resolve(settings, isSystemInDarkTheme())
+    val config = LocalConfiguration.current
+    val screenWidthDp = config.screenWidthDp
+    val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val softProfile = settings.softProfile(isLandscape)
+
+    if (isDockedSoftKeyboard) {
+        val isCompactPhone = screenWidthDp < 600
+        val dockedHeight = when (softProfile.heightLevel) {
+            0 -> if (isCompactPhone) 280.dp else 252.dp
+            2 -> if (isCompactPhone) 332.dp else 304.dp
+            else -> if (isCompactPhone) 304.dp else 278.dp
+        }
+        var dockedHighlightIdx by remember(state.activeTabIndex, state.query, state.symbolItems.size) {
+            mutableIntStateOf(state.selectedIndex.coerceIn(0, (state.symbolItems.size - 1).coerceAtLeast(0)))
+        }
+        val highlightedSymbol = state.symbolItems.getOrNull(dockedHighlightIdx)
+
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.panelBg)
+                .navigationBarsPadding()
+                .height(dockedHeight),
+            shape = RoundedCornerShape(0.dp),
+            color = palette.panelBg
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                DockedSoftPanelHeader(
+                    state = state,
+                    palette = palette,
+                    isCompactPhone = isCompactPhone,
+                    phonePreviewExpanded = settings.phoneClipboardPreviewExpanded,
+                    highlightedSymbol = highlightedSymbol,
+                    callbacks = callbacks
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = palette.borderColor)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    when (state.mode) {
+                        PanelMode.CLIPBOARD -> ClipboardSplitContent(
+                            state = state,
+                            callbacks = callbacks,
+                            isDockedSoft = true,
+                            palette = palette,
+                            overrideWidthDp = screenWidthDp,
+                            phonePreviewExpandedDefault = settings.phoneClipboardPreviewExpanded
+                        )
+                        PanelMode.SYMBOL -> SymbolGridContent(
+                            state = state,
+                            callbacks = callbacks,
+                            overrideWidthDp = screenWidthDp,
+                            isDockedSoft = true,
+                            palette = palette,
+                            releaseToCommit = softProfile.symbolTrackpadReleaseToCommit,
+                            trackpadOnLeft = softProfile.symbolTrackpadOnLeft,
+                            trackpadSameSideAsTabs = settings.symbolTrackpadSameSideAsTabs,
+                            showTrackpadOnPhone = settings.symbolShowTrackpadOnPhone,
+                            dockedSidebarWidthDp = softProfile.symbolSidebarWidthDp,
+                            dockedTrackpadWidthDp = softProfile.symbolTrackpadWidthDp,
+                            highlightedIndex = dockedHighlightIdx,
+                            onHighlightIndexChanged = { dockedHighlightIdx = it }
+                        )
+                        PanelMode.NONE -> Unit
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    val panelWidthDp = if (state.mode == PanelMode.SYMBOL) {
+        effectiveSymbolPanelWidthDp(state.overlayWidthDp)
+    } else {
+        state.overlayWidthDp
+    }
+    val panelHeightDp = if (state.mode == PanelMode.SYMBOL) {
+        effectiveSymbolPanelHeightDp(state.overlayHeightDp)
+    } else {
+        state.overlayHeightDp
+    }
+
+    Box(modifier = Modifier.padding(10.dp)) {
+        Surface(
+            modifier = Modifier
+                .width(panelWidthDp.dp)
+                .height(panelHeightDp.dp),
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+            tonalElevation = 1.dp,
+            shadowElevation = 5.dp,
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f))
+        ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            CompactHeaderBar(state, callbacks)
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+            )
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                when (state.mode) {
+                    PanelMode.CLIPBOARD -> ClipboardSplitContent(
+                        state = state,
+                        callbacks = callbacks
+                    )
+                    PanelMode.SYMBOL -> SymbolGridContent(
+                        state = state,
+                        callbacks = callbacks
+                    )
+                    PanelMode.NONE -> Unit
+                }
+            }
+
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+            )
+            CompactFooterBar(state, callbacks)
+        }
+        }
+    }
+}
+
+@Composable
+private fun DockedSoftPanelHeader(
+    state: OverlayUiState,
+    palette: ResolvedKeyboardPalette,
+    isCompactPhone: Boolean,
+    phonePreviewExpanded: Boolean,
+    highlightedSymbol: SymbolEntry?,
+    callbacks: OverlayCallbacks
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = if (isCompactPhone) 8.dp else 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (isCompactPhone) 5.dp else 8.dp)
+    ) {
+        Text(
+            text = if (isCompactPhone) "← 返回" else "← 返回键盘",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.accentText,
+            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(palette.accentBg)
+                .clickable(onClick = callbacks.onClose)
+                .padding(horizontal = if (isCompactPhone) 8.dp else 11.dp, vertical = 6.dp)
+        )
+
+        val clipActive = state.mode == PanelMode.CLIPBOARD
+        Text(
+            text = "剪贴板",
+            fontSize = 12.sp,
+            fontWeight = if (clipActive) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (clipActive) palette.enterText else palette.pillText,
+            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (clipActive) palette.enterBg else palette.pillBg)
+                .clickable { callbacks.onSwitchMode(PanelMode.CLIPBOARD) }
+                .padding(horizontal = if (isCompactPhone) 8.dp else 11.dp, vertical = 6.dp)
+        )
+
+        val symActive = state.mode == PanelMode.SYMBOL
+        Text(
+            text = if (isCompactPhone) "符号" else "符号 / 表情",
+            fontSize = 12.sp,
+            fontWeight = if (symActive) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (symActive) palette.enterText else palette.pillText,
+            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (symActive) palette.enterBg else palette.pillBg)
+                .clickable { callbacks.onSwitchMode(PanelMode.SYMBOL) }
+                .padding(horizontal = if (isCompactPhone) 8.dp else 11.dp, vertical = 6.dp)
+        )
+
+        if (clipActive) {
+            HeaderTab("全部", active = state.clipboardTabIndex == 0) { callbacks.onSelectClipTab(0) }
+            HeaderTab("置顶", active = state.clipboardTabIndex == 1) { callbacks.onSelectClipTab(1) }
+            Spacer(modifier = Modifier.weight(1f))
+            if (isCompactPhone) {
+                Text(
+                    text = if (phonePreviewExpanded) "预览开" else "预览关",
+                    fontSize = 11.sp,
+                    fontWeight = if (phonePreviewExpanded) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (phonePreviewExpanded) palette.enterText else palette.pillText,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (phonePreviewExpanded) palette.enterBg else palette.pillBg)
+                        .clickable { AppPrefs.setPhoneClipboardPreviewExpanded(!phonePreviewExpanded) }
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                )
+            }
+        } else {
+            // Centered highlighted symbol preview chip
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                if (highlightedSymbol != null && !isCompactPhone) {
+                    val label = highlightedSymbol.name.substringAfter('·', highlightedSymbol.name)
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.accentBg)
+                            .clickable { callbacks.onSelectSymbol(highlightedSymbol.symbol) }
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = highlightedSymbol.symbol,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.accentText,
+                            maxLines = 1,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                        )
+                        if (label.isNotEmpty() && label != highlightedSymbol.symbol) {
+                            Text(
+                                text = label,
+                                fontSize = 11.sp,
+                                color = palette.keyText.copy(alpha = 0.82f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Lock toggle for continuous multi-symbol input (crisp plain Chinese text, no emoji!)
+            Text(
+                text = if (state.symbolPanelLocked) "连输已锁" else "锁定连输",
+                fontSize = 11.5.sp,
+                fontWeight = if (state.symbolPanelLocked) FontWeight.Bold else FontWeight.Normal,
+                color = if (state.symbolPanelLocked) palette.enterText else palette.pillText,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (state.symbolPanelLocked) palette.enterBg else palette.pillBg)
+                    .clickable(onClick = callbacks.onToggleSymbolLock)
+                    .padding(horizontal = 9.dp, vertical = 5.5.dp)
+            )
+        }
+
+        Text(
+            text = "⌄",
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            color = palette.pillText,
+            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(palette.pillBg)
+                .clickable(onClick = callbacks.onClose)
+                .padding(horizontal = 10.dp, vertical = 5.dp)
+        )
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun CompactHeaderBar(state: OverlayUiState, callbacks: OverlayCallbacks) {
+    var lastRawX by remember { mutableFloatStateOf(0f) }
+    var lastRawY by remember { mutableFloatStateOf(0f) }
+
+    val targetSwitchMode = if (state.mode == PanelMode.CLIPBOARD) PanelMode.SYMBOL else PanelMode.CLIPBOARD
+    val switchLabel = if (state.mode == PanelMode.CLIPBOARD) "符号" else "剪贴板"
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        // Dedicated drag grip + search pill area (drag anywhere here to move window)
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .pointerInteropFilter { ev ->
+                    when (ev.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            lastRawX = ev.rawX
+                            lastRawY = ev.rawY
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dx = (ev.rawX - lastRawX).toInt()
+                            val dy = (ev.rawY - lastRawY).toInt()
+                            if (dx != 0 || dy != 0) {
+                                lastRawX += dx
+                                lastRawY += dy
+                                callbacks.onDragMove(dx, dy)
+                            }
+                            true
+                        }
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            callbacks.onDragEnd()
+                            true
+                        }
+                        else -> false
+                    }
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            DotDragGripCanvas(modifier = Modifier.padding(horizontal = 2.dp))
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                    .padding(horizontal = 7.dp, vertical = 3.5.dp)
+            ) {
+                if (state.query.isEmpty()) {
+                    Text(
+                        text = if (state.mode == PanelMode.CLIPBOARD) "打字过滤 (可拖动此栏)..." else "搜拼音/英文/假名/拆字...",
+                        fontSize = 11.sp,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        text = "${state.query}▎",
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                        maxLines = 1,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+
+        // Inline Tabs right inside the slim header bar (clipboard only; symbol mode uses left sidebar)
+        if (state.mode == PanelMode.CLIPBOARD) {
+            HeaderTab("全部", active = state.clipboardTabIndex == 0) { callbacks.onSelectClipTab(0) }
+            HeaderTab("置顶", active = state.clipboardTabIndex == 1) { callbacks.onSelectClipTab(1) }
+            if (state.pasteQueueCount > 0) {
+                Text(
+                    text = "Q:${state.pasteQueueCount}",
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.primary)
+                        .clickable { callbacks.onPasteNextQueue() }
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                )
+            }
+        }
+
+        if (state.mode == PanelMode.SYMBOL) {
+            Text(
+                text = if (state.symbolPanelLocked) "连输" else "单输",
+                fontSize = 10.5.sp,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                color = if (state.symbolPanelLocked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(
+                        if (state.symbolPanelLocked) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    )
+                    .clickable { callbacks.onToggleSymbolLock() }
+                    .padding(horizontal = 6.dp, vertical = 3.dp)
+            )
+        }
+
+        Text(
+            text = switchLabel,
+            fontSize = 10.5.sp,
+            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                .clickable { callbacks.onSwitchMode(targetSwitchMode) }
+                .padding(horizontal = 6.dp, vertical = 3.dp)
+        )
+
+        Text(
+            text = "↺",
+            fontSize = 11.sp,
+            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                .clickable { callbacks.onResetBounds() }
+                .padding(horizontal = 6.dp, vertical = 2.5.dp)
+        )
+
+        Text(
+            text = "✕",
+            fontSize = 10.5.sp,
+            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                .clickable { callbacks.onClose() }
+                .padding(horizontal = 6.dp, vertical = 3.dp)
+        )
+    }
+}
+
+@Composable
+private fun HeaderTab(label: String, active: Boolean, onClick: () -> Unit) {
+    Text(
+        text = label,
+        fontSize = 10.5.sp,
+        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+        color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(
+                if (active) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 3.dp)
+    )
+}
+
+@Composable
+private fun ClipboardSplitContent(
+    state: OverlayUiState,
+    callbacks: OverlayCallbacks,
+    isDockedSoft: Boolean = false,
+    palette: ResolvedKeyboardPalette? = null,
+    overrideWidthDp: Int? = null,
+    phonePreviewExpandedDefault: Boolean = false
+) {
+    val items = state.clipboardItems
+    val view = LocalView.current
+    val density = LocalDensity.current
+    if (items.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.chisa_mascot_sleep),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(if (isDockedSoft) 54.dp else 44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = if (state.clipboardTabIndex == 1) "暂无置顶短语" else "还没有剪贴板记录",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette?.keyText ?: MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (state.clipboardTabIndex == 1) "选中记录后可点「置顶」固定常用文本" else "复制任意文字后会自动出现在这里",
+                        fontSize = 11.sp,
+                        color = palette?.subText ?: MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    var dockedSelectedIdx by remember(items.size, state.clipboardTabIndex, state.query) {
+        mutableIntStateOf(state.selectedIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)))
+    }
+    var phoneExpandedId by remember(state.clipboardTabIndex, state.query, phonePreviewExpandedDefault) {
+        mutableStateOf<Long?>(if (phonePreviewExpandedDefault) items.getOrNull(dockedSelectedIdx)?.id else null)
+    }
+    val activeIdx = if (isDockedSoft) {
+        dockedSelectedIdx.coerceIn(0, items.lastIndex)
+    } else {
+        state.selectedIndex.coerceIn(0, items.lastIndex)
+    }
+
+    val listState = rememberLazyListState()
+    LaunchedEffect(state.selectedIndex, items.size) {
+        if (!isDockedSoft && state.selectedIndex in items.indices) {
+            listState.scrollToItem(state.selectedIndex)
+        }
+    }
+
+    val effectiveWidth = overrideWidthDp ?: state.overlayWidthDp
+    val isPhoneCompact = isDockedSoft && effectiveWidth < 600
+    val useSplit = if (isDockedSoft) effectiveWidth >= 600 else state.overlayWidthDp >= 540
+    val showNumbers = !isDockedSoft && state.query.isEmpty()
+
+    val itemBgNormal = palette?.keyBg ?: MaterialTheme.colorScheme.surface
+    val itemBgSelected = palette?.accentBg ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+    val itemBorderSelected = palette?.enterBg ?: MaterialTheme.colorScheme.primary
+    val primaryTextColor = palette?.keyText ?: MaterialTheme.colorScheme.onSurface
+    val subTextColor = palette?.subText ?: MaterialTheme.colorScheme.onSurfaceVariant
+    val dividerColor = palette?.borderColor ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+
+    val swipeOpenPx = with(density) { 30.dp.toPx() }
+    val latestCallbacks by rememberUpdatedState(callbacks)
+
+    Row(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(if (useSplit) (if (isDockedSoft) 0.52f else 0.57f) else 1f)
+                .fillMaxHeight()
+                .padding(horizontal = if (isDockedSoft) 8.dp else 6.dp, vertical = if (isDockedSoft) 6.dp else 4.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isDockedSoft) 5.dp else 2.dp)
+        ) {
+            if (isPhoneCompact) {
+                item(key = "phone_clip_hint") {
+                    Text(
+                        text = "提示：点一下选中 · 再点发送 · 左右滑展开/收起全文预览",
+                        fontSize = 10.sp,
+                        color = subTextColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
+            }
+            itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
+                val isSelected = index == activeIdx
+                val isPhonePreviewOpen = isPhoneCompact && (phoneExpandedId == item.id || (phonePreviewExpandedDefault && isSelected))
+                val cardShape = RoundedCornerShape(if (isDockedSoft) 8.dp else 6.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(cardShape)
+                        .background(if (isSelected) itemBgSelected else itemBgNormal)
+                        .border(
+                            width = if (isSelected) 1.dp else 0.dp,
+                            color = if (isSelected) itemBorderSelected else Color.Transparent,
+                            shape = cardShape
+                        )
+                        .then(
+                            if (isPhoneCompact) {
+                                Modifier.pointerInput(item.id, index, isSelected) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            val downX = down.position.x
+                                            val downY = down.position.y
+                                            var horizSwiped = false
+                                            var moved = false
+                                            while (true) {
+                                                val ev = awaitPointerEvent(PointerEventPass.Main)
+                                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                                if (!ch.pressed) break
+                                                val dx = ch.position.x - downX
+                                                val dy = ch.position.y - downY
+                                                if (abs(dx) > 10f || abs(dy) > 10f) moved = true
+                                                if (abs(dx) >= swipeOpenPx && abs(dx) > abs(dy) * 1.35f) {
+                                                    horizSwiped = true
+                                                    ch.consume()
+                                                }
+                                            }
+                                            if (horizSwiped) {
+                                                if (AppPrefs.settings.value.enableSoftHapticFeedback) {
+                                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                }
+                                                dockedSelectedIdx = index
+                                                phoneExpandedId = if (phoneExpandedId == item.id) null else item.id
+                                            } else if (!moved) {
+                                                if (index == dockedSelectedIdx) {
+                                                    if (AppPrefs.settings.value.enableSoftHapticFeedback) {
+                                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                                    }
+                                                    latestCallbacks.onSelectClip(index, false)
+                                                } else {
+                                                    if (AppPrefs.settings.value.enableSoftHapticFeedback) {
+                                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                    }
+                                                    dockedSelectedIdx = index
+                                                    if (phonePreviewExpandedDefault) phoneExpandedId = item.id
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                Modifier.clickable {
+                                    if (isDockedSoft && useSplit) {
+                                        if (index == dockedSelectedIdx) {
+                                            if (AppPrefs.settings.value.enableSoftHapticFeedback) {
+                                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                            }
+                                            callbacks.onSelectClip(index, false)
+                                        } else {
+                                            if (AppPrefs.settings.value.enableSoftHapticFeedback) {
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            }
+                                            dockedSelectedIdx = index
+                                        }
+                                    } else {
+                                        callbacks.onSelectClip(index, false)
+                                    }
+                                }
+                            }
+                        )
+                        .padding(
+                            horizontal = if (isDockedSoft) 10.dp else 7.dp,
+                            vertical = if (isDockedSoft) 8.dp else 4.dp
+                        )
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val badge = if (showNumbers && index < 9) "${index + 1}" else "${index + 1}"
+                        Box(
+                            modifier = Modifier
+                                .size(if (isDockedSoft) 22.dp else 19.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(
+                                    if (isSelected) (palette?.enterBg ?: MaterialTheme.colorScheme.primary)
+                                    else (palette?.fnBg ?: MaterialTheme.colorScheme.surfaceVariant)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (!isDockedSoft && !showNumbers) "•" else badge,
+                                fontSize = if (isDockedSoft) 10.sp else 9.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                style = TextStyle(
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                    lineHeight = 10.sp
+                                ),
+                                color = if (isSelected) (palette?.enterText ?: MaterialTheme.colorScheme.onPrimary)
+                                else subTextColor
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.width(6.dp))
+
+                        if (item.queueOrder > 0) {
+                            Text(
+                                text = "Q${item.queueOrder}",
+                                fontSize = 9.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = palette?.enterText ?: MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(palette?.enterBg ?: MaterialTheme.colorScheme.primary)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+
+                        if (item.isPinned) {
+                            Text(
+                                text = "顶",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette?.accentText ?: MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(palette?.accentBg ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+
+                        Text(
+                            text = item.text.replace('\n', ' '),
+                            modifier = Modifier.weight(1f),
+                            maxLines = if (isPhoneCompact && !isPhonePreviewOpen) 2 else 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontSize = if (isDockedSoft) 13.sp else 12.sp,
+                            color = primaryTextColor
+                        )
+
+                        Spacer(modifier = Modifier.width(6.dp))
+
+                        if (isDockedSoft && isSelected) {
+                            Text(
+                                text = "再点发",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette?.accentText ?: MaterialTheme.colorScheme.primary,
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                            )
+                        } else {
+                            Text(
+                                text = item.timestampLabel,
+                                fontSize = 9.5.sp,
+                                color = subTextColor
+                            )
+                        }
+                    }
+
+                    if (isPhoneCompact && isSelected) {
+                        if (isPhonePreviewOpen) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(palette?.panelBg?.copy(alpha = 0.72f) ?: MaterialTheme.colorScheme.surface)
+                                    .padding(8.dp)
+                            ) {
+                                Text(
+                                    text = item.text,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 18.sp,
+                                    maxLines = 6,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = primaryTextColor
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            DockedClipActionChip(
+                                label = "发送",
+                                bg = palette?.enterBg ?: MaterialTheme.colorScheme.primary,
+                                fg = palette?.enterText ?: MaterialTheme.colorScheme.onPrimary,
+                                bold = true,
+                                modifier = Modifier.weight(1.1f)
+                            ) { callbacks.onSelectClip(index, false) }
+                            DockedClipActionChip(
+                                label = "清洗发",
+                                bg = palette?.fnBg ?: MaterialTheme.colorScheme.surfaceVariant,
+                                fg = palette?.keyText ?: MaterialTheme.colorScheme.onSurface,
+                                bold = false,
+                                modifier = Modifier.weight(1f)
+                            ) { callbacks.onSelectClip(index, true) }
+                            DockedClipActionChip(
+                                label = if (isPhonePreviewOpen) "收起" else "全文",
+                                bg = palette?.fnBg ?: MaterialTheme.colorScheme.surfaceVariant,
+                                fg = palette?.keyText ?: MaterialTheme.colorScheme.onSurface,
+                                bold = false,
+                                modifier = Modifier.weight(0.85f)
+                            ) { phoneExpandedId = if (isPhonePreviewOpen) null else item.id }
+                            DockedClipActionChip(
+                                label = if (item.isPinned) "取顶" else "置顶",
+                                bg = palette?.fnBg ?: MaterialTheme.colorScheme.surfaceVariant,
+                                fg = palette?.keyText ?: MaterialTheme.colorScheme.onSurface,
+                                bold = false,
+                                modifier = Modifier.weight(0.85f)
+                            ) { callbacks.onTogglePinClip(item.id) }
+                            DockedClipActionChip(
+                                label = "删",
+                                bg = palette?.dangerBg ?: Color(0xFFFEE2E2),
+                                fg = palette?.dangerText ?: Color(0xFFB91C1C),
+                                bold = true,
+                                modifier = Modifier.weight(0.65f)
+                            ) { callbacks.onDeleteClip(item.id) }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (useSplit) {
+            VerticalDivider(
+                thickness = 0.5.dp,
+                color = dividerColor
+            )
+            val activeItem = items.getOrNull(activeIdx)
+            val previewScroll = rememberScrollState()
+            LaunchedEffect(activeItem?.id) {
+                previewScroll.scrollTo(0)
+            }
+            Column(
+                modifier = Modifier
+                    .weight(if (isDockedSoft) 0.48f else 0.43f)
+                    .fillMaxHeight()
+                    .background(
+                        palette?.fnBg?.copy(alpha = 0.48f)
+                            ?: MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f)
+                    )
+                    .padding(if (isDockedSoft) 10.dp else 10.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                if (activeItem != null) {
+                    // Top metadata bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${activeItem.text.length}字 · ${activeItem.useCount}次${if (activeItem.isPinned) " · 已置顶" else ""}",
+                            fontSize = if (isDockedSoft) 11.sp else 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette?.accentText ?: MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = activeItem.timestampLabel,
+                            fontSize = if (isDockedSoft) 10.5.sp else 9.5.sp,
+                            color = subTextColor
+                        )
+                    }
+
+                    // Freely scrollable full-text preview (zero gesture conflict with bottom send bar!)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (isDockedSoft) (palette?.keyBg?.copy(alpha = 0.72f) ?: Color.Transparent)
+                                else Color.Transparent
+                            )
+                            .padding(if (isDockedSoft) 8.dp else 0.dp)
+                            .verticalScroll(previewScroll)
+                    ) {
+                        Text(
+                            text = activeItem.text,
+                            fontSize = if (isDockedSoft) 13.sp else 11.5.sp,
+                            lineHeight = if (isDockedSoft) 19.sp else 16.sp,
+                            color = primaryTextColor
+                        )
+                    }
+
+                    // Fixed bottom action bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (isDockedSoft) 6.dp else 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isDockedSoft) {
+                            DockedClipActionChip(
+                                label = "发送",
+                                bg = palette?.enterBg ?: MaterialTheme.colorScheme.primary,
+                                fg = palette?.enterText ?: MaterialTheme.colorScheme.onPrimary,
+                                bold = true,
+                                modifier = Modifier.weight(1.25f)
+                            ) {
+                                if (AppPrefs.settings.value.enableSoftHapticFeedback) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                callbacks.onSelectClip(activeIdx, false)
+                            }
+                            DockedClipActionChip(
+                                label = "清洗发",
+                                bg = palette?.accentBg ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                fg = palette?.accentText ?: MaterialTheme.colorScheme.primary,
+                                bold = false,
+                                modifier = Modifier.weight(1.1f)
+                            ) {
+                                if (AppPrefs.settings.value.enableSoftHapticFeedback) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                callbacks.onSelectClip(activeIdx, true)
+                            }
+                            DockedClipActionChip(
+                                label = if (activeItem.isPinned) "取顶" else "置顶",
+                                bg = palette?.keyBg ?: MaterialTheme.colorScheme.surface,
+                                fg = primaryTextColor,
+                                bold = false,
+                                modifier = Modifier.weight(0.95f)
+                            ) {
+                                callbacks.onTogglePinClip(activeItem.id)
+                            }
+                            DockedClipActionChip(
+                                label = "删",
+                                bg = palette?.dangerBg ?: Color(0xFFFEE2E2),
+                                fg = palette?.dangerText ?: Color(0xFFB91C1C),
+                                bold = true,
+                                modifier = Modifier.weight(0.75f)
+                            ) {
+                                callbacks.onDeleteClip(activeItem.id)
+                            }
+                        } else {
+                            MiniActionChip("原样", primary = true) { callbacks.onSelectClip(activeIdx, false) }
+                            MiniActionChip("清洗") { callbacks.onSelectClip(activeIdx, true) }
+                            MiniActionChip(if (activeItem.isPinned) "取顶" else "置顶") { callbacks.onTogglePinClip(activeItem.id) }
+                            MiniActionChip(if (activeItem.queueOrder > 0) "移列" else "入列") { callbacks.onToggleQueueClip(activeItem.id) }
+                            MiniActionChip("删") { callbacks.onDeleteClip(activeItem.id) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DockedClipActionChip(
+    label: String,
+    bg: Color,
+    fg: Color,
+    bold: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Medium,
+            color = fg,
+            maxLines = 1,
+            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+        )
+    }
+}
+
+@Composable
+private fun MiniActionChip(label: String, primary: Boolean = false, onClick: () -> Unit) {
+    val chipShape = RoundedCornerShape(6.dp)
+    Text(
+        text = label,
+        fontSize = 9.5.sp,
+        fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Normal,
+        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+        color = if (primary) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .clip(chipShape)
+            .background(if (primary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface.copy(alpha = 0.9f))
+            .then(
+                if (!primary) Modifier.border(
+                    width = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                    shape = chipShape
+                ) else Modifier
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 3.5.dp)
+    )
+}
+
+@Composable
+private fun SymbolGridContent(
+    state: OverlayUiState,
+    callbacks: OverlayCallbacks,
+    overrideWidthDp: Int? = null,
+    isDockedSoft: Boolean = false,
+    palette: ResolvedKeyboardPalette? = null,
+    releaseToCommit: Boolean = true,
+    trackpadOnLeft: Boolean = false,
+    trackpadSameSideAsTabs: Boolean = false,
+    showTrackpadOnPhone: Boolean = false,
+    dockedSidebarWidthDp: Int = AppPrefs.DEFAULT_SYMBOL_SIDEBAR_WIDTH_DP,
+    dockedTrackpadWidthDp: Int = AppPrefs.DEFAULT_SYMBOL_TRACKPAD_WIDTH_DP,
+    highlightedIndex: Int = state.selectedIndex,
+    onHighlightIndexChanged: (Int) -> Unit = {}
+) {
+    val items = state.symbolItems
+    val categories = SymbolRepository.categories
+    val totalW = overrideWidthDp ?: 800
+    val isPhoneCompact = isDockedSoft && overrideWidthDp != null && overrideWidthDp < 600
+    val showTrackpad = isDockedSoft && (!isPhoneCompact || showTrackpadOnPhone)
+    val sidebarWidthDp = if (isDockedSoft) {
+        val baseW = if (isPhoneCompact) dockedSidebarWidthDp.coerceAtMost(76) else dockedSidebarWidthDp
+        baseW.coerceIn(AppPrefs.MIN_SYMBOL_SIDEBAR_WIDTH_DP, (totalW * 0.24f).toInt().coerceAtLeast(AppPrefs.MIN_SYMBOL_SIDEBAR_WIDTH_DP))
+    } else 46
+    val trackpadWidthDp = if (showTrackpad) {
+        val maxTrackpad = (totalW - sidebarWidthDp - 190).coerceAtLeast(AppPrefs.MIN_SYMBOL_TRACKPAD_WIDTH_DP)
+        dockedTrackpadWidthDp.coerceIn(AppPrefs.MIN_SYMBOL_TRACKPAD_WIDTH_DP, maxTrackpad)
+    } else 0
+
+    val columns = if (overrideWidthDp != null) {
+        val gridW = (overrideWidthDp - sidebarWidthDp - trackpadWidthDp - 20).coerceAtLeast(180)
+        if (state.query.isEmpty() && state.activeTabIndex == SymbolRepository.CAT_KAOMOJI) {
+            if (isPhoneCompact) 2 else (gridW / 136).coerceIn(2, 5)
+        } else if (isPhoneCompact) {
+            4
+        } else {
+            (gridW / 62).coerceIn(4, 12)
+        }
+    } else {
+        computeSymbolColumns(
+            widthDp = state.overlayWidthDp,
+            activeTabIndex = state.activeTabIndex,
+            isQueryEmpty = state.query.isEmpty()
+        )
+    }
+    val sidebarState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
+    val effectiveSelectedIdx = if (isDockedSoft) highlightedIndex else state.selectedIndex
+
+    LaunchedEffect(state.activeTabIndex, state.query.isEmpty()) {
+        if (state.query.isEmpty() && state.activeTabIndex in categories.indices) {
+            val visibleInfo = sidebarState.layoutInfo.visibleItemsInfo
+            val targetItem = visibleInfo.firstOrNull { it.index == state.activeTabIndex }
+            val viewportEnd = sidebarState.layoutInfo.viewportEndOffset
+            if (targetItem == null || targetItem.offset < 0 || targetItem.offset + targetItem.size > viewportEnd) {
+                sidebarState.animateScrollToItem(state.activeTabIndex)
+            }
+        }
+    }
+
+    LaunchedEffect(state.activeTabIndex, state.query, state.selectedIndex, items.size) {
+        if (!isDockedSoft && state.selectedIndex in items.indices) {
+            gridState.scrollToItem(state.selectedIndex)
+        } else if (isDockedSoft) {
+            gridState.scrollToItem(0)
+            onHighlightIndexChanged(0)
+        }
+    }
+
+    val categorySidebar: @Composable () -> Unit = {
+        LazyColumn(
+            state = sidebarState,
+            modifier = Modifier
+                .width(sidebarWidthDp.dp)
+                .fillMaxHeight()
+                .background(
+                    palette?.fnBg?.copy(alpha = 0.55f)
+                        ?: MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+                )
+                .padding(horizontal = if (isDockedSoft) 6.dp else 4.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isDockedSoft) 5.dp else 3.dp)
+        ) {
+            itemsIndexed(categories) { idx, label ->
+                val isActive = state.query.isEmpty() && state.activeTabIndex == idx
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(if (isDockedSoft) 8.dp else 6.dp))
+                        .background(
+                            if (isActive) (palette?.accentBg ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                            else Color.Transparent
+                        )
+                        .clickable { callbacks.onSelectSymbolTab(idx) }
+                        .padding(
+                            vertical = if (isDockedSoft) 11.dp else 5.dp,
+                            horizontal = if (isDockedSoft) 8.dp else 2.dp
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = if (isDockedSoft) 14.sp else 10.sp,
+                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = if (isActive) (palette?.accentText ?: MaterialTheme.colorScheme.primary)
+                        else (palette?.keyText?.copy(alpha = 0.78f) ?: MaterialTheme.colorScheme.onSurfaceVariant)
+                    )
+                }
+            }
+        }
+    }
+
+    val trackpadSidebar: @Composable () -> Unit = {
+        if (isDockedSoft && palette != null) {
+            ThumbSymbolTrackpad(
+                widthDp = trackpadWidthDp,
+                items = items,
+                columns = columns,
+                gridState = gridState,
+                palette = palette,
+                releaseToCommit = releaseToCommit,
+                highlightedIndex = effectiveSelectedIdx,
+                onHighlightIndexChanged = onHighlightIndexChanged,
+                onCommitSymbol = callbacks.onSelectSymbol
+            )
+        }
+    }
+
+    val symDividerColor = palette?.borderColor ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    Row(modifier = Modifier.fillMaxSize()) {
+        if (showTrackpad) {
+            if (trackpadSameSideAsTabs) {
+                if (trackpadOnLeft) {
+                    categorySidebar()
+                    VerticalDivider(thickness = 0.5.dp, color = symDividerColor)
+                    trackpadSidebar()
+                    VerticalDivider(thickness = 0.5.dp, color = symDividerColor)
+                }
+            } else if (trackpadOnLeft) {
+                trackpadSidebar()
+                VerticalDivider(thickness = 0.5.dp, color = symDividerColor)
+            } else {
+                categorySidebar()
+                VerticalDivider(thickness = 0.5.dp, color = symDividerColor)
+            }
+        } else {
+            categorySidebar()
+            VerticalDivider(thickness = 0.5.dp, color = symDividerColor)
+        }
+
+        // Center / Main grid area
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+        ) {
+            if (items.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.chisa_mascot_sleep),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(if (isDockedSoft) 48.dp else 40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                        Text(
+                            text = "没有匹配的符号、假名或拆字",
+                            fontSize = 12.sp,
+                            color = palette?.subText ?: MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(columns),
+                    state = gridState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = if (isPhoneCompact) 6.dp else 8.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isPhoneCompact) 6.dp else 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isPhoneCompact) 6.dp else 4.dp)
+                ) {
+                    gridItemsIndexed(items) { index, entry ->
+                        val isSelected = index == effectiveSelectedIdx
+                        val subLabel = entry.name.substringAfter('·', entry.name)
+                        val tileMainColor = palette?.keyText ?: MaterialTheme.colorScheme.onSurface
+                        val tileSubColor = palette?.subText ?: MaterialTheme.colorScheme.onSurfaceVariant
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(if (isPhoneCompact) 8.dp else 6.dp))
+                                .background(
+                                    if (isSelected) (palette?.accentBg ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                                    else (palette?.keyBg ?: MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                )
+                                .border(
+                                    width = if (isSelected) 1.dp else 0.5.dp,
+                                    color = if (isSelected) (palette?.enterBg ?: MaterialTheme.colorScheme.primary)
+                                    else (palette?.borderColor ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                                    shape = RoundedCornerShape(if (isPhoneCompact) 8.dp else 6.dp)
+                                )
+                                .clickable { callbacks.onSelectSymbol(entry.symbol) }
+                                .padding(
+                                    vertical = when {
+                                        isPhoneCompact && entry.category == SymbolRepository.CAT_KAOMOJI -> 10.dp
+                                        isPhoneCompact -> 9.dp
+                                        entry.category == SymbolRepository.CAT_KAOMOJI -> 4.dp
+                                        else -> 2.5.dp
+                                    },
+                                    horizontal = if (entry.category == SymbolRepository.CAT_KAOMOJI) 6.dp else 3.dp
+                                ),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            when {
+                                entry.symbol.contains('\n') -> {
+                                    Text(
+                                        text = entry.name,
+                                        fontSize = if (isPhoneCompact) 13.sp else 11.sp,
+                                        fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                        color = tileMainColor
+                                    )
+                                    Text(
+                                        text = "多行字符画",
+                                        fontSize = if (isPhoneCompact) 9.5.sp else 8.sp,
+                                        maxLines = 1,
+                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                        color = palette?.accentText ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                                    )
+                                }
+                                entry.category == SymbolRepository.CAT_KAOMOJI -> {
+                                    Text(
+                                        text = entry.symbol,
+                                        fontSize = if (isPhoneCompact) 14.sp else 11.5.sp,
+                                        fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                        color = tileMainColor
+                                    )
+                                    if (entry.name != entry.symbol) {
+                                        Text(
+                                            text = entry.name,
+                                            fontSize = if (isPhoneCompact) 9.5.sp else 8.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                            color = tileSubColor
+                                        )
+                                    }
+                                }
+                                entry.category == SymbolRepository.CAT_EMOJI -> {
+                                    Text(
+                                        text = entry.symbol,
+                                        fontSize = if (isPhoneCompact) 22.sp else 16.sp,
+                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                        color = tileMainColor
+                                    )
+                                    Text(
+                                        text = entry.name,
+                                        fontSize = if (isPhoneCompact) 9.5.sp else 8.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                        color = tileSubColor
+                                    )
+                                }
+                                else -> {
+                                    Text(
+                                        text = entry.symbol,
+                                        fontSize = if (isPhoneCompact) 19.sp else 13.5.sp,
+                                        fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                        color = tileMainColor
+                                    )
+                                    if (entry.pinyin.isNotEmpty()) {
+                                        Text(
+                                            text = entry.pinyin,
+                                            fontSize = if (isPhoneCompact) 9.5.sp else 8.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                            color = palette?.accentText ?: MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = subLabel,
+                                            fontSize = if (isPhoneCompact) 9.sp else 8.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                            color = tileSubColor
+                                        )
+                                    } else {
+                                        Text(
+                                            text = entry.name,
+                                            fontSize = if (isPhoneCompact) 9.5.sp else 8.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                            color = tileSubColor
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showTrackpad) {
+            if (trackpadSameSideAsTabs) {
+                if (!trackpadOnLeft) {
+                    VerticalDivider(thickness = 0.5.dp, color = symDividerColor)
+                    trackpadSidebar()
+                    VerticalDivider(thickness = 0.5.dp, color = symDividerColor)
+                    categorySidebar()
+                }
+            } else {
+                VerticalDivider(thickness = 0.5.dp, color = symDividerColor)
+                if (trackpadOnLeft) {
+                    categorySidebar()
+                } else {
+                    trackpadSidebar()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThumbSymbolTrackpad(
+    widthDp: Int,
+    items: List<SymbolEntry>,
+    columns: Int,
+    gridState: LazyGridState,
+    palette: ResolvedKeyboardPalette,
+    releaseToCommit: Boolean,
+    highlightedIndex: Int,
+    onHighlightIndexChanged: (Int) -> Unit,
+    onCommitSymbol: (String) -> Unit
+) {
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+
+    var padSize by remember { mutableStateOf(IntSize.Zero) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var isInCancelZone by remember { mutableStateOf(false) }
+    var scrollVelocityPx by remember { mutableFloatStateOf(0f) }
+    var dotNx by remember { mutableFloatStateOf(0.5f) }
+    var dotNy by remember { mutableFloatStateOf(0.5f) }
+
+    val latestItems by rememberUpdatedState(items)
+    val latestColumns by rememberUpdatedState(columns)
+    val latestRelease by rememberUpdatedState(releaseToCommit)
+    val latestHighlighted by rememberUpdatedState(highlightedIndex)
+    val latestOnHighlight by rememberUpdatedState(onHighlightIndexChanged)
+    val latestOnCommit by rememberUpdatedState(onCommitSymbol)
+
+    val quickStripHeightPx = with(density) { 26.dp.toPx() }
+    val tapSlopPx = with(density) { 8.dp.toPx() }
+
+    fun mapNormalizedToGridIndex(nx: Float, ny: Float): Int {
+        val list = latestItems
+        if (list.isEmpty()) return 0
+        val cols = latestColumns.coerceAtLeast(1)
+        val visible = gridState.layoutInfo.visibleItemsInfo
+        if (visible.isEmpty()) {
+            return (ny * list.size).toInt().coerceIn(0, list.lastIndex)
+        }
+        val firstRow = visible.first().index / cols
+        val lastRow = visible.last().index / cols
+        val rowCount = (lastRow - firstRow + 1).coerceAtLeast(1)
+        val targetRow = firstRow + (ny * rowCount).toInt().coerceIn(0, rowCount - 1)
+        val targetCol = (nx * cols).toInt().coerceIn(0, cols - 1)
+        return (targetRow * cols + targetCol).coerceIn(0, list.lastIndex)
+    }
+
+    // Continuous smooth scroll while finger rests on topmost/bottommost row or quick-scroll strips
+    LaunchedEffect(isScrubbing, scrollVelocityPx) {
+        if (!isScrubbing || scrollVelocityPx == 0f) return@LaunchedEffect
+        while (isScrubbing && scrollVelocityPx != 0f) {
+            gridState.scrollBy(scrollVelocityPx)
+            val nextIdx = mapNormalizedToGridIndex(dotNx, dotNy)
+            if (nextIdx != latestHighlighted) {
+                latestOnHighlight(nextIdx)
+            }
+            delay(45L)
+        }
+    }
+
+    val currentSymbol = items.getOrNull(highlightedIndex)?.symbol.orEmpty()
+
+    Column(
+        modifier = Modifier
+            .width(widthDp.dp)
+            .fillMaxHeight()
+            .background(palette.fnBg.copy(alpha = 0.45f))
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        // 1. Top Action / Cancel Bar (above the trackpad)
+        if (releaseToCommit) {
+            val bg = when {
+                isScrubbing && isInCancelZone -> palette.dangerBg
+                isScrubbing -> palette.accentBg
+                else -> palette.pillBg
+            }
+            val fg = when {
+                isScrubbing && isInCancelZone -> palette.dangerText
+                isScrubbing -> palette.accentText
+                else -> palette.subText
+            }
+            val text = when {
+                isScrubbing && isInCancelZone -> "✕ 松手取消发送"
+                isScrubbing -> "✕ 拖到此处取消发送"
+                else -> "松手即上屏"
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(bg),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = text,
+                    fontSize = 10.5.sp,
+                    fontWeight = if (isScrubbing) FontWeight.SemiBold else FontWeight.Normal,
+                    color = fg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.enterBg)
+                    .clickable(enabled = currentSymbol.isNotEmpty()) {
+                        if (AppPrefs.settings.value.enableSoftHapticFeedback) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        onCommitSymbol(currentSymbol)
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (currentSymbol.isNotEmpty()) "上屏 $currentSymbol" else "上屏",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.enterText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                )
+            }
+        }
+
+        // 2. Top Fast-Scroll Strip (tap or hold to fast-scroll UP)
+        FastScrollStrip(
+            label = "▲ 快滚",
+            active = isScrubbing && scrollVelocityPx < -30f,
+            palette = palette,
+            onStepScroll = {
+                scope.launch { gridState.scrollBy(-180f) }
+            },
+            onHoldTick = {
+                scope.launch { gridState.scrollBy(-56f) }
+            }
+        )
+
+        // 3. Main 2D Micro-Trackpad (maps small thumb glide across all visible symbols + edge auto-scroll)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(palette.keyBg)
+                .border(
+                    width = 1.dp,
+                    color = if (isScrubbing && !isInCancelZone) palette.enterBg.copy(alpha = 0.75f) else palette.borderColor,
+                    shape = RoundedCornerShape(10.dp)
+                )
+                .onSizeChanged { padSize = it }
+                .pointerInput(releaseToCommit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val down = awaitFirstDown(requireUnconsumed = true)
+                            val downX = down.position.x
+                            val downY = down.position.y
+                            var moved = false
+                            isScrubbing = true
+                            isInCancelZone = false
+                            scrollVelocityPx = 0f
+
+                            fun processPos(x: Float, y: Float) {
+                                val w = padSize.width.coerceAtLeast(1).toFloat()
+                                val h = padSize.height.coerceAtLeast(1).toFloat()
+                                val nx = (x / w).coerceIn(0f, 0.999f)
+                                val ny = (y / h).coerceIn(0f, 0.999f)
+                                dotNx = nx
+                                dotNy = ny
+
+                                // Check cancel bar above top fast-scroll strip (Mode A)
+                                if (latestRelease && y < -quickStripHeightPx) {
+                                    if (!isInCancelZone) {
+                                        isInCancelZone = true
+                                        if (AppPrefs.settings.value.enableSoftHapticFeedback) view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                    }
+                                    scrollVelocityPx = 0f
+                                    return
+                                }
+                                isInCancelZone = false
+
+                                // Update scrolling velocity for edge rows & top/bottom fast-scroll strips
+                                scrollVelocityPx = when {
+                                    y < 0f -> -48f                       // Slid into top ▲ fast-scroll strip
+                                    y > h -> +48f                        // Slid into bottom ▼ fast-scroll strip
+                                    ny < 0.14f -> -18f                   // Topmost row gentle auto-scroll
+                                    ny > 0.86f -> +18f                   // Bottommost row gentle auto-scroll
+                                    else -> 0f
+                                }
+
+                                val nextIdx = mapNormalizedToGridIndex(nx, ny)
+                                if (nextIdx != latestHighlighted) {
+                                    latestOnHighlight(nextIdx)
+                                    if (AppPrefs.settings.value.enableSoftHapticFeedback) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                }
+                            }
+
+                            if (latestRelease) {
+                                processPos(downX, downY)
+                            }
+
+                            while (true) {
+                                val ev = awaitPointerEvent(PointerEventPass.Main)
+                                val ch = ev.changes.firstOrNull { it.id == down.id }
+                                if (ch == null || !ch.pressed) break
+                                ch.consume()
+                                if (!moved && hypot(ch.position.x - downX, ch.position.y - downY) > tapSlopPx) {
+                                    moved = true
+                                }
+                                if (moved || latestRelease) {
+                                    processPos(ch.position.x, ch.position.y)
+                                }
+                            }
+
+                            val cancelled = isInCancelZone
+                            isScrubbing = false
+                            isInCancelZone = false
+                            scrollVelocityPx = 0f
+
+                            val targetSym = latestItems.getOrNull(latestHighlighted)?.symbol
+                            if (!targetSym.isNullOrEmpty()) {
+                                if (latestRelease) {
+                                    if (!cancelled) {
+                                        if (AppPrefs.settings.value.enableSoftHapticFeedback) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        latestOnCommit(targetSym)
+                                    }
+                                } else if (!moved) {
+                                    // Mode B: quick tap inside trackpad commits current highlighted symbol
+                                    if (AppPrefs.settings.value.enableSoftHapticFeedback) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    latestOnCommit(targetSym)
+                                }
+                            }
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            // Subtle dot indicator following thumb
+            if (isScrubbing && padSize.width > 0 && padSize.height > 0 && !isInCancelZone) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawCircle(
+                        color = palette.enterBg.copy(alpha = 0.65f),
+                        radius = 7.dp.toPx(),
+                        center = Offset(dotNx * size.width, dotNy * size.height)
+                    )
+                }
+            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(horizontal = 4.dp)
+            ) {
+                Text(
+                    text = "拇指触控区",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.accentText,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                )
+                Text(
+                    text = if (releaseToCommit) "滑动选 · 松手发" else "滑动选 · 轻点发",
+                    fontSize = 9.5.sp,
+                    color = palette.subText,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                )
+            }
+        }
+
+        // 4. Bottom Fast-Scroll Strip (tap or hold to fast-scroll DOWN)
+        FastScrollStrip(
+            label = "▼ 快滚",
+            active = isScrubbing && scrollVelocityPx > 30f,
+            palette = palette,
+            onStepScroll = {
+                scope.launch { gridState.scrollBy(+180f) }
+            },
+            onHoldTick = {
+                scope.launch { gridState.scrollBy(+56f) }
+            }
+        )
+    }
+}
+
+@Composable
+private fun FastScrollStrip(
+    label: String,
+    active: Boolean,
+    palette: ResolvedKeyboardPalette,
+    onStepScroll: () -> Unit,
+    onHoldTick: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val view = LocalView.current
+    var pressed by remember { mutableStateOf(false) }
+    val latestStep by rememberUpdatedState(onStepScroll)
+    val latestHold by rememberUpdatedState(onHoldTick)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(24.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (pressed || active) palette.accentBg else palette.pillBg)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val down = awaitFirstDown(requireUnconsumed = true)
+                        pressed = true
+                        if (AppPrefs.settings.value.enableSoftHapticFeedback) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        var held = false
+                        val job = scope.launch {
+                            delay(220L)
+                            held = true
+                            while (pressed) {
+                                latestHold()
+                                delay(50L)
+                            }
+                        }
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Main)
+                            val ch = ev.changes.firstOrNull { it.id == down.id }
+                            if (ch == null || !ch.pressed) break
+                        }
+                        job.cancel()
+                        pressed = false
+                        if (!held) {
+                            latestStep()
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (pressed || active) palette.accentText else palette.subText,
+            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+        )
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun CompactFooterBar(state: OverlayUiState, callbacks: OverlayCallbacks) {
+    val density = LocalDensity.current.density
+    var lastRawX by remember { mutableFloatStateOf(0f) }
+    var lastRawY by remember { mutableFloatStateOf(0f) }
+    var accumDx by remember { mutableFloatStateOf(0f) }
+    var accumDy by remember { mutableFloatStateOf(0f) }
+
+    val hint = when (state.mode) {
+        PanelMode.CLIPBOARD -> "↑↓/1-9 · Enter原样/Shift+Enter清洗 · Alt+P置顶 · Alt+A队列 · Tab短语"
+        PanelMode.SYMBOL -> "方向键 · Tab切类 · Enter/点击上屏 · Esc关闭"
+        PanelMode.NONE -> ""
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = hint,
+            fontSize = 9.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+            modifier = Modifier.weight(1f)
+        )
+
+        val handleColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+        Box(
+            modifier = Modifier
+                .size(width = 28.dp, height = 20.dp)
+                .pointerInteropFilter { ev ->
+                    when (ev.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            lastRawX = ev.rawX
+                            lastRawY = ev.rawY
+                            accumDx = 0f
+                            accumDy = 0f
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            accumDx += (ev.rawX - lastRawX) / density
+                            accumDy += (ev.rawY - lastRawY) / density
+                            lastRawX = ev.rawX
+                            lastRawY = ev.rawY
+                            val dw = accumDx.toInt()
+                            val dh = accumDy.toInt()
+                            if (dw != 0 || dh != 0) {
+                                accumDx -= dw
+                                accumDy -= dh
+                                callbacks.onResizeDelta(dw, dh)
+                            }
+                            true
+                        }
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            callbacks.onResizeEnd()
+                            true
+                        }
+                        else -> false
+                    }
+                },
+            contentAlignment = Alignment.BottomEnd
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .padding(end = 1.dp, bottom = 1.dp)
+                    .size(11.dp)
+            ) {
+                val stroke = 1.4.dp.toPx()
+                val w = size.width
+                val h = size.height
+                drawLine(handleColor, Offset(w * 0.25f, h), Offset(w, h * 0.25f), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawLine(handleColor, Offset(w * 0.55f, h), Offset(w, h * 0.55f), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawLine(handleColor, Offset(w * 0.85f, h), Offset(w, h * 0.85f), strokeWidth = stroke, cap = StrokeCap.Round)
+            }
+        }
+    }
+}

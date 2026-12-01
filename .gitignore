@@ -1,0 +1,27 @@
+# Gradle & Kotlin caches
+.gradle/
+.kotlin/
+build/
+app/build/
+.cxx/
+
+# IDE & local environment
+.idea/
+*.iml
+local.properties
+captures/
+
+# Signing keys & release binaries (NEVER commit to Git!)
+chisakey-release.jks
+keystore.properties
+*.jks
+*.keystore
+*.p12
+release/
+*.apk
+*.aab
+
+# OS clutter
+.DS_Store
+Thumbs.db
+*.log

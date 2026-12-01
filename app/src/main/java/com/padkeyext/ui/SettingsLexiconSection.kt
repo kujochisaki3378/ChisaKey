@@ -1,0 +1,740 @@
+package com.padkeyext.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.padkeyext.R
+import com.padkeyext.data.db.AppDatabase
+import com.padkeyext.data.db.UserWordEntity
+import com.padkeyext.data.symbol.CustomLexiconStore
+import com.padkeyext.data.symbol.CustomSymbolRecord
+import com.padkeyext.data.symbol.CustomWordRecord
+import com.padkeyext.data.symbol.SymbolAssetsIndex
+import com.padkeyext.data.symbol.SymbolRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private enum class LexiconTab(val label: String) {
+    WORDS("自定义词库 / 短语"),
+    LEARNED("自动学习词条"),
+    KAOMOJI("颜文字触发词"),
+    SYMBOLS("直出符号库")
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsLexiconSection(
+    database: AppDatabase,
+    customWords: List<UserWordEntity>,
+    learnedWords: List<UserWordEntity> = emptyList()
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val customKaomojis by CustomLexiconStore.customKaomojis.collectAsState()
+    val hiddenKaomojis by CustomLexiconStore.hiddenKaomojis.collectAsState()
+    val customSymbols by CustomLexiconStore.customSymbols.collectAsState()
+    val hiddenSymbols by CustomLexiconStore.hiddenSymbols.collectAsState()
+
+    var activeTab by remember { mutableStateOf(LexiconTab.WORDS) }
+    var searchQuery by remember { mutableStateOf("") }
+    var feedback by remember { mutableStateOf("") }
+
+    // Manual Add / Edit inputs
+    var codeInput by remember { mutableStateOf("") }
+    var valueInput by remember { mutableStateOf("") }
+    var nameInput by remember { mutableStateOf("") }
+    var editingWordId by remember { mutableStateOf<Long?>(null) }
+
+    // Bulk paste area
+    var bulkText by remember { mutableStateOf("") }
+    var showBulkBox by remember { mutableStateOf(false) }
+
+    fun currentTemplate(): String = when (activeTab) {
+        LexiconTab.WORDS, LexiconTab.LEARNED -> CustomLexiconStore.WORDS_TXT_TEMPLATE
+        LexiconTab.KAOMOJI -> CustomLexiconStore.KAOMOJI_TXT_TEMPLATE
+        LexiconTab.SYMBOLS -> CustomLexiconStore.SYMBOLS_TXT_TEMPLATE
+    }
+
+    fun currentFormatHint(): String = when (activeTab) {
+        LexiconTab.WORDS -> "格式：每行 编码<Tab>词条（也支持空格分隔或 .json 数组 [{\"code\":\"ck\",\"word\":\"ChisaKey\"}]）"
+        LexiconTab.LEARNED -> "自动学习词条记录你高频打出的新词，可在下方搜索、删除错学词或升级为自定义常驻词条。"
+        LexiconTab.KAOMOJI -> "格式：每行 触发词1,触发词2<Tab>颜文字<Tab>备注（支持 .txt / .json，会覆盖同颜文字内置触发词）"
+        LexiconTab.SYMBOLS -> "格式：每行 编码1,编码2<Tab>符号<Tab>名称（支持 .txt / .json，中英文免 v 模式与 vf 均即时生效）"
+    }
+
+    fun buildExportContent(): String = when (activeTab) {
+        LexiconTab.WORDS -> CustomLexiconStore.formatWordsTsv(
+            customWords.map { CustomWordRecord(it.code, it.word, it.weight) }
+        )
+        LexiconTab.LEARNED -> CustomLexiconStore.formatWordsTsv(
+            learnedWords.map { CustomWordRecord(it.code, it.word, it.weight) }
+        )
+        LexiconTab.KAOMOJI -> {
+            val merged = CustomLexiconStore.mergeKaomojiEntries(SymbolAssetsIndex.kaomojiEntries)
+            CustomLexiconStore.formatSymbolsTsv(
+                merged.map { CustomSymbolRecord(it.symbol, it.name, it.aliases) },
+                "# ChisaKey 颜文字触发词（每行：触发词(逗号分隔)<Tab>颜文字<Tab>备注）"
+            )
+        }
+        LexiconTab.SYMBOLS -> {
+            val all = customSymbols + SymbolRepository.searchCuratedSymbols("", emptyMap(), limit = 40)
+                .filter { e -> customSymbols.none { it.symbol == e.symbol } }
+                .map { CustomSymbolRecord(it.symbol, it.name, it.aliases) }
+            CustomLexiconStore.formatSymbolsTsv(
+                all,
+                "# ChisaKey 直出符号库（每行：编码(逗号分隔)<Tab>符号<Tab>名称）"
+            )
+        }
+    }
+
+    fun applyImportRaw(raw: String) {
+        when (activeTab) {
+            LexiconTab.WORDS, LexiconTab.LEARNED -> {
+                val parsed = CustomLexiconStore.parseWordText(raw)
+                if (parsed.isEmpty()) {
+                    feedback = "未解析到有效词条，请检查每行是否为「编码<Tab>词条」或标准 JSON"
+                    return
+                }
+                scope.launch(Dispatchers.IO) {
+                    parsed.forEach { rec ->
+                        database.userWordDao().upsert(
+                            UserWordEntity(code = rec.code, word = rec.word, weight = rec.weight, isCustom = true)
+                        )
+                    }
+                    withContext(Dispatchers.Main) {
+                        feedback = "已成功导入 ${parsed.size} 条自定义词库，即时生效"
+                    }
+                }
+            }
+            LexiconTab.KAOMOJI -> {
+                val count = CustomLexiconStore.importCustomKaomojis(raw)
+                feedback = if (count > 0) "已导入 $count 条颜文字触发词（vy 与符号面板即时生效）" else "未解析到有效颜文字条目"
+            }
+            LexiconTab.SYMBOLS -> {
+                val count = CustomLexiconStore.importCustomSymbols(raw)
+                feedback = if (count > 0) "已导入 $count 条直出符号（中英文直出与 vf 即时生效）" else "未解析到有效符号条目"
+            }
+        }
+    }
+
+    val openDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val text = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            }.getOrNull()
+            withContext(Dispatchers.Main) {
+                if (text.isNullOrBlank()) {
+                    feedback = "读取文件失败或文件为空"
+                } else {
+                    applyImportRaw(text)
+                }
+            }
+        }
+    }
+
+    val createDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val payload = buildExportContent()
+        scope.launch(Dispatchers.IO) {
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(payload) }
+            }.isSuccess
+            withContext(Dispatchers.Main) {
+                feedback = if (ok) "导出成功，文件已保存" else "导出失败，请检查存储权限"
+            }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // 1. Sub-tab switcher + Import/Export Bar
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = activeTab == LexiconTab.WORDS,
+                        onClick = {
+                            activeTab = LexiconTab.WORDS
+                            editingWordId = null; codeInput = ""; valueInput = ""; nameInput = ""; feedback = ""
+                        },
+                        label = { Text("${LexiconTab.WORDS.label} (${customWords.size})") }
+                    )
+                    FilterChip(
+                        selected = activeTab == LexiconTab.LEARNED,
+                        onClick = {
+                            activeTab = LexiconTab.LEARNED
+                            editingWordId = null; codeInput = ""; valueInput = ""; nameInput = ""; feedback = ""
+                        },
+                        label = { Text("${LexiconTab.LEARNED.label} (${learnedWords.size})") }
+                    )
+                    FilterChip(
+                        selected = activeTab == LexiconTab.KAOMOJI,
+                        onClick = {
+                            activeTab = LexiconTab.KAOMOJI
+                            editingWordId = null; codeInput = ""; valueInput = ""; nameInput = ""; feedback = ""
+                        },
+                        label = { Text("${LexiconTab.KAOMOJI.label} (+${customKaomojis.size})") }
+                    )
+                    FilterChip(
+                        selected = activeTab == LexiconTab.SYMBOLS,
+                        onClick = {
+                            activeTab = LexiconTab.SYMBOLS
+                            editingWordId = null; codeInput = ""; valueInput = ""; nameInput = ""; feedback = ""
+                        },
+                        label = { Text("${LexiconTab.SYMBOLS.label} (+${customSymbols.size})") }
+                    )
+                }
+
+                // Inline Import Format Guide & Template Box right next to controls
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "导入格式说明与模板",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = currentFormatHint(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = currentTemplate(),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                                .padding(8.dp)
+                        )
+                    }
+                }
+
+                // Import / Export / Restore action buttons (FlowRow wraps cleanly, zero horizontal scroll!)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            openDocLauncher.launch(arrayOf("text/*", "application/json", "*/*"))
+                        }
+                    ) {
+                        Text("📥 从文件导入 (.txt/.json)")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showBulkBox = !showBulkBox
+                            if (showBulkBox && bulkText.isBlank()) {
+                                bulkText = currentTemplate()
+                            }
+                        }
+                    ) {
+                        Text(if (showBulkBox) "收起粘贴导入框" else "📋 粘贴批量导入")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val fileName = when (activeTab) {
+                                LexiconTab.WORDS -> "chisakey_words.txt"
+                                LexiconTab.LEARNED -> "chisakey_learned_words.txt"
+                                LexiconTab.KAOMOJI -> "chisakey_kaomoji.txt"
+                                LexiconTab.SYMBOLS -> "chisakey_symbols.txt"
+                            }
+                            createDocLauncher.launch(fileName)
+                        }
+                    ) {
+                        Text("📤 导出为文件")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val cm = context.getSystemService(ClipboardManager::class.java)
+                            cm?.setPrimaryClip(ClipData.newPlainText("ChisaKey Export", buildExportContent()))
+                            Toast.makeText(context, "已复制导出内容到剪贴板", Toast.LENGTH_SHORT).show()
+                        }
+                    ) {
+                        Text("📋 复制导出内容")
+                    }
+                    if (activeTab == LexiconTab.LEARNED && learnedWords.isNotEmpty()) {
+                        TextButton(
+                            onClick = {
+                                scope.launch(Dispatchers.IO) { database.userWordDao().clearLearnedWords() }
+                                feedback = "已清空全部自动学习词条"
+                            }
+                        ) { Text("清空全部学习词") }
+                    }
+                    if (activeTab == LexiconTab.KAOMOJI && (customKaomojis.isNotEmpty() || hiddenKaomojis.isNotEmpty())) {
+                        TextButton(
+                            onClick = {
+                                CustomLexiconStore.resetKaomojiDefaults()
+                                feedback = "已恢复全部内置颜文字默认触发词"
+                            }
+                        ) { Text("恢复默认") }
+                    }
+                    if (activeTab == LexiconTab.SYMBOLS && (customSymbols.isNotEmpty() || hiddenSymbols.isNotEmpty())) {
+                        TextButton(
+                            onClick = {
+                                CustomLexiconStore.resetSymbolDefaults()
+                                feedback = "已恢复全部内置直出符号默认映射"
+                            }
+                        ) { Text("恢复默认") }
+                    }
+                }
+
+                if (showBulkBox) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = bulkText,
+                            onValueChange = { bulkText = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 4,
+                            maxLines = 8,
+                            label = { Text("粘贴 TSV 或 JSON 文本（可直接按模板修改后导入）") }
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    applyImportRaw(bulkText)
+                                    showBulkBox = false
+                                }
+                            ) { Text("确认导入") }
+                            OutlinedButton(onClick = { bulkText = currentTemplate() }) {
+                                Text("填入示例模板")
+                            }
+                            TextButton(onClick = { bulkText = "" }) { Text("清空") }
+                        }
+                    }
+                }
+
+                if (feedback.isNotEmpty()) {
+                    Text(
+                        text = feedback,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+
+        // 2. Manual Add / Edit Card (with template quick-fill button)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (editingWordId != null) "修改条目" else "手动新增 / 修改",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    TextButton(
+                        onClick = {
+                            when (activeTab) {
+                                LexiconTab.WORDS, LexiconTab.LEARNED -> { codeInput = "ck"; valueInput = "ChisaKey"; nameInput = "" }
+                                LexiconTab.KAOMOJI -> { codeInput = "yygq, yyr"; valueInput = "(\u3000^ω^)"; nameInput = "阴阳人" }
+                                LexiconTab.SYMBOLS -> { codeInput = "ohm, oumu"; valueInput = "Ω"; nameInput = "欧姆" }
+                            }
+                        }
+                    ) { Text("填入填写示例") }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = codeInput,
+                        onValueChange = { codeInput = it },
+                        modifier = Modifier.weight(0.35f),
+                        singleLine = true,
+                        label = {
+                            Text(
+                                when (activeTab) {
+                                    LexiconTab.WORDS, LexiconTab.LEARNED -> "编码 (如 ck)"
+                                    LexiconTab.KAOMOJI -> "触发拼音 (逗号分隔)"
+                                    LexiconTab.SYMBOLS -> "直出编码 (逗号分隔)"
+                                }
+                            )
+                        }
+                    )
+                    OutlinedTextField(
+                        value = valueInput,
+                        onValueChange = { valueInput = it },
+                        modifier = Modifier.weight(0.38f),
+                        singleLine = true,
+                        label = {
+                            Text(
+                                when (activeTab) {
+                                    LexiconTab.WORDS, LexiconTab.LEARNED -> "词条 / 常用语"
+                                    LexiconTab.KAOMOJI -> "颜文字本体"
+                                    LexiconTab.SYMBOLS -> "符号本体 (如 Ω)"
+                                }
+                            )
+                        }
+                    )
+                    if (activeTab != LexiconTab.WORDS && activeTab != LexiconTab.LEARNED) {
+                        OutlinedTextField(
+                            value = nameInput,
+                            onValueChange = { nameInput = it },
+                            modifier = Modifier.weight(0.27f),
+                            singleLine = true,
+                            label = { Text("备注/名称") }
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            val rawCode = codeInput.trim()
+                            val rawVal = valueInput.trim()
+                            if (rawCode.isEmpty() || rawVal.isEmpty()) {
+                                feedback = "请先填写编码与对应内容"
+                                return@Button
+                            }
+                            when (activeTab) {
+                                LexiconTab.WORDS, LexiconTab.LEARNED -> {
+                                    val cleanCode = rawCode.lowercase().replace(" ", "")
+                                    val oldId = editingWordId
+                                    scope.launch(Dispatchers.IO) {
+                                        if (oldId != null) {
+                                            customWords.firstOrNull { it.id == oldId }?.let {
+                                                database.userWordDao().deleteById(it.id)
+                                            }
+                                        }
+                                        database.userWordDao().upsert(
+                                            UserWordEntity(code = cleanCode, word = rawVal, weight = 80_000, isCustom = true)
+                                        )
+                                        withContext(Dispatchers.Main) {
+                                            feedback = "已保存词条：$cleanCode → $rawVal"
+                                            editingWordId = null; codeInput = ""; valueInput = ""
+                                        }
+                                    }
+                                }
+                                LexiconTab.KAOMOJI -> {
+                                    val trigs = rawCode.split(',', '，', ';', '；').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+                                    CustomLexiconStore.upsertCustomKaomoji(CustomSymbolRecord(rawVal, nameInput.trim().ifEmpty { rawVal }, trigs))
+                                    feedback = "已保存颜文字：${trigs.joinToString(",")} → $rawVal"
+                                    codeInput = ""; valueInput = ""; nameInput = ""
+                                }
+                                LexiconTab.SYMBOLS -> {
+                                    val trigs = rawCode.split(',', '，', ';', '；').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+                                    CustomLexiconStore.upsertCustomSymbol(CustomSymbolRecord(rawVal, nameInput.trim().ifEmpty { rawVal }, trigs))
+                                    feedback = "已保存直出符号：${trigs.joinToString(",")} → $rawVal"
+                                    codeInput = ""; valueInput = ""; nameInput = ""
+                                }
+                            }
+                        }
+                    ) {
+                        Text(if (editingWordId != null) "保存修改" else "＋ 保存到库")
+                    }
+                    if (editingWordId != null || codeInput.isNotEmpty() || valueInput.isNotEmpty()) {
+                        TextButton(onClick = { editingWordId = null; codeInput = ""; valueInput = ""; nameInput = "" }) {
+                            Text("取消")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Searchable Item List with Edit / Delete
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text("搜索已有编码、词条、颜文字或符号（可点右侧「改」「删」直接调整）") }
+                )
+
+                val q = searchQuery.trim().lowercase()
+                when (activeTab) {
+                    LexiconTab.WORDS -> {
+                        val filtered = customWords.filter {
+                            q.isEmpty() || it.code.contains(q, true) || it.word.contains(q, true)
+                        }.take(40)
+                        if (filtered.isEmpty()) {
+                            LexiconEmptyMascot("暂无匹配的自定义词条，可在上方新增或批量导入")
+                        } else {
+                            filtered.forEach { item ->
+                                LexiconItemRow(
+                                    code = item.code,
+                                    value = item.word,
+                                    tag = "自定义",
+                                    onEdit = {
+                                        editingWordId = item.id
+                                        codeInput = item.code
+                                        valueInput = item.word
+                                    },
+                                    onDelete = {
+                                        scope.launch(Dispatchers.IO) { database.userWordDao().deleteById(item.id) }
+                                        feedback = "已删除词条：${item.word}"
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    LexiconTab.LEARNED -> {
+                        val filtered = learnedWords.filter {
+                            q.isEmpty() || it.code.contains(q, true) || it.word.contains(q, true)
+                        }.take(50)
+                        if (filtered.isEmpty()) {
+                            LexiconEmptyMascot("暂无自动学习词条（打字选中高频新词后会自动出现在这里）")
+                        } else {
+                            filtered.forEach { item ->
+                                LexiconItemRow(
+                                    code = item.code,
+                                    value = item.word,
+                                    tag = "已用 ${item.useCount} 次 · 自动学习",
+                                    onEdit = {
+                                        editingWordId = item.id
+                                        codeInput = item.code
+                                        valueInput = item.word
+                                        feedback = "已载入学习词「${item.word}」，点击上方保存可升为常驻自定义词"
+                                    },
+                                    onDelete = {
+                                        scope.launch(Dispatchers.IO) { database.userWordDao().deleteById(item.id) }
+                                        feedback = "已忘词删除：${item.word}"
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    LexiconTab.KAOMOJI -> {
+                        val customSet = customKaomojis.map { it.symbol }.toHashSet()
+                        val merged = CustomLexiconStore.mergeKaomojiEntries(SymbolAssetsIndex.kaomojiEntries)
+                            .filter { e ->
+                                q.isEmpty() || e.symbol.contains(q, true) || e.name.contains(q, true) ||
+                                    e.aliases.any { it.contains(q, true) }
+                            }
+                            .take(40)
+                        if (merged.isEmpty()) {
+                            LexiconEmptyMascot("暂无匹配的颜文字")
+                        } else {
+                            merged.forEach { entry ->
+                                val isCustom = entry.symbol in customSet
+                                val isBuiltIn = SymbolAssetsIndex.kaomojiEntries.any { it.symbol == entry.symbol }
+                                LexiconItemRow(
+                                    code = entry.aliases.take(4).joinToString(", "),
+                                    value = entry.symbol,
+                                    tag = if (isCustom) "${entry.name} · 已修改" else entry.name,
+                                    onEdit = {
+                                        codeInput = entry.aliases.joinToString(", ")
+                                        valueInput = entry.symbol
+                                        nameInput = entry.name
+                                        feedback = "已载入「${entry.symbol}」，在上方修改触发词后点保存即可"
+                                    },
+                                    onDelete = {
+                                        CustomLexiconStore.removeOrHideKaomoji(entry.symbol, isBuiltIn)
+                                        feedback = if (isBuiltIn) "已隐藏内置颜文字：${entry.symbol}" else "已删除自定义颜文字：${entry.symbol}"
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    LexiconTab.SYMBOLS -> {
+                        val customSet = customSymbols.map { it.symbol }.toHashSet()
+                        val builtInPool = SymbolRepository.searchCuratedSymbols(q, emptyMap(), limit = 40)
+                        val customFiltered = customSymbols.filter { rec ->
+                            q.isEmpty() || rec.symbol.contains(q, true) || rec.name.contains(q, true) ||
+                                rec.triggers.any { it.contains(q, true) }
+                        }
+                        val combined = (customFiltered.map { Triple(it.triggers.joinToString(", "), it.symbol, "${it.name} · 自定义") } +
+                            builtInPool.filter { it.symbol !in customSet && it.symbol !in hiddenSymbols }
+                                .map { Triple(it.aliases.take(4).joinToString(", "), it.symbol, it.name) }
+                            ).take(40)
+
+                        if (combined.isEmpty()) {
+                            LexiconEmptyMascot("暂无匹配的符号")
+                        } else {
+                            combined.forEach { (trigs, sym, tag) ->
+                                val isBuiltIn = builtInPool.any { it.symbol == sym }
+                                LexiconItemRow(
+                                    code = trigs,
+                                    value = sym,
+                                    tag = tag,
+                                    onEdit = {
+                                        codeInput = trigs
+                                        valueInput = sym
+                                        nameInput = tag.substringBefore(" ·")
+                                        feedback = "已载入符号「$sym」，修改编码后保存即覆盖"
+                                    },
+                                    onDelete = {
+                                        CustomLexiconStore.removeOrHideSymbol(sym, isBuiltIn)
+                                        feedback = "已移除符号：$sym"
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LexiconItemRow(
+    code: String,
+    value: String,
+    tag: String,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = code.ifEmpty { "-" },
+                style = MaterialTheme.typography.labelMedium,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .width(120.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                    .padding(horizontal = 7.dp, vertical = 3.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (tag.isNotEmpty()) {
+                    Text(
+                        text = tag,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            TextButton(onClick = onEdit) { Text("改") }
+            TextButton(onClick = onDelete) { Text("删", color = MaterialTheme.colorScheme.error) }
+        }
+    }
+}
+
+@Composable
+private fun LexiconEmptyMascot(message: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Image(
+            painter = painterResource(R.drawable.chisa_mascot_sleep),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(12.dp))
+        )
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
