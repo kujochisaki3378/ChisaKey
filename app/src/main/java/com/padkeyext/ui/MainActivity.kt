@@ -1201,6 +1201,44 @@ private fun SettingsTypingSection(detailWidthDp: Int, settings: PadKeySettings) 
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "中文拼音方案（全拼 / 四大双拼方案，+0 MB 零膨胀）",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        com.padkeyext.data.pinyin.ShuangpinScheme.entries.forEach { scheme ->
+                            FilterChip(
+                                selected = settings.shuangpinScheme == scheme,
+                                onClick = { AppPrefs.setShuangpinScheme(scheme) },
+                                label = { Text(scheme.label) }
+                            )
+                        }
+                    }
+                }
+                SettingSwitchRow(
+                    title = "中文九键拼音（T9 九宫格布局）",
+                    subtitle = "手机/合拢态一键切换九键与 26 键，左侧自带音节过滤栏，也可在键盘顶栏随时一键切换",
+                    checked = settings.enableChineseT9,
+                    onCheckedChange = { AppPrefs.setEnableChineseT9(it) }
+                )
+                SettingSwitchRow(
+                    title = "离线 Bigram 联想预测词",
+                    subtitle = "上屏后自动在候选栏预测下一个常用词，并本地持久化记忆你的个人词语搭配",
+                    checked = settings.enableNextWordPrediction,
+                    onCheckedChange = { AppPrefs.setEnableNextWordPrediction(it) }
+                )
+                SettingSwitchRow(
+                    title = "删字同音改选与退格撤回拼音",
+                    subtitle = "删掉单字（如「的」）立刻弹出「得/地/德」改选；刚上屏多字词 3.5 秒内按退格直接还原拼音重选",
+                    checked = settings.enablePostDeleteCorrection,
+                    onCheckedChange = { AppPrefs.setEnablePostDeleteCorrection(it) }
+                )
+                HorizontalDivider()
                 SettingSwitchRow(
                     title = "☁ 异步云拼音/日语整句联想（google.cn 免代理）",
                     subtitle = "本地毫秒出词，后台直连补充整句到第 2 候选位并本地学习",

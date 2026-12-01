@@ -15,12 +15,17 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -48,6 +53,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -58,12 +64,15 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -80,8 +89,11 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.padkeyext.data.input.SmartInputHelper
+import com.padkeyext.data.pinyin.PinyinDictIndex
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.symbol.SymbolEntry
 import com.padkeyext.data.symbol.SymbolRepository
@@ -133,6 +145,10 @@ fun DotDragGripCanvas(modifier: Modifier = Modifier) {
 data class OverlayCallbacks(
     val onClose: () -> Unit = {},
     val onSwitchMode: (PanelMode) -> Unit = {},
+    val onSwitchTo123: () -> Unit = {},
+    val onSwitchIme: () -> Unit = {},
+    val onDismissKeyboard: () -> Unit = {},
+    val onCommitCustomText: (String) -> Unit = {},
     val onSelectClipTab: (Int) -> Unit = {},
     val onSelectClip: (index: Int, cleanPaste: Boolean) -> Unit = { _, _ -> },
     val onTogglePinClip: (id: Long) -> Unit = {},
@@ -165,12 +181,22 @@ fun OverlayPanel(
     val softProfile = settings.softProfile(isLandscape)
 
     if (isDockedSoftKeyboard) {
-        val isCompactPhone = screenWidthDp < 600
-        val dockedHeight = when (softProfile.heightLevel) {
-            0 -> if (isCompactPhone) 280.dp else 252.dp
-            2 -> if (isCompactPhone) 332.dp else 304.dp
-            else -> if (isCompactPhone) 304.dp else 278.dp
+        // Mirror ImeSoftKeyboard's exact height & bottom chin geometry so switching between
+        // Main ABC / 123 / Symbol / Clipboard has ZERO vertical height jump (0.0 dp jitter)!
+        val isWideScreen = screenWidthDp >= 640
+        val isCompactPhone = !isWideScreen
+        val isSplit = isWideScreen && softProfile.splitEnabled
+        val showBottomChin = settings.softKeyboardBottomChinEnabled && (isCompactPhone || !isSplit)
+        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val safeBottom = if (showBottomChin) maxOf(navBottom, 6.dp) else maxOf(navBottom, 10.dp)
+        val keyHeight = when (softProfile.heightLevel) {
+            0 -> if (isCompactPhone) 46.dp else 42.dp
+            2 -> if (isCompactPhone) 58.dp else 54.dp
+            else -> if (isCompactPhone) 52.dp else 48.dp
         }
+        val rowGap = if (isCompactPhone) 5.dp else 6.dp
+        val gridAreaHeight = keyHeight * 4 + rowGap * 3
+
         var dockedHighlightIdx by remember(state.activeTabIndex, state.query, state.symbolItems.size) {
             mutableIntStateOf(state.selectedIndex.coerceIn(0, (state.symbolItems.size - 1).coerceAtLeast(0)))
         }
@@ -179,13 +205,16 @@ fun OverlayPanel(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(palette.panelBg)
-                .navigationBarsPadding()
-                .height(dockedHeight),
+                .background(palette.panelBg),
             shape = RoundedCornerShape(0.dp),
             color = palette.panelBg
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, bottom = safeBottom),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 DockedSoftPanelHeader(
                     state = state,
                     palette = palette,
@@ -194,11 +223,10 @@ fun OverlayPanel(
                     highlightedSymbol = highlightedSymbol,
                     callbacks = callbacks
                 )
-                HorizontalDivider(thickness = 0.5.dp, color = palette.borderColor)
                 Box(
                     modifier = Modifier
-                        .weight(1f)
                         .fillMaxWidth()
+                        .height(gridAreaHeight)
                 ) {
                     when (state.mode) {
                         PanelMode.CLIPBOARD -> ClipboardSplitContent(
@@ -221,10 +249,55 @@ fun OverlayPanel(
                             showTrackpadOnPhone = settings.symbolShowTrackpadOnPhone,
                             dockedSidebarWidthDp = softProfile.symbolSidebarWidthDp,
                             dockedTrackpadWidthDp = softProfile.symbolTrackpadWidthDp,
+                            dockedKeyHeight = keyHeight,
                             highlightedIndex = dockedHighlightIdx,
                             onHighlightIndexChanged = { dockedHighlightIdx = it }
                         )
                         PanelMode.NONE -> Unit
+                    }
+                }
+                if (showBottomChin) {
+                    val chinH = settings.softKeyboardBottomChinHeightDp.coerceIn(
+                        AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP,
+                        AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP
+                    ).dp
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(chinH)
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "切换键盘",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.subText,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = callbacks.onSwitchIme)
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                        )
+                        val rightChinLabel = when (settings.softBottomChinRightAction) {
+                            AppPrefs.CHIN_ACTION_CLIPBOARD -> "剪贴板" to { callbacks.onSwitchMode(PanelMode.CLIPBOARD) }
+                            AppPrefs.CHIN_ACTION_SYMBOL -> "符号" to { callbacks.onSwitchMode(PanelMode.SYMBOL) }
+                            else -> null
+                        }
+                        if (rightChinLabel != null) {
+                            Text(
+                                text = rightChinLabel.first,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.subText,
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(onClick = rightChinLabel.second)
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -301,24 +374,27 @@ private fun DockedSoftPanelHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = if (isCompactPhone) 8.dp else 10.dp, vertical = 6.dp),
+            .height(38.dp)
+            .padding(horizontal = if (isCompactPhone) 4.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (isCompactPhone) 5.dp else 8.dp)
     ) {
-        Text(
-            text = if (isCompactPhone) "← 返回" else "← 返回键盘",
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = palette.accentText,
-            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(palette.accentBg)
-                .clickable(onClick = callbacks.onClose)
-                .padding(horizontal = if (isCompactPhone) 8.dp else 11.dp, vertical = 6.dp)
-        )
-
         val clipActive = state.mode == PanelMode.CLIPBOARD
+        if (clipActive) {
+            Text(
+                text = if (isCompactPhone) "← 返回" else "← 返回键盘",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.accentText,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.accentBg)
+                    .clickable(onClick = callbacks.onClose)
+                    .padding(horizontal = if (isCompactPhone) 8.dp else 11.dp, vertical = 6.dp)
+            )
+        }
+
         Text(
             text = "剪贴板",
             fontSize = 12.sp,
@@ -402,33 +478,19 @@ private fun DockedSoftPanelHeader(
                     }
                 }
             }
-
-            // Lock toggle for continuous multi-symbol input (crisp plain Chinese text, no emoji!)
-            Text(
-                text = if (state.symbolPanelLocked) "连输已锁" else "锁定连输",
-                fontSize = 11.5.sp,
-                fontWeight = if (state.symbolPanelLocked) FontWeight.Bold else FontWeight.Normal,
-                color = if (state.symbolPanelLocked) palette.enterText else palette.pillText,
-                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (state.symbolPanelLocked) palette.enterBg else palette.pillBg)
-                    .clickable(onClick = callbacks.onToggleSymbolLock)
-                    .padding(horizontal = 9.dp, vertical = 5.5.dp)
-            )
         }
 
         Text(
-            text = "⌄",
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
+            text = "收起",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
             color = palette.pillText,
             style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
                 .background(palette.pillBg)
-                .clickable(onClick = callbacks.onClose)
-                .padding(horizontal = 10.dp, vertical = 5.dp)
+                .clickable(onClick = callbacks.onDismissKeyboard)
+                .padding(horizontal = 9.dp, vertical = 6.dp)
         )
     }
 }
@@ -656,6 +718,12 @@ private fun ClipboardSplitContent(
     var phoneExpandedId by remember(state.clipboardTabIndex, state.query, phonePreviewExpandedDefault) {
         mutableStateOf<Long?>(if (phonePreviewExpandedDefault) items.getOrNull(dockedSelectedIdx)?.id else null)
     }
+    var tokenizeClipId by remember(state.clipboardTabIndex, state.query) {
+        mutableStateOf<Long?>(null)
+    }
+    var selectedTokenIndices by remember(tokenizeClipId) {
+        mutableStateOf<Set<Int>>(emptySet())
+    }
     val activeIdx = if (isDockedSoft) {
         dockedSelectedIdx.coerceIn(0, items.lastIndex)
     } else {
@@ -878,7 +946,41 @@ private fun ClipboardSplitContent(
                     }
 
                     if (isPhoneCompact && isSelected) {
-                        if (isPhonePreviewOpen) {
+                        val isTokenizingThis = tokenizeClipId == item.id
+                        if (isTokenizingThis) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            ClipboardTokenizerSection(
+                                text = item.text,
+                                selectedIndices = selectedTokenIndices,
+                                onToggleIndex = { idx ->
+                                    selectedTokenIndices = if (idx in selectedTokenIndices) {
+                                        selectedTokenIndices - idx
+                                    } else {
+                                        selectedTokenIndices + idx
+                                    }
+                                },
+                                onSelectAll = { count -> selectedTokenIndices = (0 until count).toSet() },
+                                onClearSelection = { selectedTokenIndices = emptySet() },
+                                onCommitSelected = { joined ->
+                                    if (joined.isNotEmpty()) {
+                                        if (AppPrefs.settings.value.enableSoftHapticFeedback) {
+                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        }
+                                        callbacks.onCommitCustomText(joined)
+                                        tokenizeClipId = null
+                                        selectedTokenIndices = emptySet()
+                                    }
+                                },
+                                onExit = {
+                                    tokenizeClipId = null
+                                    selectedTokenIndices = emptySet()
+                                },
+                                palette = palette,
+                                isDockedSoft = true,
+                                fillAvailableHeight = false,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else if (isPhonePreviewOpen) {
                             Spacer(modifier = Modifier.height(6.dp))
                             Box(
                                 modifier = Modifier
@@ -897,46 +999,58 @@ private fun ClipboardSplitContent(
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            DockedClipActionChip(
-                                label = "发送",
-                                bg = palette?.enterBg ?: MaterialTheme.colorScheme.primary,
-                                fg = palette?.enterText ?: MaterialTheme.colorScheme.onPrimary,
-                                bold = true,
-                                modifier = Modifier.weight(1.1f)
-                            ) { callbacks.onSelectClip(index, false) }
-                            DockedClipActionChip(
-                                label = "清洗发",
-                                bg = palette?.fnBg ?: MaterialTheme.colorScheme.surfaceVariant,
-                                fg = palette?.keyText ?: MaterialTheme.colorScheme.onSurface,
-                                bold = false,
-                                modifier = Modifier.weight(1f)
-                            ) { callbacks.onSelectClip(index, true) }
-                            DockedClipActionChip(
-                                label = if (isPhonePreviewOpen) "收起" else "全文",
-                                bg = palette?.fnBg ?: MaterialTheme.colorScheme.surfaceVariant,
-                                fg = palette?.keyText ?: MaterialTheme.colorScheme.onSurface,
-                                bold = false,
-                                modifier = Modifier.weight(0.85f)
-                            ) { phoneExpandedId = if (isPhonePreviewOpen) null else item.id }
-                            DockedClipActionChip(
-                                label = if (item.isPinned) "取顶" else "置顶",
-                                bg = palette?.fnBg ?: MaterialTheme.colorScheme.surfaceVariant,
-                                fg = palette?.keyText ?: MaterialTheme.colorScheme.onSurface,
-                                bold = false,
-                                modifier = Modifier.weight(0.85f)
-                            ) { callbacks.onTogglePinClip(item.id) }
-                            DockedClipActionChip(
-                                label = "删",
-                                bg = palette?.dangerBg ?: Color(0xFFFEE2E2),
-                                fg = palette?.dangerText ?: Color(0xFFB91C1C),
-                                bold = true,
-                                modifier = Modifier.weight(0.65f)
-                            ) { callbacks.onDeleteClip(item.id) }
+                        if (!isTokenizingThis) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                DockedClipActionChip(
+                                    label = "发送",
+                                    bg = palette?.enterBg ?: MaterialTheme.colorScheme.primary,
+                                    fg = palette?.enterText ?: MaterialTheme.colorScheme.onPrimary,
+                                    bold = true,
+                                    modifier = Modifier.weight(1.0f)
+                                ) { callbacks.onSelectClip(index, false) }
+                                DockedClipActionChip(
+                                    label = "清洗发",
+                                    bg = palette?.fnBg ?: MaterialTheme.colorScheme.surfaceVariant,
+                                    fg = palette?.keyText ?: MaterialTheme.colorScheme.onSurface,
+                                    bold = false,
+                                    modifier = Modifier.weight(0.95f)
+                                ) { callbacks.onSelectClip(index, true) }
+                                DockedClipActionChip(
+                                    label = "分词",
+                                    bg = palette?.accentBg ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    fg = palette?.accentText ?: MaterialTheme.colorScheme.primary,
+                                    bold = true,
+                                    modifier = Modifier.weight(0.8f)
+                                ) {
+                                    tokenizeClipId = item.id
+                                    selectedTokenIndices = emptySet()
+                                }
+                                DockedClipActionChip(
+                                    label = if (isPhonePreviewOpen) "收起" else "全文",
+                                    bg = palette?.fnBg ?: MaterialTheme.colorScheme.surfaceVariant,
+                                    fg = palette?.keyText ?: MaterialTheme.colorScheme.onSurface,
+                                    bold = false,
+                                    modifier = Modifier.weight(0.75f)
+                                ) { phoneExpandedId = if (isPhonePreviewOpen) null else item.id }
+                                DockedClipActionChip(
+                                    label = if (item.isPinned) "取顶" else "置顶",
+                                    bg = palette?.fnBg ?: MaterialTheme.colorScheme.surfaceVariant,
+                                    fg = palette?.keyText ?: MaterialTheme.colorScheme.onSurface,
+                                    bold = false,
+                                    modifier = Modifier.weight(0.75f)
+                                ) { callbacks.onTogglePinClip(item.id) }
+                                DockedClipActionChip(
+                                    label = "删",
+                                    bg = palette?.dangerBg ?: Color(0xFFFEE2E2),
+                                    fg = palette?.dangerText ?: Color(0xFFB91C1C),
+                                    bold = true,
+                                    modifier = Modifier.weight(0.55f)
+                                ) { callbacks.onDeleteClip(item.id) }
+                            }
                         }
                     }
                 }
@@ -952,6 +1066,10 @@ private fun ClipboardSplitContent(
             val previewScroll = rememberScrollState()
             LaunchedEffect(activeItem?.id) {
                 previewScroll.scrollTo(0)
+                if (tokenizeClipId != null && tokenizeClipId != activeItem?.id) {
+                    tokenizeClipId = null
+                    selectedTokenIndices = emptySet()
+                }
             }
             Column(
                 modifier = Modifier
@@ -965,104 +1083,341 @@ private fun ClipboardSplitContent(
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
                 if (activeItem != null) {
-                    // Top metadata bar
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "${activeItem.text.length}字 · ${activeItem.useCount}次${if (activeItem.isPinned) " · 已置顶" else ""}",
-                            fontSize = if (isDockedSoft) 11.sp else 9.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette?.accentText ?: MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = activeItem.timestampLabel,
-                            fontSize = if (isDockedSoft) 10.5.sp else 9.5.sp,
-                            color = subTextColor
-                        )
-                    }
-
-                    // Freely scrollable full-text preview (zero gesture conflict with bottom send bar!)
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                if (isDockedSoft) (palette?.keyBg?.copy(alpha = 0.72f) ?: Color.Transparent)
-                                else Color.Transparent
-                            )
-                            .padding(if (isDockedSoft) 8.dp else 0.dp)
-                            .verticalScroll(previewScroll)
-                    ) {
-                        Text(
+                    val isTokenizingActive = tokenizeClipId == activeItem.id
+                    if (isTokenizingActive) {
+                        ClipboardTokenizerSection(
                             text = activeItem.text,
-                            fontSize = if (isDockedSoft) 13.sp else 11.5.sp,
-                            lineHeight = if (isDockedSoft) 19.sp else 16.sp,
-                            color = primaryTextColor
+                            selectedIndices = selectedTokenIndices,
+                            onToggleIndex = { idx ->
+                                selectedTokenIndices = if (idx in selectedTokenIndices) {
+                                    selectedTokenIndices - idx
+                                } else {
+                                    selectedTokenIndices + idx
+                                }
+                            },
+                            onSelectAll = { count -> selectedTokenIndices = (0 until count).toSet() },
+                            onClearSelection = { selectedTokenIndices = emptySet() },
+                            onCommitSelected = { joined ->
+                                if (joined.isNotEmpty()) {
+                                    if (AppPrefs.settings.value.enableSoftHapticFeedback) {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    }
+                                    callbacks.onCommitCustomText(joined)
+                                    tokenizeClipId = null
+                                    selectedTokenIndices = emptySet()
+                                }
+                            },
+                            onExit = {
+                                tokenizeClipId = null
+                                selectedTokenIndices = emptySet()
+                            },
+                            palette = palette,
+                            isDockedSoft = isDockedSoft,
+                            fillAvailableHeight = true,
+                            modifier = Modifier.fillMaxSize()
                         )
-                    }
+                    } else {
+                        // Top metadata bar
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${activeItem.text.length}字 · ${activeItem.useCount}次${if (activeItem.isPinned) " · 已置顶" else ""}",
+                                fontSize = if (isDockedSoft) 11.sp else 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette?.accentText ?: MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = activeItem.timestampLabel,
+                                fontSize = if (isDockedSoft) 10.5.sp else 9.5.sp,
+                                color = subTextColor
+                            )
+                        }
 
-                    // Fixed bottom action bar
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(if (isDockedSoft) 6.dp else 5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (isDockedSoft) {
-                            DockedClipActionChip(
-                                label = "发送",
-                                bg = palette?.enterBg ?: MaterialTheme.colorScheme.primary,
-                                fg = palette?.enterText ?: MaterialTheme.colorScheme.onPrimary,
-                                bold = true,
-                                modifier = Modifier.weight(1.25f)
-                            ) {
-                                if (AppPrefs.settings.value.enableSoftHapticFeedback) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                callbacks.onSelectClip(activeIdx, false)
+                        // Freely scrollable full-text preview (zero gesture conflict with bottom send bar!)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (isDockedSoft) (palette?.keyBg?.copy(alpha = 0.72f) ?: Color.Transparent)
+                                    else Color.Transparent
+                                )
+                                .padding(if (isDockedSoft) 8.dp else 0.dp)
+                                .verticalScroll(previewScroll)
+                        ) {
+                            Text(
+                                text = activeItem.text,
+                                fontSize = if (isDockedSoft) 13.sp else 11.5.sp,
+                                lineHeight = if (isDockedSoft) 19.sp else 16.sp,
+                                color = primaryTextColor
+                            )
+                        }
+
+                        // Fixed bottom action bar
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (isDockedSoft) 5.dp else 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isDockedSoft) {
+                                DockedClipActionChip(
+                                    label = "发送",
+                                    bg = palette?.enterBg ?: MaterialTheme.colorScheme.primary,
+                                    fg = palette?.enterText ?: MaterialTheme.colorScheme.onPrimary,
+                                    bold = true,
+                                    modifier = Modifier.weight(1.1f)
+                                ) {
+                                    if (AppPrefs.settings.value.enableSoftHapticFeedback) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    callbacks.onSelectClip(activeIdx, false)
+                                }
+                                DockedClipActionChip(
+                                    label = "清洗发",
+                                    bg = palette?.accentBg ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    fg = palette?.accentText ?: MaterialTheme.colorScheme.primary,
+                                    bold = false,
+                                    modifier = Modifier.weight(1.05f)
+                                ) {
+                                    if (AppPrefs.settings.value.enableSoftHapticFeedback) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    callbacks.onSelectClip(activeIdx, true)
+                                }
+                                DockedClipActionChip(
+                                    label = "分词",
+                                    bg = palette?.keyBg ?: MaterialTheme.colorScheme.surface,
+                                    fg = palette?.accentText ?: MaterialTheme.colorScheme.primary,
+                                    bold = true,
+                                    modifier = Modifier.weight(0.85f)
+                                ) {
+                                    tokenizeClipId = activeItem.id
+                                    selectedTokenIndices = emptySet()
+                                }
+                                DockedClipActionChip(
+                                    label = if (activeItem.isPinned) "取顶" else "置顶",
+                                    bg = palette?.keyBg ?: MaterialTheme.colorScheme.surface,
+                                    fg = primaryTextColor,
+                                    bold = false,
+                                    modifier = Modifier.weight(0.85f)
+                                ) {
+                                    callbacks.onTogglePinClip(activeItem.id)
+                                }
+                                DockedClipActionChip(
+                                    label = "删",
+                                    bg = palette?.dangerBg ?: Color(0xFFFEE2E2),
+                                    fg = palette?.dangerText ?: Color(0xFFB91C1C),
+                                    bold = true,
+                                    modifier = Modifier.weight(0.65f)
+                                ) {
+                                    callbacks.onDeleteClip(activeItem.id)
+                                }
+                            } else {
+                                MiniActionChip("原样", primary = true) { callbacks.onSelectClip(activeIdx, false) }
+                                MiniActionChip("清洗") { callbacks.onSelectClip(activeIdx, true) }
+                                MiniActionChip("分词") {
+                                    tokenizeClipId = activeItem.id
+                                    selectedTokenIndices = emptySet()
+                                }
+                                MiniActionChip(if (activeItem.isPinned) "取顶" else "置顶") { callbacks.onTogglePinClip(activeItem.id) }
+                                MiniActionChip(if (activeItem.queueOrder > 0) "移列" else "入列") { callbacks.onToggleQueueClip(activeItem.id) }
+                                MiniActionChip("删") { callbacks.onDeleteClip(activeItem.id) }
                             }
-                            DockedClipActionChip(
-                                label = "清洗发",
-                                bg = palette?.accentBg ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                                fg = palette?.accentText ?: MaterialTheme.colorScheme.primary,
-                                bold = false,
-                                modifier = Modifier.weight(1.1f)
-                            ) {
-                                if (AppPrefs.settings.value.enableSoftHapticFeedback) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                callbacks.onSelectClip(activeIdx, true)
-                            }
-                            DockedClipActionChip(
-                                label = if (activeItem.isPinned) "取顶" else "置顶",
-                                bg = palette?.keyBg ?: MaterialTheme.colorScheme.surface,
-                                fg = primaryTextColor,
-                                bold = false,
-                                modifier = Modifier.weight(0.95f)
-                            ) {
-                                callbacks.onTogglePinClip(activeItem.id)
-                            }
-                            DockedClipActionChip(
-                                label = "删",
-                                bg = palette?.dangerBg ?: Color(0xFFFEE2E2),
-                                fg = palette?.dangerText ?: Color(0xFFB91C1C),
-                                bold = true,
-                                modifier = Modifier.weight(0.75f)
-                            ) {
-                                callbacks.onDeleteClip(activeItem.id)
-                            }
-                        } else {
-                            MiniActionChip("原样", primary = true) { callbacks.onSelectClip(activeIdx, false) }
-                            MiniActionChip("清洗") { callbacks.onSelectClip(activeIdx, true) }
-                            MiniActionChip(if (activeItem.isPinned) "取顶" else "置顶") { callbacks.onTogglePinClip(activeItem.id) }
-                            MiniActionChip(if (activeItem.queueOrder > 0) "移列" else "入列") { callbacks.onToggleQueueClip(activeItem.id) }
-                            MiniActionChip("删") { callbacks.onDeleteClip(activeItem.id) }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ClipboardTokenizerSection(
+    text: String,
+    selectedIndices: Set<Int>,
+    onToggleIndex: (Int) -> Unit,
+    onSelectAll: (Int) -> Unit,
+    onClearSelection: () -> Unit,
+    onCommitSelected: (String) -> Unit,
+    onExit: () -> Unit,
+    palette: ResolvedKeyboardPalette?,
+    isDockedSoft: Boolean,
+    fillAvailableHeight: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val tokens = remember(text) {
+        SmartInputHelper.tokenizeForClipboard(text, PinyinDictIndex::containsWord)
+    }
+    val scrollState = rememberScrollState()
+    val accentBg = palette?.accentBg ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+    val accentText = palette?.accentText ?: MaterialTheme.colorScheme.primary
+    val enterBg = palette?.enterBg ?: MaterialTheme.colorScheme.primary
+    val enterText = palette?.enterText ?: MaterialTheme.colorScheme.onPrimary
+    val chipBg = palette?.keyBg ?: MaterialTheme.colorScheme.surface
+    val chipText = palette?.keyText ?: MaterialTheme.colorScheme.onSurface
+    val subText = palette?.subText ?: MaterialTheme.colorScheme.onSurfaceVariant
+    val borderColor = palette?.borderColor ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "分词选词（已选 ${selectedIndices.size}/${tokens.size}）",
+                fontSize = if (isDockedSoft) 11.sp else 9.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = accentText,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "全选",
+                    fontSize = if (isDockedSoft) 10.5.sp else 9.5.sp,
+                    color = subText,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(chipBg)
+                        .clickable { onSelectAll(tokens.size) }
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                )
+                Text(
+                    text = "清空",
+                    fontSize = if (isDockedSoft) 10.5.sp else 9.5.sp,
+                    color = subText,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(chipBg)
+                        .clickable(onClick = onClearSelection)
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                )
+            }
+        }
+
+        val chipBounds = remember(tokens) { mutableStateMapOf<Int, Rect>() }
+        val latestSelected by rememberUpdatedState(selectedIndices)
+        val latestToggle by rememberUpdatedState(onToggleIndex)
+
+        Box(
+            modifier = Modifier
+                .then(if (fillAvailableHeight) Modifier.weight(1f) else Modifier.height(108.dp))
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(palette?.panelBg?.copy(alpha = 0.65f) ?: MaterialTheme.colorScheme.surface.copy(alpha = 0.7f))
+                .padding(6.dp)
+                .verticalScroll(scrollState)
+        ) {
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(tokens) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val downPos = down.position
+                                val startIdx = chipBounds.entries.firstOrNull { it.value.contains(downPos) }?.key
+                                var dragging = false
+                                var targetSelectState = true
+                                val touchedInDrag = HashSet<Int>()
+                                while (true) {
+                                    val ev = awaitPointerEvent(PointerEventPass.Main)
+                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!ch.pressed) break
+                                    val dx = ch.position.x - downPos.x
+                                    val dy = ch.position.y - downPos.y
+                                    if (!dragging && abs(dx) > 18f && abs(dx) > abs(dy) * 1.15f) {
+                                        dragging = true
+                                        targetSelectState = startIdx == null || startIdx !in latestSelected
+                                        if (startIdx != null && touchedInDrag.add(startIdx)) {
+                                            val isSel = startIdx in latestSelected
+                                            if (isSel != targetSelectState) latestToggle(startIdx)
+                                        }
+                                    }
+                                    if (dragging) {
+                                        ch.consume()
+                                        val hitIdx = chipBounds.entries.firstOrNull { it.value.contains(ch.position) }?.key
+                                        if (hitIdx != null && touchedInDrag.add(hitIdx)) {
+                                            val isSel = hitIdx in latestSelected
+                                            if (isSel != targetSelectState) latestToggle(hitIdx)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                tokens.forEachIndexed { idx, token ->
+                    val chosen = idx in selectedIndices
+                    val shape = RoundedCornerShape(6.dp)
+                    Text(
+                        text = token,
+                        fontSize = if (isDockedSoft) 12.5.sp else 11.sp,
+                        fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (chosen) enterText else chipText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                        modifier = Modifier
+                            .onGloballyPositioned { coords -> chipBounds[idx] = coords.boundsInParent() }
+                            .clip(shape)
+                            .background(if (chosen) enterBg else chipBg)
+                            .border(
+                                width = if (chosen) 0.dp else 0.5.dp,
+                                color = if (chosen) Color.Transparent else borderColor,
+                                shape = shape
+                            )
+                            .clickable { onToggleIndex(idx) }
+                            .padding(horizontal = 7.dp, vertical = 5.dp)
+                    )
+                }
+            }
+        }
+
+        val joined = selectedIndices.sorted().mapNotNull { tokens.getOrNull(it) }.joinToString("")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isDockedSoft) {
+                DockedClipActionChip(
+                    label = if (selectedIndices.isEmpty()) "请点选词块" else "发送已选(${selectedIndices.size})",
+                    bg = if (selectedIndices.isEmpty()) (palette?.fnBg ?: MaterialTheme.colorScheme.surfaceVariant) else enterBg,
+                    fg = if (selectedIndices.isEmpty()) subText else enterText,
+                    bold = selectedIndices.isNotEmpty(),
+                    modifier = Modifier.weight(1.4f)
+                ) {
+                    if (joined.isNotEmpty()) onCommitSelected(joined)
+                }
+                DockedClipActionChip(
+                    label = "返回全文",
+                    bg = chipBg,
+                    fg = chipText,
+                    bold = false,
+                    modifier = Modifier.weight(0.9f),
+                    onClick = onExit
+                )
+            } else {
+                MiniActionChip(
+                    label = if (selectedIndices.isEmpty()) "点选词块" else "发已选(${selectedIndices.size})",
+                    primary = selectedIndices.isNotEmpty()
+                ) {
+                    if (joined.isNotEmpty()) onCommitSelected(joined)
+                }
+                MiniActionChip("返回全文", onClick = onExit)
             }
         }
     }
@@ -1133,6 +1488,7 @@ private fun SymbolGridContent(
     showTrackpadOnPhone: Boolean = false,
     dockedSidebarWidthDp: Int = AppPrefs.DEFAULT_SYMBOL_SIDEBAR_WIDTH_DP,
     dockedTrackpadWidthDp: Int = AppPrefs.DEFAULT_SYMBOL_TRACKPAD_WIDTH_DP,
+    dockedKeyHeight: Dp = 48.dp,
     highlightedIndex: Int = state.selectedIndex,
     onHighlightIndexChanged: (Int) -> Unit = {}
 ) {
@@ -1191,8 +1547,7 @@ private fun SymbolGridContent(
     }
 
     val categorySidebar: @Composable () -> Unit = {
-        LazyColumn(
-            state = sidebarState,
+        Column(
             modifier = Modifier
                 .width(sidebarWidthDp.dp)
                 .fillMaxHeight()
@@ -1200,35 +1555,85 @@ private fun SymbolGridContent(
                     palette?.fnBg?.copy(alpha = 0.55f)
                         ?: MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
                 )
-                .padding(horizontal = if (isDockedSoft) 6.dp else 4.dp, vertical = 5.dp),
+                .padding(horizontal = if (isDockedSoft) 4.dp else 4.dp, vertical = if (isDockedSoft) 2.dp else 5.dp),
             verticalArrangement = Arrangement.spacedBy(if (isDockedSoft) 5.dp else 3.dp)
         ) {
-            itemsIndexed(categories) { idx, label ->
-                val isActive = state.query.isEmpty() && state.activeTabIndex == idx
+            LazyColumn(
+                state = sidebarState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(if (isDockedSoft) 4.dp else 3.dp)
+            ) {
+                itemsIndexed(categories) { idx, label ->
+                    val isActive = state.query.isEmpty() && state.activeTabIndex == idx
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(if (isDockedSoft) 8.dp else 6.dp))
+                            .background(
+                                if (isActive) (palette?.accentBg ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                else Color.Transparent
+                            )
+                            .clickable { callbacks.onSelectSymbolTab(idx) }
+                            .padding(
+                                vertical = if (isDockedSoft) 9.dp else 5.dp,
+                                horizontal = if (isDockedSoft) 4.dp else 2.dp
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = if (isDockedSoft) 13.5.sp else 10.sp,
+                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = if (isActive) (palette?.accentText ?: MaterialTheme.colorScheme.primary)
+                            else (palette?.keyText?.copy(alpha = 0.78f) ?: MaterialTheme.colorScheme.onSurfaceVariant)
+                        )
+                    }
+                }
+            }
+
+            // Fig 5 style bottom-left sidebar controls: Lock + Return pinned right in the `符` key slot!
+            if (isDockedSoft && palette != null) {
+                val cornerShape = RoundedCornerShape(palette.keyCornerDp)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(if (isDockedSoft) 8.dp else 6.dp))
-                        .background(
-                            if (isActive) (palette?.accentBg ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
-                            else Color.Transparent
-                        )
-                        .clickable { callbacks.onSelectSymbolTab(idx) }
-                        .padding(
-                            vertical = if (isDockedSoft) 11.dp else 5.dp,
-                            horizontal = if (isDockedSoft) 8.dp else 2.dp
-                        ),
+                        .height((dockedKeyHeight * 0.76f).coerceIn(34.dp, 44.dp))
+                        .clip(cornerShape)
+                        .background(if (state.symbolPanelLocked) palette.enterBg else palette.keyBg)
+                        .clickable(onClick = callbacks.onToggleSymbolLock),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = label,
-                        fontSize = if (isDockedSoft) 14.sp else 10.sp,
-                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                        text = if (state.symbolPanelLocked) "已锁" else "锁定",
+                        fontSize = 12.sp,
+                        fontWeight = if (state.symbolPanelLocked) FontWeight.Bold else FontWeight.Medium,
+                        color = if (state.symbolPanelLocked) palette.enterText else palette.keyText,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        color = if (isActive) (palette?.accentText ?: MaterialTheme.colorScheme.primary)
-                        else (palette?.keyText?.copy(alpha = 0.78f) ?: MaterialTheme.colorScheme.onSurfaceVariant)
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(dockedKeyHeight)
+                        .clip(cornerShape)
+                        .background(palette.fnBg)
+                        .border(0.6.dp, palette.borderColor, cornerShape)
+                        .clickable(onClick = callbacks.onClose),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "返回",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.keyText,
+                        maxLines = 1,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                     )
                 }
             }

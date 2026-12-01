@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import com.padkeyext.data.db.AppDatabase
 import com.padkeyext.data.db.ClipEntity
 import com.padkeyext.data.db.SymbolUsageEntity
+import com.padkeyext.data.input.SmartInputHelper
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.symbol.RadicalDictIndex
 import com.padkeyext.data.symbol.SymbolRepository
@@ -78,6 +79,7 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
         onSwitchMode = { targetMode -> openOrSwitchPanel(targetMode) },
         onSelectClipTab = { tabIdx -> selectClipboardTab(tabIdx) },
         onSelectClip = { index, cleanPaste -> commitClipboardAt(index, cleanPaste) },
+        onCommitCustomText = { text -> if (text.isNotEmpty()) commitText(text) },
         onTogglePinClip = { id -> togglePinClipById(id) },
         onDeleteClip = { id -> deleteClipById(id) },
         onToggleQueueClip = { id -> toggleQueueClipById(id) },
@@ -578,7 +580,7 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
         val item = _uiState.value.clipboardItems.getOrNull(index) ?: return
         recordClipUsageAsync(item.id)
         val finalText = if (cleanPaste) {
-            item.text.trim().replace(Regex("[\\r\\n]+"), " ").replace(Regex("\\s{2,}"), " ")
+            SmartInputHelper.cleanTextForPaste(item.text)
         } else {
             item.text
         }

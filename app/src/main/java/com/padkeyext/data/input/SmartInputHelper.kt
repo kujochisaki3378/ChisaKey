@@ -130,6 +130,369 @@ object SmartInputHelper {
         return display.length
     }
 
+    /**
+     * Maps a tapped character offset inside an annotated display string (which contains an inline
+     * `|` caret at [caretDisplayOffset] and visual apostrophes `'`) back to the raw pinyin cursor
+     * index in `0..rawLength`.
+     */
+    fun mapTappedDisplayOffsetToRawCursor(
+        rawDisplay: String,
+        caretDisplayOffset: Int,
+        tappedAnnotatedOffset: Int,
+        rawLength: Int
+    ): Int {
+        if (rawLength <= 0 || rawDisplay.isEmpty()) return 0
+        val adjustedDisplayOffset = if (caretDisplayOffset >= 0 && tappedAnnotatedOffset > caretDisplayOffset) {
+            (tappedAnnotatedOffset - 1).coerceIn(0, rawDisplay.length)
+        } else {
+            tappedAnnotatedOffset.coerceIn(0, rawDisplay.length)
+        }
+        var rawIdx = 0
+        for (i in 0 until adjustedDisplayOffset) {
+            if (rawDisplay[i] != '\'') {
+                rawIdx++
+            }
+        }
+        return rawIdx.coerceIn(0, rawLength)
+    }
+
+    private val URL_REGEX = Regex("""https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+""", RegexOption.IGNORE_CASE)
+
+    private val UNIVERSAL_TRACKING_PARAMS = setOf(
+        "fbclid", "gclid", "gbraid", "wbraid", "yclid", "msclkid", "dclid", "twclid",
+        "mc_cid", "mc_eid", "igshid", "si", "spm", "scm",
+        "spm_id_from", "from_spmid", "vd_source", "buvid", "buvid3", "buvid4",
+        "is_story_h5", "mid", "up_id", "bbid", "ts", "unique_k", "plat_id", "-arouter",
+        "share_source", "share_medium", "share_plat", "share_session_id",
+        "share_tag", "share_times", "share_from", "share_id", "share_token",
+        "xsec_token", "xsec_source", "xhsshare", "appuid", "apptime",
+        "sec_uid", "u_code", "did", "iid", "tt_from", "enter_from", "checksum",
+        "ref", "ref_src", "ref_url", "source", "feature", "app", "pp", "ab_channel",
+        "from", "from_source", "mkt_tok", "oly_enc_id", "oly_anon_id", "_hsenc", "_hsmi"
+    )
+
+    private val TWITTER_HOSTS = setOf(
+        "x.com", "www.x.com", "mobile.x.com",
+        "twitter.com", "www.twitter.com", "mobile.twitter.com",
+        "fxtwitter.com", "vxtwitter.com", "fixupx.com", "fixvx.com"
+    )
+
+    private val TWITTER_TRACKING_PARAMS = setOf(
+        "s", "t", "a", "cxt", "cn", "src", "mx", "ref_src", "ref_url", "ref", "twclid"
+    )
+
+    /**
+     * Cleans tracking query parameters from any HTTP(S) URL (including X/Twitter `?a=...&s=19&t=...`,
+     * Bilibili, YouTube, Xiaohongshu, and standard `utm_*` parameters), while preserving functional
+     * parameters such as YouTube `v`/`list`/`t` or Bilibili `p`/`t`.
+     */
+    fun cleanUrlTrackingParams(url: String): String {
+        val trimmed = url.trim()
+        val qIdx = trimmed.indexOf('?')
+        if (qIdx < 0) return trimmed
+
+        val hashIdx = trimmed.indexOf('#', qIdx)
+        val base = trimmed.substring(0, qIdx)
+        val query = if (hashIdx >= 0) trimmed.substring(qIdx + 1, hashIdx) else trimmed.substring(qIdx + 1)
+        val fragment = if (hashIdx >= 0) trimmed.substring(hashIdx) else ""
+        if (query.isEmpty()) return base + fragment
+
+        val schemeEnd = base.indexOf("://")
+        val hostStart = if (schemeEnd >= 0) schemeEnd + 3 else 0
+        val pathStart = base.indexOf('/', hostStart).let { if (it < 0) base.length else it }
+        val host = base.substring(hostStart, pathStart).lowercase().substringBefore(':')
+        val path = base.substring(pathStart).lowercase()
+        val isTwitter = host in TWITTER_HOSTS || host.endsWith(".x.com") || host.endsWith(".twitter.com")
+        val isTwitterStatus = isTwitter && path.contains("/status/")
+
+        val kept = ArrayList<String>()
+        for (pair in query.split('&')) {
+            if (pair.isEmpty()) continue
+            val rawKey = pair.substringBefore('=').lowercase()
+            if (rawKey.isEmpty()) continue
+            val isUtm = rawKey.startsWith("utm_") || rawKey.startsWith("share_") || rawKey.startsWith("spm_")
+            val strip = when {
+                isTwitterStatus -> true
+                isTwitter && rawKey in TWITTER_TRACKING_PARAMS -> true
+                isUtm -> true
+                rawKey in UNIVERSAL_TRACKING_PARAMS -> true
+                else -> false
+            }
+            if (!strip) kept.add(pair)
+        }
+
+        return if (kept.isEmpty()) {
+            base + fragment
+        } else {
+            "$base?${kept.joinToString("&")}$fragment"
+        }
+    }
+
+    /**
+     * Cleans clipboard text for "Clean Paste" (Shift+Enter / 清洗发):
+     * - Strips tracking query params from every embedded HTTP(S) URL (including X/Twitter, Bilibili, YouTube, utm_*)
+     * - Collapses excess whitespace & line breaks into single spaces
+     */
+    fun cleanTextForPaste(raw: String): String {
+        val cleanedUrls = URL_REGEX.replace(raw) { match ->
+            val rawUrl = match.value
+            // Preserve trailing CJK/ASCII punctuation attached right after a URL
+            var end = rawUrl.length
+            while (end > 0 && rawUrl[end - 1] in charArrayOf(')', ']', '}', '，', '。', '！', '？', '；', ',', '.', ';')) {
+                end--
+            }
+            val core = rawUrl.substring(0, end)
+            val suffix = rawUrl.substring(end)
+            cleanUrlTrackingParams(core) + suffix
+        }
+        return cleanedUrls
+            .trim()
+            .replace(Regex("[\\r\\n]+"), " ")
+            .replace(Regex("\\s{2,}"), " ")
+    }
+
+    private val OTP_KEYWORD_REGEX = Regex(
+        """(验证码|校验码|动态码|确认码|安全码|登录码|注册码|取件码|核销码|verification\s*code|passcode|otp|pin\s*code)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val OTP_CODE_NEAR_REGEX = Regex(
+        """(?:验证码|校验码|动态码|确认码|安全码|登录码|注册码|取件码|核销码|code|otp|pin)(?:\s+(?:is|are|for)\s+|[^\dA-Za-z]{0,12})(\d{4,8})\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val OTP_CODE_BEFORE_REGEX = Regex(
+        """\b(\d{4,8})[^\dA-Za-z]{0,12}(?:为您的|是您的|是|为)?(?:验证码|校验码|动态码|确认码|安全码)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Extracts a 4–8 digit SMS/email verification code (OTP) from clipboard text if present.
+     */
+    fun extractVerificationCode(text: String): String? {
+        if (text.length < 4 || text.length > 320) return null
+        if (!OTP_KEYWORD_REGEX.containsMatchIn(text)) return null
+        OTP_CODE_NEAR_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { code ->
+            if (code !in setOf("10086", "10010", "10000", "95588", "95533")) return code
+        }
+        OTP_CODE_BEFORE_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { code ->
+            if (code !in setOf("10086", "10010", "10000", "95588", "95533")) return code
+        }
+        return null
+    }
+
+    /**
+     * If clipboard text contains a tracking-polluted HTTP(S) URL (e.g., X/Twitter `?a=...&s=19`,
+     * Bilibili `?spm_id_from=...`, YouTube `?si=...`), returns the cleaned URL for 1-tap clean paste.
+     */
+    fun extractCleanableUrl(text: String): String? {
+        val match = URL_REGEX.find(text) ?: return null
+        val rawUrl = match.value
+        val cleaned = cleanUrlTrackingParams(rawUrl)
+        return if (cleaned != rawUrl) cleaned else null
+    }
+
+    private val MIXED_BRAND_CASING: Map<String, String> = mapOf(
+        "chisakey" to "ChisaKey",
+        "iphone" to "iPhone",
+        "ipad" to "iPad",
+        "ipados" to "iPadOS",
+        "imac" to "iMac",
+        "macbook" to "MacBook",
+        "macos" to "macOS",
+        "ios" to "iOS",
+        "airpods" to "AirPods",
+        "appstore" to "AppStore",
+        "apple" to "Apple",
+        "android" to "Android",
+        "google" to "Google",
+        "pixel" to "Pixel",
+        "gboard" to "Gboard",
+        "github" to "GitHub",
+        "gitlab" to "GitLab",
+        "windows" to "Windows",
+        "linux" to "Linux",
+        "ubuntu" to "Ubuntu",
+        "wifi" to "WiFi",
+        "bluetooth" to "Bluetooth",
+        "typescript" to "TypeScript",
+        "javascript" to "JavaScript",
+        "kotlin" to "Kotlin",
+        "python" to "Python",
+        "java" to "Java",
+        "rust" to "Rust",
+        "golang" to "GoLang",
+        "swift" to "Swift",
+        "flutter" to "Flutter",
+        "compose" to "Compose",
+        "gradle" to "Gradle",
+        "vscode" to "VSCode",
+        "docker" to "Docker",
+        "kubernetes" to "Kubernetes",
+        "chatgpt" to "ChatGPT",
+        "openai" to "OpenAI",
+        "deepseek" to "DeepSeek",
+        "claude" to "Claude",
+        "gemini" to "Gemini",
+        "youtube" to "YouTube",
+        "bilibili" to "Bilibili",
+        "twitter" to "Twitter",
+        "wechat" to "WeChat",
+        "telegram" to "Telegram",
+        "discord" to "Discord",
+        "reddit" to "Reddit",
+        "tiktok" to "TikTok",
+        "instagram" to "Instagram",
+        "spotify" to "Spotify",
+        "netflix" to "Netflix",
+        "notion" to "Notion",
+        "figma" to "Figma",
+        "remotion" to "Remotion",
+        "xiaomi" to "Xiaomi",
+        "hyperos" to "HyperOS",
+        "huawei" to "Huawei",
+        "harmonyos" to "HarmonyOS",
+        "samsung" to "Samsung",
+        "nvidia" to "NVIDIA",
+        "intel" to "Intel",
+        "amd" to "AMD",
+        "steam" to "Steam",
+        "switch" to "Switch",
+        "playstation" to "PlayStation",
+        "xbox" to "Xbox",
+        "nintendo" to "Nintendo",
+        "sony" to "Sony",
+        "microsoft" to "Microsoft",
+        "rime" to "Rime",
+        "api" to "API",
+        "sdk" to "SDK",
+        "apk" to "APK",
+        "pdf" to "PDF",
+        "url" to "URL",
+        "sql" to "SQL",
+        "json" to "JSON",
+        "html" to "HTML",
+        "css" to "CSS",
+        "gpu" to "GPU",
+        "cpu" to "CPU",
+        "ram" to "RAM",
+        "ssd" to "SSD",
+        "oled" to "OLED",
+        "hdr" to "HDR",
+        "rgb" to "RGB",
+        "usb" to "USB",
+        "nfc" to "NFC",
+        "gps" to "GPS",
+        "vpn" to "VPN",
+        "llm" to "LLM"
+    )
+
+    fun resolveMixedBrandCasing(rawLower: String): String? = MIXED_BRAND_CASING[rawLower.lowercase()]
+
+    /**
+     * Zero-bloat offline text tokenizer for clipboard word-picking ("大爆炸 / 自动分词").
+     * Keeps URLs, English words, and numeric expressions intact, and segments CJK runs via
+     * Bidirectional Maximum Matching (FMM + BMM) backed by [dictLookup].
+     */
+    fun tokenizeForClipboard(
+        text: String,
+        dictLookup: (String) -> Boolean,
+        maxWordLen: Int = 6
+    ): List<String> {
+        if (text.isBlank()) return emptyList()
+        val tokens = ArrayList<String>(24)
+        val urlRanges = URL_REGEX.findAll(text).map { it.range }.toList()
+        var urlIdx = 0
+        var i = 0
+        val n = text.length
+
+        while (i < n) {
+            if (urlIdx < urlRanges.size && i == urlRanges[urlIdx].first) {
+                val r = urlRanges[urlIdx++]
+                tokens.add(text.substring(r.first, r.last + 1))
+                i = r.last + 1
+                continue
+            }
+            while (urlIdx < urlRanges.size && urlRanges[urlIdx].last < i) urlIdx++
+
+            val ch = text[i]
+            when {
+                ch.isWhitespace() -> i++
+                isCjk(ch) -> {
+                    val start = i
+                    while (i < n && isCjk(text[i]) && (urlIdx >= urlRanges.size || i < urlRanges[urlIdx].first)) {
+                        i++
+                    }
+                    tokens.addAll(segmentCjkRunBiMaxMatch(text.substring(start, i), dictLookup, maxWordLen))
+                }
+                isAsciiAlphaNum(ch) -> {
+                    val start = i
+                    while (i < n && (isAsciiAlphaNum(text[i]) || text[i] in charArrayOf('_', '-', '.', ':', '\'')) &&
+                        (urlIdx >= urlRanges.size || i < urlRanges[urlIdx].first)
+                    ) {
+                        // Don't swallow trailing sentence period or colon
+                        if ((text[i] == '.' || text[i] == ':') && (i + 1 >= n || !isAsciiAlphaNum(text[i + 1]))) break
+                        i++
+                    }
+                    tokens.add(text.substring(start, i))
+                }
+                else -> {
+                    val start = i
+                    i++
+                    if (i < n && Character.isHighSurrogate(ch) && Character.isLowSurrogate(text[i])) {
+                        i++
+                    }
+                    tokens.add(text.substring(start, i))
+                }
+            }
+        }
+        return tokens
+    }
+
+    private fun segmentCjkRunBiMaxMatch(
+        run: String,
+        dictLookup: (String) -> Boolean,
+        maxWordLen: Int
+    ): List<String> {
+        if (run.length <= 1) return listOf(run)
+        val fmm = ArrayList<String>()
+        var i = 0
+        while (i < run.length) {
+            var matched = 1
+            val limit = minOf(maxWordLen, run.length - i)
+            for (len in limit downTo 2) {
+                if (dictLookup(run.substring(i, i + len))) {
+                    matched = len
+                    break
+                }
+            }
+            fmm.add(run.substring(i, i + matched))
+            i += matched
+        }
+
+        val bmm = ArrayList<String>()
+        var j = run.length
+        while (j > 0) {
+            var matched = 1
+            val limit = minOf(maxWordLen, j)
+            for (len in limit downTo 2) {
+                if (dictLookup(run.substring(j - len, j))) {
+                    matched = len
+                    break
+                }
+            }
+            bmm.add(run.substring(j - matched, j))
+            j -= matched
+        }
+        bmm.reverse()
+
+        // Prefer fewer total tokens; tie-break by fewer single-character fragments (BMM is standard tie winner for Chinese)
+        if (fmm.size != bmm.size) {
+            return if (fmm.size < bmm.size) fmm else bmm
+        }
+        val fmmSingles = fmm.count { it.length == 1 }
+        val bmmSingles = bmm.count { it.length == 1 }
+        return if (fmmSingles < bmmSingles) fmm else bmm
+    }
+
     private fun findLastWhitespaceIndex(seq: CharSequence): Int {
         for (i in seq.length - 1 downTo 0) {
             if (seq[i].isWhitespace()) return i

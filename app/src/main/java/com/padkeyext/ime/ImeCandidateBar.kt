@@ -15,6 +15,7 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -58,6 +60,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextLayoutResult
+import com.padkeyext.data.input.SmartInputHelper
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -84,6 +88,12 @@ enum class SoftEditAction {
     UP, DOWN, LEFT, RIGHT, HOME, END, SELECT_ALL, COPY, CUT, PASTE, UNDO, DELETE, CLEAR_SELECTION
 }
 
+enum class CandidateStripMode {
+    COMPOSING,
+    PREDICTION,
+    DELETE_CORRECTION
+}
+
 data class ImeUiState(
     val inputLanguage: InputLanguage = InputLanguage.CHINESE,
     val composingRaw: String = "",
@@ -91,6 +101,7 @@ data class ImeUiState(
     val composingHint: String = "",
     val composingCursor: Int = 0,
     val candidates: List<ImeCandidate> = emptyList(),
+    val candidateStripMode: CandidateStripMode = CandidateStripMode.COMPOSING,
     val selectedCandidateIndex: Int = 0,
     val pageIndex: Int = 0,
     val overlayState: OverlayUiState = OverlayUiState(),
@@ -113,9 +124,13 @@ data class ImeUiState(
     val canUndoSoftDelete: Boolean = false,
     val hasActiveSoftSelection: Boolean = false,
     val recentClipSuggestion: String? = null,
+    val recentClipKind: Int = 0, // 0=normal, 1=OTP verification code, 2=cleanable tracking URL
+    val t9SyllableOptions: List<String> = emptyList(),
+    val t9LockedSyllable: String? = null,
     val isCapsLockOn: Boolean = false,
     val softEnterLabel: String = "↵",
     val isNumericField: Boolean = false,
+    val isSoft123Page: Boolean = false,
     val isPasswordField: Boolean = false,
     val inputSessionId: Int = 0
 ) {
@@ -130,6 +145,7 @@ fun ImeRootView(
     onToggleChineseMode: () -> Unit,
     onToggleJapaneseMode: () -> Unit = {},
     onSelectCandidate: (Int) -> Unit,
+    onDismissSuggestions: () -> Unit = {},
     onForgetCandidate: (Int) -> Unit = {},
     onPinCandidateTop: (Int) -> Unit = {},
     onOpenClipboard: () -> Unit,
@@ -150,6 +166,8 @@ fun ImeRootView(
     onSoftSpace: () -> Unit = {},
     onSoftEnter: () -> Unit = {},
     onSoftCursorMove: (Int, Int) -> Unit = { _, _ -> },
+    onSetComposingCursor: (Int) -> Unit = {},
+    onSetSoft123Page: (Boolean) -> Unit = {},
     onSoftSelectionDrag: (Int, Int) -> Unit = { _, _ -> },
     onSoftSelectionDragEnd: () -> Unit = {},
     onCommitRecentClip: () -> Unit = {},
@@ -162,7 +180,11 @@ fun ImeRootView(
     onCycleSoftFloatingAlign: () -> Unit = {},
     onCycleSoftHeight: () -> Unit = {},
     onSoftFloatingSettled: () -> Unit = {},
-    onSoftDismiss: () -> Unit = {}
+    onSoftDismiss: () -> Unit = {},
+    onT9Digit: (Char) -> Unit = {},
+    onT9SelectSyllable: (String) -> Unit = {},
+    onT9Clear: () -> Unit = {},
+    onToggleT9: () -> Unit = {}
 ) {
     val showOverlay = state.showInlineOverlay && state.overlayState.mode != PanelMode.NONE
     val showInlineBar = !state.useFloatingImeBar && !state.showSoftKeyboard
@@ -253,12 +275,15 @@ fun ImeRootView(
                         onSpace = onSoftSpace,
                         onEnter = onSoftEnter,
                         onCursorMove = onSoftCursorMove,
+                        onSetComposingCursor = onSetComposingCursor,
+                        onSet123Page = onSetSoft123Page,
                         onSelectionDrag = onSoftSelectionDrag,
                         onSelectionDragEnd = onSoftSelectionDragEnd,
                         onCommitRecentClip = onCommitRecentClip,
                         onDismissRecentClip = onDismissRecentClip,
                         onEditAction = onSoftEditAction,
                         onSelectCandidate = onSelectCandidate,
+                        onDismissSuggestions = onDismissSuggestions,
                         onForgetCandidate = onForgetCandidate,
                         onPinCandidateTop = onPinCandidateTop,
                         onPrevPage = onPrevPage,
@@ -287,7 +312,11 @@ fun ImeRootView(
                         onOpenSymbol = onOpenSymbol,
                         onOpenEmoji = onOpenEmoji,
                         onSwitchIme = onSwitchIme,
-                        onDismiss = onSoftDismiss
+                        onDismiss = onSoftDismiss,
+                        onT9Digit = onT9Digit,
+                        onT9SelectSyllable = onT9SelectSyllable,
+                        onT9Clear = onT9Clear,
+                        onToggleT9 = onToggleT9
                     )
                 }
             } else {
@@ -295,7 +324,7 @@ fun ImeRootView(
                     OverlayPanel(state = state.overlayState, callbacks = overlayCallbacks)
                 }
                 if (showInlineBar) {
-                    if (state.composingRaw.isNotEmpty()) {
+                    if (state.composingRaw.isNotEmpty() || state.candidates.isNotEmpty()) {
                         ComposingCandidateBar(
                             state = state,
                             isFloating = false,
@@ -303,6 +332,7 @@ fun ImeRootView(
                             onBarDragEnd = {},
                             onToggleChineseMode = onToggleChineseMode,
                             onSelectCandidate = onSelectCandidate,
+                            onSetComposingCursor = onSetComposingCursor,
                             onPrevPage = onPrevPage,
                             onNextPage = onNextPage
                         )
@@ -331,6 +361,7 @@ fun ComposingCandidateBar(
     onBarDragEnd: () -> Unit,
     onToggleChineseMode: () -> Unit,
     onSelectCandidate: (Int) -> Unit,
+    onSetComposingCursor: (Int) -> Unit = {},
     onPrevPage: () -> Unit,
     onNextPage: () -> Unit
 ) {
@@ -409,7 +440,31 @@ fun ComposingCandidateBar(
                             .clickable(onClick = onToggleChineseMode)
                             .padding(horizontal = 3.dp, vertical = 2.dp)
                     )
-                    if (isRadicalMode || isVMode) {
+                    if (state.composingRaw.isEmpty() && state.candidates.isNotEmpty()) {
+                        val badgeLabel = when (state.candidateStripMode) {
+                            CandidateStripMode.DELETE_CORRECTION -> "改选"
+                            CandidateStripMode.PREDICTION -> "联想"
+                            CandidateStripMode.COMPOSING -> ""
+                        }
+                        if (badgeLabel.isNotEmpty()) {
+                            Text(
+                                text = badgeLabel,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                style = TextStyle(
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                    lineHeight = 11.sp
+                                ),
+                                color = palette.accentText,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(palette.accentBg)
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    } else if (isRadicalMode || isVMode) {
                         Text(
                             text = if (isVMode) "v快捷" else "u拆字",
                             fontSize = 9.sp,
@@ -428,6 +483,7 @@ fun ComposingCandidateBar(
                         )
                     }
 
+                    val rawDisplay = state.composingDisplay.ifEmpty { state.composingRaw }
                     val (beforeCursor, afterCursor) = if (
                         state.inputLanguage == InputLanguage.JAPANESE &&
                         state.composingCursor < state.composingRaw.length
@@ -436,7 +492,6 @@ fun ComposingCandidateBar(
                         RomajiConverter.convert(state.composingRaw.substring(0, c)).display to
                             RomajiConverter.convert(state.composingRaw.substring(c)).display
                     } else {
-                        val rawDisplay = state.composingDisplay.ifEmpty { state.composingRaw }
                         PinyinEngine.splitDisplayAtCursor(
                             raw = state.composingRaw,
                             displayText = rawDisplay,
@@ -444,15 +499,17 @@ fun ComposingCandidateBar(
                         )
                     }
                     val primaryColor = palette.enterBg
+                    val hasInlineCaret = afterCursor.isNotEmpty()
                     val annotatedComposing = buildAnnotatedString {
                         append(beforeCursor)
-                        if (afterCursor.isNotEmpty()) {
+                        if (hasInlineCaret) {
                             withStyle(SpanStyle(color = primaryColor.copy(alpha = 0.90f), fontWeight = FontWeight.Normal)) {
                                 append("|")
                             }
                             append(afterCursor)
                         }
                     }
+                    var composingTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
                     Text(
                         text = annotatedComposing,
                         fontSize = 12.sp,
@@ -463,7 +520,25 @@ fun ComposingCandidateBar(
                         ),
                         maxLines = 1,
                         softWrap = false,
-                        color = palette.keyText.copy(alpha = 0.85f)
+                        color = palette.keyText.copy(alpha = 0.85f),
+                        onTextLayout = { composingTextLayout = it },
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .padding(horizontal = 2.dp, vertical = 1.dp)
+                            .pointerInput(rawDisplay, beforeCursor.length, hasInlineCaret, state.composingRaw.length) {
+                                detectTapGestures { pos ->
+                                    val layout = composingTextLayout ?: return@detectTapGestures
+                                    val tappedOffset = layout.getOffsetForPosition(pos)
+                                    val caretIdx = if (hasInlineCaret) beforeCursor.length else -1
+                                    val targetRawCursor = SmartInputHelper.mapTappedDisplayOffsetToRawCursor(
+                                        rawDisplay = rawDisplay,
+                                        caretDisplayOffset = caretIdx,
+                                        tappedAnnotatedOffset = tappedOffset,
+                                        rawLength = state.composingRaw.length
+                                    )
+                                    onSetComposingCursor(targetRawCursor)
+                                }
+                            }
                     )
 
                     if (state.composingHint.isNotEmpty()) {

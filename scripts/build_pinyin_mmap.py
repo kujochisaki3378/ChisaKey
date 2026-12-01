@@ -1,0 +1,616 @@
+#!/usr/bin/env python3
+"""
+Builds two zero-GC, uncompressed mmap-ready binary assets for ChisaKey:
+  1. app/src/main/assets/pinyin_dict.bin   (magic "CKPD", v2)
+  2. app/src/main/assets/pinyin_bigram.bin (magic "CKBG", v1)
+
+Both are stored uncompressed inside APK (noCompress += "bin") so Android maps
+them directly via AssetFileDescriptor + FileChannel.map(READ_ONLY) with zero
+JVM HashMap heap allocation and <2ms cold start.
+"""
+
+from __future__ import annotations
+
+import gzip
+import math
+import os
+import shutil
+import struct
+from collections import defaultdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+ASSETS = ROOT / "app" / "src" / "main" / "assets"
+SCRIPTS = ROOT / "scripts"
+SRC_GZ = SCRIPTS / "pinyin_dict_source.tsv.gz"
+DICT_OUT = ASSETS / "pinyin_dict.bin"
+BIGRAM_OUT = ASSETS / "pinyin_bigram.bin"
+
+
+def ensure_source_backup() -> None:
+    SCRIPTS.mkdir(parents=True, exist_ok=True)
+    if SRC_GZ.exists():
+        return
+    with open(DICT_OUT, "rb") as f:
+        magic = f.read(2)
+    if magic != b"\x1f\x8b":
+        raise RuntimeError(
+            f"{DICT_OUT} is already compiled binary and {SRC_GZ} does not exist!"
+        )
+    shutil.copy2(DICT_OUT, SRC_GZ)
+    print(f"Backed up original gzip dictionary to {SRC_GZ}")
+
+
+def encode_weight_f16(weight: int) -> int:
+    """Packs non-negative 32-bit int into 16 bits: 5-bit shift + 11-bit mantissa."""
+    w = max(0, min(weight, 0x7FFFFFFF))
+    if w < 2048:
+        return w
+    bit_len = w.bit_length()
+    shift = bit_len - 11
+    mant = w >> shift
+    if shift > 31:
+        shift = 31
+        mant = 2047
+    return (shift << 11) | (mant & 0x7FF)
+
+
+def pack_5bit_code(code: str) -> bytes:
+    """Packs lowercase ASCII 'a'..'z' string into ceil(len*5/8) bytes (LSB-first per code)."""
+    bits = 0
+    bit_count = 0
+    out = bytearray()
+    for ch in code:
+        val = ord(ch) - ord("a") + 1
+        assert 1 <= val <= 26, f"Non-alpha char in code: {code!r}"
+        bits |= val << bit_count
+        bit_count += 5
+        while bit_count >= 8:
+            out.append(bits & 0xFF)
+            bits >>= 8
+            bit_count -= 8
+    if bit_count > 0:
+        out.append(bits & 0xFF)
+    return bytes(out)
+
+
+def fnv1a_64_utf16(s: str) -> int:
+    """Deterministic signed 64-bit FNV-1a over UTF-16 code units (identical to Kotlin Char loop)."""
+    h = 0xCBF29CE484222325
+    for ch in s:
+        c = ord(ch)
+        h ^= c & 0xFF
+        h = (h * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+        h ^= (c >> 8) & 0xFF
+        h = (h * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    if h >= (1 << 63):
+        h -= (1 << 64)
+    return h
+
+
+def load_source_entries():
+    entries = []
+    with gzip.open(SRC_GZ, "rt", encoding="utf-8") as f:
+        for line in f:
+            line = line.rstrip("\r\n")
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) < 2:
+                continue
+            word = parts[0]
+            py_field = parts[1]
+            weight = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 1
+            syls = [p for p in py_field.split(" ") if p]
+            if not syls or len(syls) > 6 or len(word) > 15:
+                continue
+            if any(len(s) > 6 or not s.isalpha() or not s.isascii() for s in syls):
+                continue
+            full_code = "".join(syls).lower()
+            abbr_code = "".join(s[0] for s in syls).lower()
+            entries.append((word, full_code, abbr_code, [s.lower() for s in syls], weight))
+    return entries
+
+
+def build_dict_binary(all_entries):
+    # Preserve 100% of 1..2-char entries + high-frequency 3..4-char phrases (wt>=500) & 5..6-char (wt>=1500)
+    # so the full signed release APK stays comfortably under 10 MB while keeping all everyday phrases intact.
+    entries = [
+        e for e in all_entries
+        if len(e[0]) <= 2 or (len(e[0]) in (3, 4) and e[4] >= 500) or (len(e[0]) >= 5 and e[4] >= 1500)
+    ]
+
+    by_full: dict[str, list] = defaultdict(list)
+    for item in entries:
+        by_full[item[1]].append(item)
+
+    sorted_full_keys = sorted(by_full.keys())
+
+    # Deduplicated UTF-16LE word pool
+    word_pool_chars: list[str] = []
+    word_to_off: dict[str, int] = {}
+    cur_char_off = 0
+
+    def utf16_len(s: str) -> int:
+        return len(s.encode("utf-16-le")) // 2
+
+    def intern_word(w: str) -> tuple[int, int]:
+        nonlocal cur_char_off
+        u_len = utf16_len(w)
+        off = word_to_off.get(w)
+        if off is not None:
+            return off, u_len
+        off = cur_char_off
+        word_to_off[w] = off
+        word_pool_chars.append(w)
+        cur_char_off += u_len
+        return off, u_len
+
+    packed_entries: list[int] = []
+    full_key_records = []
+    abbr_map: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    initial_map: dict[str, list[tuple[int, str, int]]] = defaultdict(list)
+    char_to_py_best: dict[tuple[int, int], int] = {}
+
+    for fk_idx, code in enumerate(sorted_full_keys):
+        group = by_full[code]
+        entry_start = len(packed_entries)
+        for word, full_code, abbr_code, syls, weight in group:
+            w_off, w_len = intern_word(word)
+            if w_len > 15:
+                continue
+            w_f16 = encode_weight_f16(weight)
+            syl_count = len(syls)
+            syl_pack = syl_count & 0x7
+            for k, s in enumerate(syls):
+                syl_pack |= (len(s) & 0x7) << (3 + k * 3)
+            assert w_off < (1 << 20), f"word pool exceeded 1M chars: {w_off}"
+            packed = (
+                (w_off & 0xFFFFF)
+                | ((w_len & 0xF) << 20)
+                | ((w_f16 & 0xFFFF) << 24)
+                | ((syl_pack & 0x1FFFFF) << 40)
+            )
+            e_idx = len(packed_entries)
+            packed_entries.append(packed)
+
+            if 2 <= syl_count <= 6:
+                lst = abbr_map[abbr_code]
+                if len(lst) < 24:
+                    lst.append((weight, e_idx))
+            if syl_count == 1 and len(full_code) > 0:
+                initial_map[full_code[0]].append((weight, word, e_idx))
+                if len(word) == 1:
+                    cp = ord(word)
+                    if cp <= 0xFFFF:
+                        key = (cp, fk_idx)
+                        if weight > char_to_py_best.get(key, -1):
+                            char_to_py_best[key] = weight
+
+        full_key_records.append((code, entry_start, len(packed_entries) - entry_start))
+
+    # 5-bit packed code pool + 8-byte Long fullKeys & abbrKeys
+    code_pool = bytearray()
+    full_key_bin = bytearray()
+    for code, e_start, e_count in full_key_records:
+        c_bytes = pack_5bit_code(code)
+        c_off = len(code_pool)
+        code_pool.extend(c_bytes)
+        assert c_off < (1 << 21), f"code_pool overflow: {c_off}"
+        assert len(code) < 64
+        assert e_count < 2048, f"entryCount overflow: {e_count}"
+        assert e_start < (1 << 18), f"entryStart overflow: {e_start}"
+        packed_fk = (
+            (c_off & 0x1FFFFF)
+            | ((len(code) & 0x3F) << 21)
+            | ((e_count & 0x7FF) << 27)
+            | ((e_start & 0x3FFFF) << 38)
+        )
+        full_key_bin.extend(struct.pack("<Q", packed_fk))
+
+    sorted_abbr_keys = sorted(abbr_map.keys())
+    abbr_key_bin = bytearray()
+    abbr_postings_bin = bytearray()
+    posting_cursor = 0
+    for abbr in sorted_abbr_keys:
+        postings = sorted(abbr_map[abbr], key=lambda x: -x[0])[:18]
+        c_bytes = pack_5bit_code(abbr)
+        c_off = len(code_pool)
+        code_pool.extend(c_bytes)
+        assert c_off < (1 << 21)
+        assert len(abbr) < 16
+        assert len(postings) < 64
+        assert posting_cursor < (1 << 20)
+        packed_ak = (
+            (c_off & 0x1FFFFF)
+            | ((len(abbr) & 0xF) << 21)
+            | ((len(postings) & 0x3F) << 25)
+            | ((posting_cursor & 0xFFFFF) << 31)
+        )
+        abbr_key_bin.extend(struct.pack("<Q", packed_ak))
+        for _, e_idx in postings:
+            # 3-byte little-endian uint24 entry index
+            abbr_postings_bin.append(e_idx & 0xFF)
+            abbr_postings_bin.append((e_idx >> 8) & 0xFF)
+            abbr_postings_bin.append((e_idx >> 16) & 0xFF)
+        posting_cursor += len(postings)
+
+    # 26 initial single-char buckets (top 18 distinct words per letter)
+    init_offsets_bin = bytearray()
+    init_postings_bin = bytearray()
+    init_cursor = 0
+    for ch_ord in range(ord("a"), ord("z") + 1):
+        ch = chr(ch_ord)
+        cand_list = sorted(initial_map.get(ch, []), key=lambda x: -x[0])
+        seen_w = set()
+        picked = []
+        for _, w, e_idx in cand_list:
+            if w not in seen_w:
+                seen_w.add(w)
+                picked.append(e_idx)
+                if len(picked) >= 18:
+                    break
+        init_offsets_bin.extend(struct.pack("<II", init_cursor, len(picked)))
+        for e_idx in picked:
+            init_postings_bin.extend(struct.pack("<I", e_idx))
+        init_cursor += len(picked)
+
+    # charToPinyin sorted by (unicodeChar asc, weight desc): 6 bytes/entry (<HI)
+    c2p_items = sorted(char_to_py_best.items(), key=lambda kv: (kv[0][0], -kv[1]))
+    c2p_bin = bytearray()
+    for (cp, fk_idx), _ in c2p_items:
+        c2p_bin.extend(struct.pack("<HI", cp, fk_idx))
+
+    word_pool_bytes = "".join(word_pool_chars).encode("utf-16-le")
+    entries_bytes = struct.pack(f"<{len(packed_entries)}Q", *packed_entries)
+
+    def align4(buf: bytearray) -> None:
+        while len(buf) % 4 != 0:
+            buf.append(0)
+
+    body = bytearray()
+    header_size = 64
+
+    full_keys_off = header_size + len(body)
+    body.extend(full_key_bin)
+    align4(body)
+
+    entries_off = header_size + len(body)
+    body.extend(entries_bytes)
+    align4(body)
+
+    word_pool_off = header_size + len(body)
+    body.extend(word_pool_bytes)
+    align4(body)
+
+    code_pool_off = header_size + len(body)
+    body.extend(code_pool)
+    align4(body)
+
+    abbr_keys_off = header_size + len(body)
+    body.extend(abbr_key_bin)
+    align4(body)
+
+    abbr_postings_off = header_size + len(body)
+    body.extend(abbr_postings_bin)
+    align4(body)
+
+    init_offsets_off = header_size + len(body)
+    body.extend(init_offsets_bin)
+    align4(body)
+
+    init_postings_off = header_size + len(body)
+    body.extend(init_postings_bin)
+    align4(body)
+
+    c2p_off = header_size + len(body)
+    body.extend(c2p_bin)
+    align4(body)
+
+    header = struct.pack(
+        "<16I",
+        0x44504B43,  # "CKPD"
+        2,  # version 2 (8B packed keys, 5-bit codes, 3B abbr postings)
+        len(packed_entries),
+        len(sorted_full_keys),
+        full_keys_off,
+        entries_off,
+        word_pool_off,
+        code_pool_off,
+        len(sorted_abbr_keys),
+        abbr_keys_off,
+        abbr_postings_off,
+        init_offsets_off,
+        init_postings_off,
+        len(c2p_items),
+        c2p_off,
+        0,
+    )
+    assert len(header) == header_size
+
+    with open(DICT_OUT, "wb") as f:
+        f.write(header)
+        f.write(body)
+
+    print(
+        f"Wrote {DICT_OUT.name}: {os.path.getsize(DICT_OUT)/1024/1024:.2f} MB "
+        f"(entries={len(packed_entries)}, fullKeys={len(sorted_full_keys)}, "
+        f"abbrKeys={len(sorted_abbr_keys)}, charToPy={len(c2p_items)})"
+    )
+
+
+# High-signal curated Chinese syntactic, conversational & grammar bigrams
+CURATED_BIGRAMS: list[tuple[str, list[tuple[str, float]]]] = [
+    ("我们", [("的", 980), ("一起", 760), ("可以", 740), ("要", 720), ("去", 710), ("先", 690), ("在", 680), ("已经", 670), ("都", 660), ("现在", 650), ("今天", 640), ("需要", 630), ("应该", 620), ("会", 600), ("来", 590), ("有", 580)]),
+    ("我", [("的", 980), ("觉得", 860), ("想", 840), ("们", 830), ("在", 820), ("也", 810), ("去", 800), ("要", 790), ("是", 780), ("已经", 760), ("先", 750), ("刚", 740), ("现在", 730), ("明天", 720), ("今天", 710), ("没有", 700), ("知道", 690), ("喜欢", 680), ("可以", 670)]),
+    ("你", [("的", 960), ("好", 920), ("们", 840), ("看", 820), ("在", 810), ("说", 800), ("有", 790), ("要", 780), ("可以", 770), ("知道", 760), ("觉得", 750), ("今天", 740), ("现在", 730), ("先", 720), ("帮", 710), ("去", 700), ("怎么", 690), ("吃", 680)]),
+    ("他", [("的", 960), ("们", 860), ("说", 830), ("在", 820), ("是", 810), ("也", 790), ("已经", 770), ("去", 760), ("有", 750), ("觉得", 740), ("现在", 720), ("自己", 710), ("不", 700)]),
+    ("她", [("的", 960), ("们", 830), ("说", 820), ("在", 810), ("是", 800), ("也", 780), ("很", 760), ("已经", 750), ("去", 740), ("有", 730), ("自己", 710)]),
+    ("的", [("时候", 960), ("方案", 910), ("问题", 900), ("话", 880), ("东西", 870), ("人", 860), ("地方", 850), ("意思", 840), ("效果", 830), ("感觉", 820), ("体验", 810), ("功能", 800), ("版本", 790), ("设置", 780), ("手机", 770), ("平板", 760), ("键盘", 750), ("输入法", 740), ("朋友", 730), ("时间", 720), ("原因", 710), ("办法", 700), ("想法", 690)]),
+    ("地", [("说", 940), ("看", 890), ("走", 870), ("做", 860), ("笑", 850), ("想", 840), ("问", 830), ("写", 820), ("跑", 810), ("坐", 800), ("工作", 790), ("完成", 780), ("表示", 770), ("发现", 760), ("解决", 750), ("使用", 740)]),
+    ("得", [("很好", 960), ("很", 940), ("不错", 920), ("太", 900), ("真", 890), ("很快", 880), ("不行", 870), ("厉害", 860), ("挺", 850), ("更", 840), ("对", 830), ("快", 820), ("多", 810), ("好", 800), ("清楚", 790), ("舒服", 780), ("开心", 770), ("早", 760), ("晚", 750)]),
+    ("做", [("得", 940), ("什么", 900), ("好", 860), ("完", 840), ("一下", 820), ("了", 810), ("饭", 800), ("作业", 790), ("工作", 780), ("不到", 770), ("出来", 760), ("起来", 750), ("设计", 740)]),
+    ("写", [("得", 930), ("完", 860), ("好", 850), ("一下", 820), ("代码", 810), ("作业", 800), ("文章", 790), ("出来", 780), ("着", 760)]),
+    ("说", [("得", 930), ("的", 880), ("了", 860), ("一下", 840), ("什么", 830), ("清楚", 810), ("实话", 800), ("起来", 790), ("不定", 780), ("完", 770)]),
+    ("跑", [("得", 930), ("起来", 840), ("了", 820), ("步", 800), ("过去", 780), ("出来", 760)]),
+    ("看", [("起来", 910), ("一下", 900), ("得", 870), ("见", 850), ("不到", 840), ("看", 830), ("电影", 820), ("视频", 810), ("书", 800), ("清楚", 790), ("完", 780), ("出来", 770), ("着", 760)]),
+    ("高兴", [("地", 950), ("得", 880), ("了", 800), ("极了", 780)]),
+    ("开心", [("地", 940), ("得", 870), ("了", 800), ("就好", 780)]),
+    ("认真", [("地", 950), ("思考", 840), ("工作", 830), ("学习", 820), ("看", 810), ("做", 800)]),
+    ("慢慢", [("地", 950), ("来", 860), ("走", 840), ("变", 820), ("习惯", 800)]),
+    ("轻轻", [("地", 950), ("点", 840), ("按", 820), ("放", 800)]),
+    ("迅速", [("地", 940), ("发展", 830), ("解决", 820), ("完成", 810)]),
+    ("去", [("西安", 920), ("北京", 920), ("上海", 910), ("广州", 880), ("深圳", 880), ("成都", 870), ("杭州", 870), ("吃饭", 890), ("睡觉", 870), ("学校", 860), ("公司", 860), ("玩", 850), ("看", 840), ("买", 830), ("做", 820), ("找", 810), ("一下", 800)]),
+    ("在", [("西安", 890), ("北京", 900), ("上海", 890), ("哪里", 880), ("这里", 870), ("家", 860), ("公司", 850), ("学校", 840), ("一起", 830), ("看", 820), ("做", 810), ("用", 800), ("外面", 790), ("网上", 780)]),
+    ("今天", [("天气", 900), ("晚上", 890), ("下午", 880), ("早上", 870), ("上午", 860), ("去", 840), ("有", 830), ("要", 820), ("真", 810), ("很", 800), ("是", 790), ("怎么", 780), ("吃", 770), ("忙", 760)]),
+    ("明天", [("早上", 900), ("上午", 890), ("下午", 880), ("晚上", 870), ("去", 860), ("见", 850), ("有", 840), ("要", 830), ("天气", 820), ("再", 810), ("开始", 800)]),
+    ("昨天", [("晚上", 910), ("下午", 880), ("去", 850), ("看", 840), ("买", 830), ("吃", 820), ("已经", 810)]),
+    ("现在", [("已经", 890), ("可以", 880), ("就", 870), ("在", 860), ("是", 850), ("有", 840), ("还", 830), ("开始", 820), ("去", 810), ("怎么", 800), ("觉得", 790)]),
+    ("没有", [("问题", 940), ("时间", 900), ("办法", 890), ("关系", 880), ("想到", 860), ("必要", 850), ("意思", 840), ("人", 830), ("用", 820), ("收到", 810), ("看到", 800), ("找到", 790)]),
+    ("不", [("知道", 950), ("是", 930), ("能", 920), ("会", 910), ("要", 900), ("用", 890), ("好", 880), ("行", 870), ("错", 860), ("太", 850), ("喜欢", 840), ("一样", 830), ("容易", 820), ("可能", 810), ("一定", 800), ("好意思", 790)]),
+    ("非常", [("感谢", 950), ("好", 900), ("喜欢", 880), ("方便", 870), ("重要", 860), ("不错", 850), ("开心", 840), ("高兴", 830), ("舒服", 820), ("简单", 810), ("好用", 800), ("厉害", 790)]),
+    ("真的", [("很", 920), ("太", 900), ("是", 890), ("好", 880), ("不错", 870), ("吗", 860), ("假", 850), ("可以", 840), ("不行", 830), ("好用", 820), ("好看", 810)]),
+    ("可以", [("的", 920), ("吗", 900), ("直接", 880), ("先", 870), ("用", 860), ("一起", 850), ("看", 840), ("帮", 830), ("去", 820), ("试试", 810), ("啊", 800)]),
+    ("应该", [("是", 920), ("可以", 900), ("会", 880), ("没问题", 870), ("不会", 860), ("要", 850), ("能", 840), ("已经", 830)]),
+    ("已经", [("完成", 910), ("好了", 900), ("开始", 890), ("结束", 880), ("到了", 870), ("知道", 860), ("在", 850), ("买", 840), ("吃", 830), ("发", 820), ("用", 810)]),
+    ("正在", [("进行", 900), ("加载", 880), ("路上", 870), ("工作", 860), ("学习", 850), ("吃饭", 840), ("看", 830), ("写", 820), ("做", 810)]),
+    ("怎么", [("办", 940), ("样", 930), ("了", 910), ("回事", 900), ("用", 880), ("弄", 870), ("搞", 860), ("说", 850), ("可能", 840), ("会", 830), ("这么", 820), ("感觉", 810)]),
+    ("什么", [("时候", 950), ("意思", 930), ("东西", 900), ("情况", 890), ("问题", 880), ("地方", 870), ("原因", 860), ("软件", 850), ("版本", 840), ("鬼", 820)]),
+    ("为什么", [("要", 910), ("会", 900), ("不", 890), ("这么", 880), ("这样", 870), ("没有", 860), ("不能", 850)]),
+    ("这个", [("问题", 930), ("方案", 910), ("时候", 900), ("功能", 890), ("东西", 880), ("版本", 870), ("地方", 860), ("软件", 850), ("效果", 840), ("键盘", 830), ("输入法", 820), ("设计", 810), ("人", 800)]),
+    ("那个", [("时候", 920), ("人", 890), ("东西", 880), ("地方", 870), ("问题", 860), ("方案", 850), ("版本", 840)]),
+    ("很", [("好", 940), ("多", 910), ("大", 890), ("快", 880), ("方便", 870), ("舒服", 860), ("好用", 850), ("不错", 840), ("重要", 830), ("简单", 820), ("厉害", 810), ("开心", 800), ("高", 790), ("清楚", 780)]),
+    ("太", [("好了", 940), ("棒了", 910), ("厉害", 900), ("快", 880), ("慢", 870), ("贵", 860), ("难", 850), ("强", 840), ("方便", 830), ("好用", 820), ("离谱", 810)]),
+    ("比较", [("好", 910), ("多", 890), ("方便", 880), ("简单", 870), ("快", 860), ("大", 850), ("舒服", 840), ("喜欢", 830), ("容易", 820), ("清楚", 810)]),
+    ("有点", [("贵", 880), ("累", 870), ("慢", 860), ("卡", 850), ("难", 840), ("奇怪", 830), ("问题", 820), ("意思", 810), ("饿", 800), ("困", 790), ("多", 780)]),
+    ("谢谢", [("你", 930), ("大家", 900), ("老板", 870), ("大佬", 860), ("提醒", 850), ("分享", 840), ("支持", 830), ("啦", 820)]),
+    ("打开", [("设置", 920), ("微信", 900), ("浏览器", 880), ("手机", 860), ("电脑", 850), ("软件", 840), ("看一下", 830), ("开关", 820)]),
+    ("发送", [("消息", 900), ("文件", 880), ("成功", 870), ("邮件", 860), ("给你", 850), ("失败", 840)]),
+    ("输入", [("法", 950), ("框", 900), ("密码", 880), ("文字", 870), ("内容", 860), ("拼音", 850), ("体验", 840)]),
+    ("如果", [("你", 910), ("有", 900), ("是", 890), ("没有", 880), ("可以", 870), ("需要", 860), ("我", 850), ("不", 840)]),
+    ("因为", [("我", 900), ("你", 890), ("这", 880), ("有", 870), ("是", 860), ("没有", 850), ("太", 840), ("之前", 830)]),
+    ("所以", [("我", 900), ("就", 890), ("才", 880), ("要", 870), ("需要", 860), ("可以", 850), ("还是", 840)]),
+    ("但是", [("我", 900), ("还是", 890), ("没有", 880), ("现在", 870), ("如果", 860), ("觉得", 850), ("好像", 840)]),
+    ("觉得", [("很", 910), ("不错", 900), ("可以", 890), ("还行", 880), ("挺好", 870), ("有点", 860), ("应该", 850), ("这个", 840)]),
+    ("喜欢", [("这个", 890), ("看", 880), ("吃", 870), ("用", 860), ("你", 850), ("玩", 840), ("听", 830)]),
+    ("希望", [("大家", 890), ("可以", 880), ("能够", 870), ("你", 860), ("以后", 850), ("早日", 840)]),
+    ("一下", [("吧", 900), ("吗", 880), ("看看", 870), ("就", 860), ("好", 850), ("啊", 840), ("呢", 830)]),
+    ("一起", [("去", 910), ("吃", 890), ("玩", 880), ("看", 870), ("做", 860), ("学习", 850), ("工作", 840), ("来", 830)]),
+    ("一个", [("人", 920), ("问题", 900), ("方案", 890), ("功能", 880), ("地方", 870), ("朋友", 860), ("版本", 850), ("好", 840), ("新", 830)]),
+    ("手机", [("和", 880), ("平板", 870), ("上", 860), ("端", 850), ("屏幕", 840), ("号", 830), ("电池", 820)]),
+    ("平板", [("电脑", 920), ("和", 880), ("键盘", 870), ("模式", 860), ("上", 850), ("端", 840)]),
+    ("键盘", [("布局", 900), ("手感", 890), ("快捷键", 880), ("输入", 870), ("模式", 860), ("大小", 850), ("高度", 840)]),
+]
+
+
+def build_bigram_binary(entries):
+    word_weight: dict[str, int] = {}
+    for word, _, _, _, weight in entries:
+        if weight > word_weight.get(word, 0):
+            word_weight[word] = weight
+
+    pair_score: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+
+    for word, _, _, _, weight in entries:
+        L = len(word)
+        if L < 2 or weight <= 0:
+            continue
+        if L == 2:
+            a, b = word[0], word[1]
+            if weight >= 250:
+                pair_score[a][b] += math.sqrt(weight) * 0.65
+        else:
+            best_splits = []
+            for k in range(1, L):
+                left = word[:k]
+                right = word[k:]
+                wl = word_weight.get(left, 0)
+                wr = word_weight.get(right, 0)
+                if wl > 0 and wr > 0:
+                    balance = 1.35 if (len(left) >= 2 and len(right) >= 2) else 1.0
+                    split_score = (math.log(wl + 2.0) + math.log(wr + 2.0)) * balance
+                    best_splits.append((split_score, left, right))
+            if best_splits:
+                best_splits.sort(key=lambda x: -x[0])
+                for rank, (_, left, right) in enumerate(best_splits[:2]):
+                    decay = 1.0 if rank == 0 else 0.35
+                    pair_score[left][right] += math.sqrt(weight) * (1.8 if len(left) >= 2 or len(right) >= 2 else 1.0) * decay
+
+            if L >= 4:
+                for k in range(1, L - 2):
+                    w1 = word[:k]
+                    w2 = word[k : k + 2]
+                    w3 = word[k + 2 :]
+                    if word_weight.get(w1, 0) > 0 and word_weight.get(w2, 0) > 0 and word_weight.get(w3, 0) > 0:
+                        boost = math.sqrt(weight) * 0.55
+                        pair_score[w1][w2] += boost
+                        pair_score[w2][w3] += boost
+
+    for prev_w, nexts in CURATED_BIGRAMS:
+        for next_w, strength in nexts:
+            pair_score[prev_w][next_w] += (strength ** 1.45) * 4.5
+
+    candidate_edges = []
+    for prev_w, next_map in pair_score.items():
+        if len(prev_w) > 4:
+            continue
+        top_nexts = sorted(next_map.items(), key=lambda kv: -kv[1])[:20]
+        total_out = sum(v for _, v in top_nexts) + 1e-6
+        for rank, (next_w, raw_sc) in enumerate(top_nexts):
+            if len(next_w) > 4:
+                continue
+            cond_prob = raw_sc / total_out
+            combined = math.log(raw_sc + 1.0) * 0.72 + math.log(cond_prob + 0.01) * 1.15
+            if rank < 6:
+                combined += 0.45
+            candidate_edges.append((combined, prev_w, next_w))
+
+    candidate_edges.sort(key=lambda x: -x[0])
+
+    curated_set = {(p, n) for p, lst in CURATED_BIGRAMS for n, _ in lst}
+    kept_by_prev: dict[str, list[tuple[float, str]]] = defaultdict(list)
+    total_kept = 0
+    seen_pairs = set()
+
+    for sc, p, n in candidate_edges:
+        if (p, n) in curated_set and (p, n) not in seen_pairs:
+            kept_by_prev[p].append((sc, n))
+            seen_pairs.add((p, n))
+            total_kept += 1
+
+    vocab_set = set()
+    for p, lst in kept_by_prev.items():
+        vocab_set.add(p)
+        for _, n in lst:
+            vocab_set.add(n)
+
+    MAX_EDGES = 120_000
+    MAX_VOCAB = 32_000
+    for sc, p, n in candidate_edges:
+        if total_kept >= MAX_EDGES:
+            break
+        if (p, n) in seen_pairs:
+            continue
+        if len(kept_by_prev[p]) >= 18:
+            continue
+        new_words = (0 if p in vocab_set else 1) + (0 if n in vocab_set else 1)
+        if len(vocab_set) + new_words > MAX_VOCAB:
+            continue
+        kept_by_prev[p].append((sc, n))
+        seen_pairs.add((p, n))
+        vocab_set.add(p)
+        vocab_set.add(n)
+        total_kept += 1
+
+    sorted_vocab = sorted(vocab_set)
+    assert len(sorted_vocab) <= 65535
+    word_to_id = {w: idx for idx, w in enumerate(sorted_vocab)}
+
+    all_kept_scores = [sc for lst in kept_by_prev.values() for sc, _ in lst]
+    min_sc = min(all_kept_scores)
+    max_sc = max(all_kept_scores)
+    span_sc = max(max_sc - min_sc, 1e-6)
+
+    def quantize_u8(sc: float) -> int:
+        norm = (sc - min_sc) / span_sc
+        return max(1, min(255, int(round(1 + norm * 254))))
+
+    word_offsets = []
+    word_chars = []
+    cur_c = 0
+    for w in sorted_vocab:
+        word_offsets.append(cur_c)
+        word_chars.append(w)
+        cur_c += len(w.encode("utf-16-le")) // 2
+    word_offsets.append(cur_c)
+    word_offsets_bytes = struct.pack(f"<{len(word_offsets)}I", *word_offsets)
+    word_pool_bytes = "".join(word_chars).encode("utf-16-le")
+
+    hash_entries = [(fnv1a_64_utf16(w), idx) for idx, w in enumerate(sorted_vocab)]
+    hash_entries.sort(key=lambda x: x[0])
+    for i in range(1, len(hash_entries)):
+        if hash_entries[i][0] == hash_entries[i - 1][0]:
+            raise RuntimeError("64-bit hash collision")
+    hash_table_bytes = bytearray()
+    for h64, wid in hash_entries:
+        hash_table_bytes.extend(struct.pack("<qH", h64, wid))
+
+    csr_offsets = []
+    edges_bytes = bytearray()
+    edge_cursor = 0
+    for wid, w in enumerate(sorted_vocab):
+        csr_offsets.append(edge_cursor)
+        outs = kept_by_prev.get(w)
+        if outs:
+            outs_q = sorted(
+                [(quantize_u8(sc), word_to_id[nw]) for sc, nw in outs],
+                key=lambda x: (-x[0], x[1]),
+            )
+            for q_byte, next_id in outs_q:
+                edges_bytes.extend(struct.pack("<HB", next_id, q_byte))
+            edge_cursor += len(outs_q)
+    csr_offsets.append(edge_cursor)
+    csr_offsets_bytes = struct.pack(f"<{len(csr_offsets)}I", *csr_offsets)
+
+    def align4(buf: bytearray) -> None:
+        while len(buf) % 4 != 0:
+            buf.append(0)
+
+    header_size = 40
+    body = bytearray()
+
+    word_offsets_off = header_size + len(body)
+    body.extend(word_offsets_bytes)
+    align4(body)
+
+    word_pool_off = header_size + len(body)
+    body.extend(word_pool_bytes)
+    align4(body)
+
+    hash_table_off = header_size + len(body)
+    body.extend(hash_table_bytes)
+    align4(body)
+
+    csr_offsets_off = header_size + len(body)
+    body.extend(csr_offsets_bytes)
+    align4(body)
+
+    edges_off = header_size + len(body)
+    body.extend(edges_bytes)
+    align4(body)
+
+    header = struct.pack(
+        "<10I",
+        0x47424B43,  # "CKBG"
+        1,
+        len(sorted_vocab),
+        edge_cursor,
+        word_offsets_off,
+        word_pool_off,
+        hash_table_off,
+        csr_offsets_off,
+        edges_off,
+        0,
+    )
+    assert len(header) == header_size
+
+    with open(BIGRAM_OUT, "wb") as f:
+        f.write(header)
+        f.write(body)
+
+    print(
+        f"Wrote {BIGRAM_OUT.name}: {os.path.getsize(BIGRAM_OUT)/1024/1024:.2f} MB "
+        f"(vocab={len(sorted_vocab)}, edges={edge_cursor})"
+    )
+
+
+def main():
+    ensure_source_backup()
+    entries = load_source_entries()
+    print(f"Loaded {len(entries)} source entries from {SRC_GZ.name}")
+    build_dict_binary(entries)
+    build_bigram_binary(entries)
+
+
+if __name__ == "__main__":
+    main()

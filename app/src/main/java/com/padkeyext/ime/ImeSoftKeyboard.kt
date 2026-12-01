@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -20,14 +21,20 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -64,6 +71,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -158,12 +166,15 @@ fun ImeSoftKeyboard(
     onSpace: () -> Unit,
     onEnter: () -> Unit,
     onCursorMove: (Int, Int) -> Unit,
+    onSetComposingCursor: (Int) -> Unit = {},
+    onSet123Page: (Boolean) -> Unit = {},
     onSelectionDrag: (Int, Int) -> Unit = { _, _ -> },
     onSelectionDragEnd: () -> Unit = {},
     onCommitRecentClip: () -> Unit = {},
     onDismissRecentClip: () -> Unit = {},
     onEditAction: (SoftEditAction, Boolean) -> Unit,
     onSelectCandidate: (Int) -> Unit,
+    onDismissSuggestions: () -> Unit = {},
     onForgetCandidate: (Int) -> Unit = {},
     onPinCandidateTop: (Int) -> Unit = {},
     onPrevPage: () -> Unit,
@@ -182,7 +193,11 @@ fun ImeSoftKeyboard(
     onOpenSymbol: () -> Unit,
     onOpenEmoji: () -> Unit,
     onSwitchIme: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onT9Digit: (Char) -> Unit = {},
+    onT9SelectSyllable: (String) -> Unit = {},
+    onT9Clear: () -> Unit = {},
+    onToggleT9: () -> Unit = {}
 ) {
     val themeSettings by AppPrefs.settings.collectAsState()
     val palette = KeyboardThemePresets.resolve(themeSettings, isSystemInDarkTheme())
@@ -195,9 +210,9 @@ fun ImeSoftKeyboard(
     val isCompactPhone = !isWideScreen && !isFloating
     val isSplit = isWideScreen && state.softKeyboardSplitLandscape
 
-    var is123Page by remember { mutableStateOf(state.isNumericField) }
+    val is123Page = state.isSoft123Page
     LaunchedEffect(state.inputSessionId, state.isNumericField) {
-        is123Page = state.isNumericField
+        onSet123Page(state.isNumericField)
     }
 
     // Auto-learning personal finger touch-offset state (strictly disabled on password fields!)
@@ -265,7 +280,11 @@ fun ImeSoftKeyboard(
         onBackspace()
     }
     var isEditPanelOpen by remember { mutableStateOf(false) }
+    var isCandidateGridExpanded by remember { mutableStateOf(false) }
     var isSelectingInEdit by remember { mutableStateOf(false) }
+    LaunchedEffect(state.composingRaw.isEmpty()) {
+        if (state.composingRaw.isEmpty()) isCandidateGridExpanded = false
+    }
     var shiftMode by remember { mutableStateOf(SoftShiftMode.OFF) }
     var isGlidingCursor by remember { mutableStateOf(false) }
     var isSelecting2D by remember { mutableStateOf(false) }
@@ -363,6 +382,7 @@ fun ImeSoftKeyboard(
     val onShiftTap: () -> Unit = {
         if (shiftConsumedBySelect) {
             shiftConsumedBySelect = false
+            shiftMode = SoftShiftMode.OFF
         } else {
             shiftMode = when (shiftMode) {
                 SoftShiftMode.OFF -> SoftShiftMode.SINGLE
@@ -373,9 +393,20 @@ fun ImeSoftKeyboard(
     }
 
     val onShiftLongPress: () -> Unit = {
-        if (!shiftConsumedBySelect && !isSelecting2D) {
+        if (!shiftConsumedBySelect && !isSelecting2D && !isGlidingCursor) {
             shiftMode = if (shiftMode == SoftShiftMode.LOCKED) SoftShiftMode.OFF else SoftShiftMode.LOCKED
             statusBanner = if (shiftMode == SoftShiftMode.LOCKED) "大写锁定已开启" else "大写锁定已关闭"
+        }
+    }
+
+    val onShiftPressedChanged: (Boolean) -> Unit = { held ->
+        isShiftHeld = held
+        if (held) {
+            shiftConsumedBySelect = false
+        } else if (shiftConsumedBySelect) {
+            // Do NOT clear shiftConsumedBySelect here: SoftKeyCap invokes onPressedChanged(false)
+            // immediately before onTap(), so onShiftTap() must still see true and stay OFF.
+            shiftMode = SoftShiftMode.OFF
         }
     }
 
@@ -476,12 +507,17 @@ fun ImeSoftKeyboard(
             isFloating = isFloating,
             is123Page = is123Page,
             isEditPanelOpen = isEditPanelOpen,
+            isCandidateGridExpanded = isCandidateGridExpanded,
+            onToggleCandidateGrid = { isCandidateGridExpanded = !isCandidateGridExpanded },
+            onToggleT9 = onToggleT9,
             isGlidingCursor = isGlidingCursor,
             isSelecting2D = isSelecting2D,
             swipeDeleteSteps = swipeDeleteSteps,
             statusBanner = statusBanner,
             splitHalfPercent = halfPct,
             onSelectCandidate = onSelectCandidate,
+            onDismissSuggestions = onDismissSuggestions,
+            onSetComposingCursor = onSetComposingCursor,
             onForgetCandidate = { idx ->
                 onForgetCandidate(idx)
                 statusBanner = "已忘词删除"
@@ -558,6 +594,22 @@ fun ImeSoftKeyboard(
             return@Column
         }
 
+        val gridRowGap = if (isFloating) 4.dp else if (isCompactPhone) 5.dp else 6.dp
+        val gridAreaHeight = keyHeight * 4 + gridRowGap * 3
+
+        if (isCandidateGridExpanded && state.composingRaw.isNotEmpty() && state.candidates.isNotEmpty()) {
+            ExpandedCandidateGridPanel(
+                candidates = state.candidates,
+                selectedIndex = state.selectedCandidateIndex,
+                height = gridAreaHeight,
+                palette = palette,
+                onSelectCandidate = { idx ->
+                    isCandidateGridExpanded = false
+                    onSelectCandidate(idx)
+                },
+                onCollapse = { isCandidateGridExpanded = false }
+            )
+        } else {
         // Interactive Key Area:
         // - 2D Cursor trackpad via horizontal swipe OR hold cursor-spacebar
         // - Scheme C: Hold Shift (left thumb) + 2D swipe anywhere on right half -> 2D batch selection
@@ -630,6 +682,7 @@ fun ImeSoftKeyboard(
                                         selecting = true
                                         isSelecting2D = true
                                         shiftConsumedBySelect = true
+                                        shiftMode = SoftShiftMode.OFF
                                         lastX = dragCh.position.x
                                         lastY = dragCh.position.y
                                         accumX = 0f
@@ -760,6 +813,10 @@ fun ImeSoftKeyboard(
                             if (!gliding && !selecting && abs(totalDx) > glideSlopPx && abs(totalDx) > abs(totalDy) * 1.7f) {
                                 gliding = true
                                 isGlidingCursor = true
+                                if (latestShiftHeld) {
+                                    shiftConsumedBySelect = true
+                                    shiftMode = SoftShiftMode.OFF
+                                }
                                 lastX = ch.position.x
                                 lastY = ch.position.y
                                 accumX = 0f
@@ -819,6 +876,7 @@ fun ImeSoftKeyboard(
                             SplitAbcLeftHalf(
                                 palette = palette,
                                 punct = punctPack,
+                                inputLanguage = state.inputLanguage,
                                 shiftMode = shiftMode,
                                 keyHeight = keyHeight,
                                 keyGap = keyGap,
@@ -830,12 +888,9 @@ fun ImeSoftKeyboard(
                                 onText = onText,
                                 onShiftTap = onShiftTap,
                                 onShiftLongPress = onShiftLongPress,
-                                onShiftPressedChanged = { held ->
-                                    isShiftHeld = held
-                                    if (!held) shiftConsumedBySelect = false
-                                },
+                                onShiftPressedChanged = onShiftPressedChanged,
                                 onOpenSymbol = onOpenSymbol,
-                                onTo123 = { is123Page = true },
+                                onTo123 = { onSet123Page(true) },
                                 onSpace = onSpace,
                                 onSpaceLongPress = { onSpaceLongPressForSide(0) },
                                 onSpacePressedChanged = { held ->
@@ -863,7 +918,7 @@ fun ImeSoftKeyboard(
                                     onBackspaceSwipeCommit(steps)
                                 },
                                 onOpenSymbol = onOpenSymbol,
-                                onToAbc = { is123Page = false },
+                                onToAbc = { onSet123Page(false) },
                                 onSpace = onSpace,
                                 onSpaceLongPress = onSpaceLongPress,
                                 onEnter = onEnter,
@@ -883,7 +938,7 @@ fun ImeSoftKeyboard(
                                 onText = onText,
                                 onPairSymbol = onPairSymbol,
                                 onOpenSymbol = onOpenSymbol,
-                                onToAbc = { is123Page = false },
+                                onToAbc = { onSet123Page(false) },
                                 onSpace = onSpace,
                                 onSpaceLongPress = onSpaceLongPress,
                                 onEnter = onEnter,
@@ -907,6 +962,7 @@ fun ImeSoftKeyboard(
                             SplitAbcRightHalf(
                                 palette = palette,
                                 punct = punctPack,
+                                inputLanguage = state.inputLanguage,
                                 shiftMode = shiftMode,
                                 keyHeight = keyHeight,
                                 keyGap = keyGap,
@@ -950,7 +1006,7 @@ fun ImeSoftKeyboard(
                                 onText = onText,
                                 onPairSymbol = onPairSymbol,
                                 onOpenSymbol = onOpenSymbol,
-                                onToAbc = { is123Page = false },
+                                onToAbc = { onSet123Page(false) },
                                 onSpace = onSpace,
                                 onSpaceLongPress = onSpaceLongPress,
                                 onEnter = onEnter,
@@ -978,7 +1034,7 @@ fun ImeSoftKeyboard(
                                     onBackspaceSwipeCommit(steps)
                                 },
                                 onOpenSymbol = onOpenSymbol,
-                                onToAbc = { is123Page = false },
+                                onToAbc = { onSet123Page(false) },
                                 onSpace = onSpace,
                                 onSpaceLongPress = onSpaceLongPress,
                                 onEnter = onEnter,
@@ -997,7 +1053,44 @@ fun ImeSoftKeyboard(
                         .systemGestureExclusion(),
                     verticalArrangement = Arrangement.spacedBy(if (isFloating) 4.dp else if (isCompactPhone) 5.dp else 6.dp)
                 ) {
-                    if (!is123Page) {
+                    if (!is123Page && state.inputLanguage == InputLanguage.CHINESE && themeSettings.enableChineseT9) {
+                        ChineseT9Rows(
+                            palette = palette,
+                            punct = punctPack,
+                            keyHeight = keyHeight,
+                            keyGap = keyGap,
+                            rowGap = gridRowGap,
+                            enableFlick = enableFlick,
+                            composingRaw = state.composingRaw,
+                            syllableOptions = state.t9SyllableOptions,
+                            lockedSyllable = state.t9LockedSyllable,
+                            langLabel = langLabel,
+                            enterLabel = enterLabel,
+                            onT9Digit = onT9Digit,
+                            onT9SelectSyllable = onT9SelectSyllable,
+                            onT9Clear = onT9Clear,
+                            onText = onText,
+                            onSubSymbol = onSubSymbolInput,
+                            onBackspace = onTrackedBackspace,
+                            onBackspaceActiveChange = { isBackspaceActive = it },
+                            onBackspaceSwipeSteps = { steps ->
+                                swipeDeleteSteps = steps
+                                onBackspaceSwipePreview(steps)
+                            },
+                            onBackspaceSwipeCommit = { steps ->
+                                swipeDeleteSteps = 0
+                                onBackspaceSwipeCommit(steps)
+                            },
+                            onOpenSymbol = onOpenSymbol,
+                            onTo123 = { onSet123Page(true) },
+                            onSpace = onSpace,
+                            onSpaceLongPress = onSpaceLongPress,
+                            onToggleChineseMode = onToggleChineseMode,
+                            onLangLongPress = onLangLongPress,
+                            onEnter = onEnter,
+                            onLongPressStateChange = { isLongPressActive = it }
+                        )
+                    } else if (!is123Page) {
                         FullWidthAbcRows(
                             palette = palette,
                             punct = punctPack,
@@ -1022,10 +1115,7 @@ fun ImeSoftKeyboard(
                             onText = onText,
                             onShiftTap = onShiftTap,
                             onShiftLongPress = onShiftLongPress,
-                            onShiftPressedChanged = { held ->
-                                isShiftHeld = held
-                                if (!held) shiftConsumedBySelect = false
-                            },
+                            onShiftPressedChanged = onShiftPressedChanged,
                             onBackspace = onTrackedBackspace,
                             onBackspaceActiveChange = { isBackspaceActive = it },
                             onBackspaceSwipeSteps = { steps ->
@@ -1037,7 +1127,7 @@ fun ImeSoftKeyboard(
                                 onBackspaceSwipeCommit(steps)
                             },
                             onOpenSymbol = onOpenSymbol,
-                            onTo123 = { is123Page = true },
+                            onTo123 = { onSet123Page(true) },
                             onSpace = onSpace,
                             onSpaceLongPress = onSpaceLongPress,
                             onToggleChineseMode = onToggleChineseMode,
@@ -1065,7 +1155,7 @@ fun ImeSoftKeyboard(
                                 onBackspaceSwipeCommit(steps)
                             },
                             onOpenSymbol = onOpenSymbol,
-                            onToAbc = { is123Page = false },
+                            onToAbc = { onSet123Page(false) },
                             onSpace = onSpace,
                             onSpaceLongPress = onSpaceLongPress,
                             onEnter = onEnter,
@@ -1093,7 +1183,7 @@ fun ImeSoftKeyboard(
                                 onBackspaceSwipeCommit(steps)
                             },
                             onOpenSymbol = onOpenSymbol,
-                            onToAbc = { is123Page = false },
+                            onToAbc = { onSet123Page(false) },
                             onSpace = onSpace,
                             onSpaceLongPress = onSpaceLongPress,
                             onToggleChineseMode = onToggleChineseMode,
@@ -1104,6 +1194,7 @@ fun ImeSoftKeyboard(
                     }
                 }
             }
+        }
         }
 
         if (showBottomChin) {
@@ -1182,17 +1273,6 @@ private fun SoftBottomChinBar(
                         .padding(horizontal = 10.dp, vertical = 7.dp)
                 )
             }
-            Text(
-                text = "收起",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = palette.subText,
-                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onDismiss)
-                    .padding(horizontal = 10.dp, vertical = 7.dp)
-            )
         }
     }
 }
@@ -1211,12 +1291,17 @@ private fun SoftTopBar(
     isFloating: Boolean,
     is123Page: Boolean,
     isEditPanelOpen: Boolean,
+    isCandidateGridExpanded: Boolean = false,
+    onToggleCandidateGrid: () -> Unit = {},
+    onToggleT9: () -> Unit = {},
     isGlidingCursor: Boolean,
     isSelecting2D: Boolean,
     swipeDeleteSteps: Int,
     statusBanner: String,
     splitHalfPercent: Int,
     onSelectCandidate: (Int) -> Unit,
+    onDismissSuggestions: () -> Unit = {},
+    onSetComposingCursor: (Int) -> Unit = {},
     onForgetCandidate: (Int) -> Unit = {},
     onPinCandidateTop: (Int) -> Unit = {},
     onPrevPage: () -> Unit,
@@ -1241,7 +1326,8 @@ private fun SoftTopBar(
 ) {
     // Dedicated phone composing bar: fixed 38dp height (ZERO input-box jumping!),
     // with pinyin floating in a sleek Popup tab directly above the top-left of the candidate strip (图一 style)!
-    if (isCompactPhone && swipeDeleteSteps == 0 && !isSelecting2D && !isGlidingCursor &&
+    // Keep visible during cursor glide so user can watch the `|` caret move inside the pinyin!
+    if (isCompactPhone && swipeDeleteSteps == 0 && !isSelecting2D &&
         state.composingRaw.isNotEmpty() && !isEditPanelOpen
     ) {
         val allCandidates = state.candidates
@@ -1303,15 +1389,41 @@ private fun SoftTopBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
+                    var phonePinyinLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
                     Text(
                         text = annotatedComposing,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.keyText,
                         maxLines = 1,
-                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                        onTextLayout = { phonePinyinLayout = it },
+                        modifier = Modifier
+                            .pointerInput(rawDisplay, caretOffset, state.composingRaw.length) {
+                                detectTapGestures { pos ->
+                                    val layout = phonePinyinLayout ?: return@detectTapGestures
+                                    val tappedOffset = layout.getOffsetForPosition(pos)
+                                    val targetRawCursor = SmartInputHelper.mapTappedDisplayOffsetToRawCursor(
+                                        rawDisplay = rawDisplay,
+                                        caretDisplayOffset = caretOffset,
+                                        tappedAnnotatedOffset = tappedOffset,
+                                        rawLength = state.composingRaw.length
+                                    )
+                                    if (hapticOn) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    onSetComposingCursor(targetRawCursor)
+                                }
+                            }
                     )
-                    if (state.composingHint.isNotEmpty()) {
+                    if (isGlidingCursor) {
+                        Text(
+                            text = "◀▶",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.accentText,
+                            maxLines = 1,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                        )
+                    } else if (state.composingHint.isNotEmpty()) {
                         Text(
                             text = "→${state.composingHint}",
                             fontSize = 11.sp,
@@ -1402,9 +1514,15 @@ private fun SoftTopBar(
                         }
                     }
                 }
-                if (!showBottomChin) {
-                    SoftToolbarPill("收起", palette, onClick = onDismiss)
+                if (allCandidates.size > 4) {
+                    SoftToolbarPill(
+                        label = if (isCandidateGridExpanded) "⌃" else "⌄",
+                        palette = palette,
+                        accent = isCandidateGridExpanded,
+                        onClick = onToggleCandidateGrid
+                    )
                 }
+                SoftToolbarPill("收起", palette, onClick = onDismiss)
             }
         }
         return
@@ -1451,7 +1569,7 @@ private fun SoftTopBar(
             return@Row
         }
 
-        if (isGlidingCursor) {
+        if (isGlidingCursor && state.composingRaw.isEmpty()) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
                     text = "◀ ▲ ▼ ▶  2D 光标触控板（上下跨行 / 左右微调）",
@@ -1587,6 +1705,9 @@ private fun SoftTopBar(
                 append(rawDisplay.substring(caretOffset))
             }
 
+            val hapticOn = LocalSoftHapticEnabled.current
+            val view = LocalView.current
+            var tabletPinyinLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
             Text(
                 text = annotatedComposing,
                 fontSize = 13.sp,
@@ -1595,12 +1716,36 @@ private fun SoftTopBar(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                onTextLayout = { tabletPinyinLayout = it },
                 modifier = Modifier
                     .clip(RoundedCornerShape(7.dp))
                     .background(palette.pillBg)
                     .padding(horizontal = 8.dp, vertical = 5.dp)
+                    .pointerInput(rawDisplay, caretOffset, state.composingRaw.length) {
+                        detectTapGestures { pos ->
+                            val layout = tabletPinyinLayout ?: return@detectTapGestures
+                            val tappedOffset = layout.getOffsetForPosition(pos)
+                            val targetRawCursor = SmartInputHelper.mapTappedDisplayOffsetToRawCursor(
+                                rawDisplay = rawDisplay,
+                                caretDisplayOffset = caretOffset,
+                                tappedAnnotatedOffset = tappedOffset,
+                                rawLength = state.composingRaw.length
+                            )
+                            if (hapticOn) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            onSetComposingCursor(targetRawCursor)
+                        }
+                    }
             )
-            if (state.composingHint.isNotEmpty()) {
+            if (isGlidingCursor) {
+                Text(
+                    text = "◀▶",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.accentText,
+                    maxLines = 1,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                )
+            } else if (state.composingHint.isNotEmpty()) {
                 Text(
                     text = "→${state.composingHint}",
                     fontSize = 11.sp,
@@ -1611,8 +1756,6 @@ private fun SoftTopBar(
             }
 
             // Continuous horizontal candidate stream (all candidates, no rigid pages!)
-            val hapticOn = LocalSoftHapticEnabled.current
-            val view = LocalView.current
             LazyRow(
                 state = candListState,
                 modifier = Modifier.weight(1f),
@@ -1660,7 +1803,59 @@ private fun SoftTopBar(
             if (showMicroTrackpad && !settings.candidateTrackpadOnLeft) {
                 microTrackpadSlot()
             }
-            SoftToolbarPill("⌄", palette, onClick = onDismiss)
+            if (allCandidates.size > 5) {
+                SoftToolbarPill(
+                    label = if (isCandidateGridExpanded) "⌃" else "⌄",
+                    palette = palette,
+                    accent = isCandidateGridExpanded,
+                    onClick = onToggleCandidateGrid
+                )
+            }
+            SoftToolbarPill("收起", palette, onClick = onDismiss)
+        } else if (state.candidates.isNotEmpty() && !isEditPanelOpen) {
+            // Post-delete homophone correction ("改选") OR Next-word prediction ("联想") strip
+            val isCorrection = state.candidateStripMode == CandidateStripMode.DELETE_CORRECTION
+            val tagText = if (isCorrection) "改选" else "联想"
+            val predListState = rememberLazyListState()
+            LaunchedEffect(state.candidates) {
+                if (state.candidates.isNotEmpty()) predListState.scrollToItem(0)
+            }
+            Text(
+                text = tagText,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isCorrection) palette.enterText else palette.accentText,
+                maxLines = 1,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(if (isCorrection) palette.enterBg else palette.accentBg)
+                    .padding(horizontal = 7.dp, vertical = 5.dp)
+            )
+            LazyRow(
+                state = predListState,
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                itemsIndexed(state.candidates) { idx, cand ->
+                    Text(
+                        text = cand.text,
+                        fontSize = if (isCompactPhone) 16.sp else 15.sp,
+                        fontWeight = if (idx == 0 && isCorrection) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (idx == 0 && isCorrection) palette.accentText else palette.keyText,
+                        maxLines = 1,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (idx == 0 && isCorrection) palette.accentBg else Color.Transparent)
+                            .clickable { onSelectCandidate(idx) }
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    )
+                }
+            }
+            SoftToolbarPill("✕", palette, onClick = onDismissSuggestions)
+            SoftToolbarPill("收起", palette, onClick = onDismiss)
         } else if (state.hasActiveSoftSelection && !isEditPanelOpen) {
             // Post-2D-Selection Quick Action Bar
             Row(
@@ -1694,13 +1889,14 @@ private fun SoftTopBar(
                 SoftToolbarPill("全选", palette) { onQuickSelectionAction(SoftEditAction.SELECT_ALL) }
                 SoftToolbarPill("✕ 取消", palette) { onQuickSelectionAction(SoftEditAction.CLEAR_SELECTION) }
             }
-            SoftToolbarPill("⌄", palette, onClick = onDismiss)
+            SoftToolbarPill("收起", palette, onClick = onDismiss)
         } else {
             // Customizable Idle Toolbar + Optional One-Shot Recent Clipboard Pill
             val hidden = settings.softToolbarHidden
             val orderedVisible = settings.softToolbarOrder.filterNot { it in hidden }.filter { id ->
                 when (id) {
                     SoftToolbarItem.SPLIT.id -> !isFloating && !is123Page && isWideScreen
+                    SoftToolbarItem.T9.id -> !isSplit && !is123Page && state.inputLanguage == InputLanguage.CHINESE
                     SoftToolbarItem.WIDTH.id -> isSplit && !isEditPanelOpen && !isFloating
                     SoftToolbarItem.HEIGHT.id, SoftToolbarItem.FLOATING.id -> !isFloating
                     else -> true
@@ -1714,6 +1910,12 @@ private fun SoftTopBar(
                         label = if (isSplit) "◫ 合拢" else "◫ 分体",
                         palette = palette,
                         onClick = onToggleSplit
+                    )
+                    SoftToolbarItem.T9.id -> SoftToolbarPill(
+                        label = if (settings.enableChineseT9) "26键" else "九键",
+                        palette = palette,
+                        accent = settings.enableChineseT9,
+                        onClick = onToggleT9
                     )
                     SoftToolbarItem.CLIPBOARD.id -> SoftToolbarPill("剪贴板", palette, onClick = onOpenClipboard)
                     SoftToolbarItem.EMOJI.id -> SoftToolbarPill("表情", palette, onClick = onOpenEmoji)
@@ -1774,6 +1976,11 @@ private fun SoftTopBar(
                     val snippet = recentClip.replace('\n', ' ').trim().let {
                         if (it.length > 10) it.take(10) + "…" else it
                     }
+                    val clipPillLabel = when (state.recentClipKind) {
+                        1 -> "验证码: $recentClip"
+                        2 -> "洗链贴: ${recentClip.removePrefix("https://").removePrefix("http://").take(12)}…"
+                        else -> "贴: $snippet"
+                    }
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -1782,7 +1989,7 @@ private fun SoftTopBar(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "贴: $snippet",
+                            text = clipPillLabel,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.accentText,
@@ -1898,10 +2105,8 @@ private fun SoftTopBar(
 
             if (!showBottomChin) {
                 SoftToolbarPill("切换", palette, onClick = onSwitchIme)
-                SoftToolbarPill("收起", palette, onClick = onDismiss)
-            } else if (!isCompactPhone) {
-                SoftToolbarPill("收起", palette, onClick = onDismiss)
             }
+            SoftToolbarPill("收起", palette, onClick = onDismiss)
         }
     }
 }
@@ -2260,6 +2465,7 @@ private fun SoftToolbarPill(
 private fun SplitAbcLeftHalf(
     palette: SoftKbPalette,
     punct: SoftPunctPack,
+    inputLanguage: InputLanguage,
     shiftMode: SoftShiftMode,
     keyHeight: Dp,
     keyGap: Dp,
@@ -2279,7 +2485,7 @@ private fun SplitAbcLeftHalf(
     onSpacePressedChanged: (Boolean) -> Unit = {},
     onLongPressStateChange: (Boolean) -> Unit
 ) {
-    val isUpper = shiftMode != SoftShiftMode.OFF
+    val isUpper = inputLanguage == InputLanguage.CHINESE || shiftMode != SoftShiftMode.OFF
     val shiftIcon = when (shiftMode) {
         SoftShiftMode.OFF -> "⇧"
         SoftShiftMode.SINGLE -> "⬆"
@@ -2371,8 +2577,13 @@ private fun SplitAbcLeftHalf(
             onLongPressStateChange = onLongPressStateChange
         )
         SoftKeyCap(
-            label = "空格",
-            subBottom = if (spaceIsSelectRole) "滑选区" else "",
+            label = if (inputLanguage == InputLanguage.ENGLISH) "space" else "空格",
+            subBottom = when {
+                spaceIsSelectRole -> "滑选区"
+                inputLanguage == InputLanguage.CHINESE -> "中文"
+                inputLanguage == InputLanguage.ENGLISH -> "EN"
+                else -> "かな"
+            },
             height = keyHeight,
             weight = 2.9f,
             palette = palette,
@@ -2388,6 +2599,7 @@ private fun SplitAbcLeftHalf(
 private fun SplitAbcRightHalf(
     palette: SoftKbPalette,
     punct: SoftPunctPack,
+    inputLanguage: InputLanguage,
     shiftMode: SoftShiftMode,
     keyHeight: Dp,
     keyGap: Dp,
@@ -2411,7 +2623,7 @@ private fun SplitAbcRightHalf(
     onEnter: () -> Unit,
     onLongPressStateChange: (Boolean) -> Unit
 ) {
-    val isUpper = shiftMode != SoftShiftMode.OFF
+    val isUpper = inputLanguage == InputLanguage.CHINESE || shiftMode != SoftShiftMode.OFF
 
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
         listOf('t' to "5", 'y' to "6", 'u' to "7", 'i' to "8", 'o' to "9", 'p' to "0").forEach { (ch, sub) ->
@@ -2482,8 +2694,13 @@ private fun SplitAbcRightHalf(
 
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
         SoftKeyCap(
-            label = "空格",
-            subBottom = if (spaceIsSelectRole) "滑选区" else "",
+            label = if (inputLanguage == InputLanguage.ENGLISH) "space" else "空格",
+            subBottom = when {
+                spaceIsSelectRole -> "滑选区"
+                inputLanguage == InputLanguage.CHINESE -> "中文"
+                inputLanguage == InputLanguage.ENGLISH -> "EN"
+                else -> "かな"
+            },
             height = keyHeight,
             weight = 2.55f,
             palette = palette,
@@ -2572,11 +2789,11 @@ private fun Split123NumpadHalf(
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
         if (isLeft) {
-            SoftKeyCap("符", height = keyHeight, weight = 0.95f, kind = SoftKeyKind.FN, palette = palette, onTap = onOpenSymbol)
+            SoftKeyCap("符", height = keyHeight, weight = 1.0f, kind = SoftKeyKind.FN, palette = palette, onTap = onOpenSymbol)
             SoftKeyCap("返回", height = keyHeight, weight = 1.15f, kind = SoftKeyKind.FN, palette = palette, onTap = onToAbc)
-            SoftKeyCap("0", height = keyHeight, weight = 1.35f, palette = palette, onTap = { onText("0") })
-            SoftKeyCap(".", height = keyHeight, weight = 0.9f, palette = palette, onTap = { onText(".") })
-            SoftKeyCap("空格", height = keyHeight, weight = 1.15f, palette = palette, longPressMs = 260L, onTap = onSpace, onLongPress = onSpaceLongPress)
+            SoftKeyCap("0", height = keyHeight, weight = 1.50f, palette = palette, onTap = { onText("0") })
+            SoftKeyCap(".", height = keyHeight, weight = 0.95f, palette = palette, onTap = { onText(".") })
+            SoftKeyCap("空格", height = keyHeight, weight = 1.40f, palette = palette, longPressMs = 260L, onTap = onSpace, onLongPress = onSpaceLongPress)
         } else {
             SoftKeyCap("空格", height = keyHeight, weight = 1.15f, palette = palette, longPressMs = 260L, onTap = onSpace, onLongPress = onSpaceLongPress)
             SoftKeyCap("0", height = keyHeight, weight = 1.35f, palette = palette, onTap = { onText("0") })
@@ -2642,11 +2859,11 @@ private fun Split123PunctHalf(
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
         if (isLeft) {
-            SoftKeyCap("符", height = keyHeight, weight = 1f, kind = SoftKeyKind.FN, palette = palette, onTap = onOpenSymbol)
-            SoftKeyCap("返回", height = keyHeight, weight = 1.2f, kind = SoftKeyKind.FN, palette = palette, onTap = onToAbc)
+            SoftKeyCap("符", height = keyHeight, weight = 1.0f, kind = SoftKeyKind.FN, palette = palette, onTap = onOpenSymbol)
+            SoftKeyCap("返回", height = keyHeight, weight = 1.15f, kind = SoftKeyKind.FN, palette = palette, onTap = onToAbc)
             SoftKeyCap(punct.comma, height = keyHeight, weight = 0.95f, palette = palette, onTap = { onText(punct.comma) })
             SoftKeyCap(punct.period, height = keyHeight, weight = 0.95f, palette = palette, onTap = { onText(punct.period) })
-            SoftKeyCap("空格", height = keyHeight, weight = 1.9f, palette = palette, longPressMs = 260L, onTap = onSpace, onLongPress = onSpaceLongPress)
+            SoftKeyCap("空格", height = keyHeight, weight = 1.95f, palette = palette, longPressMs = 260L, onTap = onSpace, onLongPress = onSpaceLongPress)
         } else {
             SoftKeyCap("空格", height = keyHeight, weight = 1.65f, palette = palette, longPressMs = 260L, onTap = onSpace, onLongPress = onSpaceLongPress)
             SoftKeyCap(punct.comma, height = keyHeight, weight = 0.9f, palette = palette, onTap = { onText(punct.comma) })
@@ -2706,7 +2923,7 @@ private fun FullWidthAbcRows(
     onEnter: () -> Unit,
     onLongPressStateChange: (Boolean) -> Unit
 ) {
-    val isUpper = shiftMode != SoftShiftMode.OFF
+    val isUpper = inputLanguage == InputLanguage.CHINESE || shiftMode != SoftShiftMode.OFF
     val shiftIcon = when (shiftMode) {
         SoftShiftMode.OFF -> "⇧"
         SoftShiftMode.SINGLE -> "⬆"
@@ -2969,13 +3186,13 @@ private fun FullWidthAbcRows(
     }
 
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-        SoftKeyCap("符", height = keyHeight, weight = 1.05f, kind = SoftKeyKind.FN, palette = palette, onTap = onOpenSymbol)
-        SoftKeyCap("123", height = keyHeight, weight = 1.15f, kind = SoftKeyKind.FN, palette = palette, onTap = onTo123)
+        SoftKeyCap("符", height = keyHeight, weight = 1.20f, kind = SoftKeyKind.FN, palette = palette, onTap = onOpenSymbol)
+        SoftKeyCap("123", height = keyHeight, weight = 1.35f, kind = SoftKeyKind.FN, palette = palette, onTap = onTo123)
         SoftKeyCap(
             label = punct.comma,
             subTop = punct.commaSub,
             height = keyHeight,
-            weight = 0.9f,
+            weight = 0.80f,
             palette = palette,
             enableFlickUp = enableFlick,
             onTap = { onText(punct.comma) },
@@ -2984,9 +3201,15 @@ private fun FullWidthAbcRows(
             onLongPressStateChange = onLongPressStateChange
         )
         SoftKeyCap(
-            label = if (isCompactPhone) (if (inputLanguage == InputLanguage.CHINESE) "空格" else "space") else "空格",
+            label = if (inputLanguage == InputLanguage.ENGLISH) "space" else "空格",
+            subBottom = when {
+                compact -> ""
+                inputLanguage == InputLanguage.CHINESE -> "中文"
+                inputLanguage == InputLanguage.ENGLISH -> "EN"
+                else -> "かな"
+            },
             height = keyHeight,
-            weight = 3.85f,
+            weight = 3.20f,
             palette = palette,
             longPressMs = 260L,
             onTap = onSpace,
@@ -2996,7 +3219,7 @@ private fun FullWidthAbcRows(
             label = punct.period,
             subTop = punct.periodSub,
             height = keyHeight,
-            weight = 0.9f,
+            weight = 0.80f,
             palette = palette,
             enableFlickUp = enableFlick,
             onTap = { onText(punct.period) },
@@ -3008,14 +3231,14 @@ private fun FullWidthAbcRows(
             label = langLabel,
             subBottom = if (compact) "" else "长按日",
             height = keyHeight,
-            weight = 1.3f,
+            weight = 1.30f,
             kind = SoftKeyKind.FN,
             palette = palette,
             onTap = onToggleChineseMode,
             onLongPress = onLangLongPress,
             onLongPressStateChange = onLongPressStateChange
         )
-        SoftKeyCap(enterLabel, height = keyHeight, weight = 1.4f, kind = SoftKeyKind.ENTER, palette = palette, onTap = onEnter)
+        SoftKeyCap(enterLabel, height = keyHeight, weight = 1.35f, kind = SoftKeyKind.ENTER, palette = palette, onTap = onEnter)
     }
 }
 
@@ -3098,6 +3321,389 @@ private fun RowScope.SoftVisualLetterKeyCap(
     }
 }
 
+@Composable
+private fun ExpandedCandidateGridPanel(
+    candidates: List<ImeCandidate>,
+    selectedIndex: Int,
+    height: Dp,
+    palette: SoftKbPalette,
+    onSelectCandidate: (Int) -> Unit,
+    onCollapse: () -> Unit
+) {
+    val shape = RoundedCornerShape(palette.keyCornerDp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(RoundedCornerShape(8.dp))
+            .background(palette.fnBg.copy(alpha = 0.45f))
+            .padding(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 58.dp),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            gridItemsIndexed(candidates) { idx, cand ->
+                val isSelected = idx == selectedIndex
+                Box(
+                    modifier = Modifier
+                        .height(40.dp)
+                        .clip(shape)
+                        .background(if (isSelected) palette.accentBg else palette.keyBg)
+                        .border(
+                            width = if (isSelected) 1.dp else 0.5.dp,
+                            color = if (isSelected) palette.enterBg else palette.borderColor,
+                            shape = shape
+                        )
+                        .clickable { onSelectCandidate(idx) }
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = cand.text,
+                        fontSize = if (cand.text.length <= 2) 16.sp else 13.5.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isSelected) palette.accentText else palette.keyText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "共 ${candidates.size} 个候选 · 点选上屏",
+                fontSize = 11.sp,
+                color = palette.subText,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                modifier = Modifier.padding(start = 6.dp)
+            )
+            SoftToolbarPill("⌃ 返回键盘", palette, accent = true, onClick = onCollapse)
+        }
+    }
+}
+
+/**
+ * Chinese T9 9-key Pinyin layout:
+ * - Left sidebar: quick punctuation when idle, live clickable T9 syllable filter chips when composing
+ * - Center 3x3 grid: 1(分词/'), 2(ABC)..9(WXYZ), flick-up / long-press enters digits 1..9 directly
+ * - Right column: Backspace, Clear/Space, Comma/Question
+ * - Bottom row: exact 1.20f / 1.35f out of 10.0f bottom-left slot alignment with 26-key & 123!
+ */
+@Composable
+private fun ChineseT9Rows(
+    palette: SoftKbPalette,
+    punct: SoftPunctPack,
+    keyHeight: Dp,
+    keyGap: Dp,
+    rowGap: Dp,
+    enableFlick: Boolean,
+    composingRaw: String,
+    syllableOptions: List<String>,
+    lockedSyllable: String?,
+    langLabel: String,
+    enterLabel: String,
+    onT9Digit: (Char) -> Unit,
+    onT9SelectSyllable: (String) -> Unit,
+    onT9Clear: () -> Unit,
+    onText: (String) -> Unit,
+    onSubSymbol: (String, Boolean) -> Unit,
+    onBackspace: () -> Unit,
+    onBackspaceActiveChange: (Boolean) -> Unit,
+    onBackspaceSwipeSteps: (Int) -> Unit,
+    onBackspaceSwipeCommit: (Int) -> Unit,
+    onOpenSymbol: () -> Unit,
+    onTo123: () -> Unit,
+    onSpace: () -> Unit,
+    onSpaceLongPress: () -> Unit,
+    onToggleChineseMode: () -> Unit,
+    onLangLongPress: () -> Unit,
+    onEnter: () -> Unit,
+    onLongPressStateChange: (Boolean) -> Unit
+) {
+    val top3Height = keyHeight * 3 + rowGap * 2
+    val quickPuncts = remember { listOf("，", "。", "？", "！", "、", "：", "~", "…") }
+    val shape = RoundedCornerShape(palette.keyCornerDp)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(top3Height),
+        horizontalArrangement = Arrangement.spacedBy(keyGap)
+    ) {
+        // Left vertical column: T9 syllable filter chips when composing, quick punctuation when idle
+        LazyColumn(
+            modifier = Modifier
+                .weight(1.55f)
+                .fillMaxHeight()
+                .clip(shape)
+                .background(palette.fnBg.copy(alpha = 0.85f))
+                .padding(3.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (composingRaw.isNotEmpty() && syllableOptions.isNotEmpty()) {
+                items(syllableOptions) { syl ->
+                    val active = syl == lockedSyllable
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (active) palette.enterBg else palette.keyBg.copy(alpha = 0.72f))
+                            .clickable { onT9SelectSyllable(syl) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = syl,
+                            fontSize = 13.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) palette.enterText else palette.keyText,
+                            maxLines = 1,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                        )
+                    }
+                }
+            } else {
+                items(quickPuncts) { sym ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.keyBg.copy(alpha = 0.65f))
+                            .clickable { onText(sym) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = sym,
+                            fontSize = 15.sp,
+                            color = palette.keyText,
+                            maxLines = 1,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                        )
+                    }
+                }
+            }
+        }
+
+        // Center 3x3 T9 keypad
+        Column(
+            modifier = Modifier
+                .weight(6.45f)
+                .fillMaxHeight(),
+            verticalArrangement = Arrangement.spacedBy(rowGap)
+        ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+                SoftKeyCap(
+                    label = if (composingRaw.isNotEmpty()) "分词" else "@ /",
+                    subTop = "1",
+                    height = keyHeight,
+                    weight = 1f,
+                    kind = SoftKeyKind.FN,
+                    palette = palette,
+                    enableFlickUp = enableFlick,
+                    onTap = { if (composingRaw.isNotEmpty()) onT9Digit('\'') else onText("@") },
+                    onLongPress = { onSubSymbol("1", false) },
+                    onFlickUp = { onSubSymbol("1", true) },
+                    onLongPressStateChange = onLongPressStateChange
+                )
+                SoftKeyCap(
+                    label = "ABC",
+                    subTop = "2",
+                    height = keyHeight,
+                    weight = 1f,
+                    palette = palette,
+                    enableFlickUp = enableFlick,
+                    onTap = { onT9Digit('2') },
+                    onLongPress = { onSubSymbol("2", false) },
+                    onFlickUp = { onSubSymbol("2", true) },
+                    onLongPressStateChange = onLongPressStateChange
+                )
+                SoftKeyCap(
+                    label = "DEF",
+                    subTop = "3",
+                    height = keyHeight,
+                    weight = 1f,
+                    palette = palette,
+                    enableFlickUp = enableFlick,
+                    onTap = { onT9Digit('3') },
+                    onLongPress = { onSubSymbol("3", false) },
+                    onFlickUp = { onSubSymbol("3", true) },
+                    onLongPressStateChange = onLongPressStateChange
+                )
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+                SoftKeyCap(
+                    label = "GHI",
+                    subTop = "4",
+                    height = keyHeight,
+                    weight = 1f,
+                    palette = palette,
+                    enableFlickUp = enableFlick,
+                    onTap = { onT9Digit('4') },
+                    onLongPress = { onSubSymbol("4", false) },
+                    onFlickUp = { onSubSymbol("4", true) },
+                    onLongPressStateChange = onLongPressStateChange
+                )
+                SoftKeyCap(
+                    label = "JKL",
+                    subTop = "5",
+                    height = keyHeight,
+                    weight = 1f,
+                    palette = palette,
+                    enableFlickUp = enableFlick,
+                    onTap = { onT9Digit('5') },
+                    onLongPress = { onSubSymbol("5", false) },
+                    onFlickUp = { onSubSymbol("5", true) },
+                    onLongPressStateChange = onLongPressStateChange
+                )
+                SoftKeyCap(
+                    label = "MNO",
+                    subTop = "6",
+                    height = keyHeight,
+                    weight = 1f,
+                    palette = palette,
+                    enableFlickUp = enableFlick,
+                    onTap = { onT9Digit('6') },
+                    onLongPress = { onSubSymbol("6", false) },
+                    onFlickUp = { onSubSymbol("6", true) },
+                    onLongPressStateChange = onLongPressStateChange
+                )
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+                SoftKeyCap(
+                    label = "PQRS",
+                    subTop = "7",
+                    height = keyHeight,
+                    weight = 1f,
+                    palette = palette,
+                    enableFlickUp = enableFlick,
+                    onTap = { onT9Digit('7') },
+                    onLongPress = { onSubSymbol("7", false) },
+                    onFlickUp = { onSubSymbol("7", true) },
+                    onLongPressStateChange = onLongPressStateChange
+                )
+                SoftKeyCap(
+                    label = "TUV",
+                    subTop = "8",
+                    height = keyHeight,
+                    weight = 1f,
+                    palette = palette,
+                    enableFlickUp = enableFlick,
+                    onTap = { onT9Digit('8') },
+                    onLongPress = { onSubSymbol("8", false) },
+                    onFlickUp = { onSubSymbol("8", true) },
+                    onLongPressStateChange = onLongPressStateChange
+                )
+                SoftKeyCap(
+                    label = "WXYZ",
+                    subTop = "9",
+                    height = keyHeight,
+                    weight = 1f,
+                    palette = palette,
+                    enableFlickUp = enableFlick,
+                    onTap = { onT9Digit('9') },
+                    onLongPress = { onSubSymbol("9", false) },
+                    onFlickUp = { onSubSymbol("9", true) },
+                    onLongPressStateChange = onLongPressStateChange
+                )
+            }
+        }
+
+        // Right column: Backspace, Clear/Space, Comma/Period
+        Column(
+            modifier = Modifier
+                .weight(2.00f)
+                .fillMaxHeight(),
+            verticalArrangement = Arrangement.spacedBy(rowGap)
+        ) {
+            Row(Modifier.fillMaxWidth()) {
+                SoftBackspaceKey(
+                    height = keyHeight,
+                    weight = 1f,
+                    palette = palette,
+                    onBackspace = onBackspace,
+                    onActiveChange = onBackspaceActiveChange,
+                    onSwipeSteps = onBackspaceSwipeSteps,
+                    onSwipeCommit = onBackspaceSwipeCommit
+                )
+            }
+            Row(Modifier.fillMaxWidth()) {
+                if (composingRaw.isNotEmpty()) {
+                    SoftKeyCap("重输", height = keyHeight, weight = 1f, kind = SoftKeyKind.FN, palette = palette, onTap = onT9Clear)
+                } else {
+                    SoftKeyCap(
+                        label = punct.comma,
+                        subTop = "？",
+                        height = keyHeight,
+                        weight = 1f,
+                        kind = SoftKeyKind.FN,
+                        palette = palette,
+                        enableFlickUp = enableFlick,
+                        onTap = { onText(punct.comma) },
+                        onLongPress = { onSubSymbol("？", false) },
+                        onFlickUp = { onSubSymbol("？", true) },
+                        onLongPressStateChange = onLongPressStateChange
+                    )
+                }
+            }
+            Row(Modifier.fillMaxWidth()) {
+                SoftKeyCap(
+                    label = punct.period,
+                    subTop = "！",
+                    height = keyHeight,
+                    weight = 1f,
+                    kind = SoftKeyKind.FN,
+                    palette = palette,
+                    enableFlickUp = enableFlick,
+                    onTap = { onText(punct.period) },
+                    onLongPress = { onSubSymbol("！", false) },
+                    onFlickUp = { onSubSymbol("！", true) },
+                    onLongPressStateChange = onLongPressStateChange
+                )
+            }
+        }
+    }
+
+    // Bottom row: exact 1.20f / 1.35f out of 10.0f matching 26-key & 123!
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+        SoftKeyCap("符", height = keyHeight, weight = 1.20f, kind = SoftKeyKind.FN, palette = palette, onTap = onOpenSymbol)
+        SoftKeyCap("123", height = keyHeight, weight = 1.35f, kind = SoftKeyKind.FN, palette = palette, onTap = onTo123)
+        SoftKeyCap(
+            label = "空格",
+            subBottom = "九键",
+            height = keyHeight,
+            weight = 3.20f,
+            palette = palette,
+            longPressMs = 260L,
+            onTap = onSpace,
+            onLongPress = onSpaceLongPress
+        )
+        SoftKeyCap(
+            label = langLabel,
+            subBottom = "长按日",
+            height = keyHeight,
+            weight = 1.90f,
+            kind = SoftKeyKind.FN,
+            palette = palette,
+            onTap = onToggleChineseMode,
+            onLongPress = onLangLongPress,
+            onLongPressStateChange = onLongPressStateChange
+        )
+        SoftKeyCap(enterLabel, height = keyHeight, weight = 2.35f, kind = SoftKeyKind.ENTER, palette = palette, onTap = onEnter)
+    }
+}
+
 /**
  * Dedicated spacious phone T9 calculator-style 123 numpad (fixes cramped split spacebar on narrow phone screens).
  */
@@ -3122,13 +3728,13 @@ private fun PhoneCompact123Rows(
     onLongPressStateChange: (Boolean) -> Unit
 ) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-        SoftKeyCap("+", subTop = "=", height = keyHeight, weight = 0.9f, kind = SoftKeyKind.FN, palette = palette, enableFlickUp = enableFlick, onTap = { onText("+") }, onLongPress = { onSubSymbol("=", false) }, onFlickUp = { onSubSymbol("=", true) }, onLongPressStateChange = onLongPressStateChange)
-        SoftKeyCap("1", height = keyHeight, weight = 1.2f, palette = palette, onTap = { onText("1") })
-        SoftKeyCap("2", height = keyHeight, weight = 1.2f, palette = palette, onTap = { onText("2") })
-        SoftKeyCap("3", height = keyHeight, weight = 1.2f, palette = palette, onTap = { onText("3") })
+        SoftKeyCap("+", subTop = "=", height = keyHeight, weight = 1.55f, kind = SoftKeyKind.FN, palette = palette, enableFlickUp = enableFlick, onTap = { onText("+") }, onLongPress = { onSubSymbol("=", false) }, onFlickUp = { onSubSymbol("=", true) }, onLongPressStateChange = onLongPressStateChange)
+        SoftKeyCap("1", height = keyHeight, weight = 2.15f, palette = palette, onTap = { onText("1") })
+        SoftKeyCap("2", height = keyHeight, weight = 2.15f, palette = palette, onTap = { onText("2") })
+        SoftKeyCap("3", height = keyHeight, weight = 2.15f, palette = palette, onTap = { onText("3") })
         SoftBackspaceKey(
             height = keyHeight,
-            weight = 1.15f,
+            weight = 2.00f,
             palette = palette,
             onBackspace = onBackspace,
             onActiveChange = onBackspaceActiveChange,
@@ -3137,25 +3743,26 @@ private fun PhoneCompact123Rows(
         )
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-        SoftKeyCap("-", subTop = "_", height = keyHeight, weight = 0.9f, kind = SoftKeyKind.FN, palette = palette, enableFlickUp = enableFlick, onTap = { onText("-") }, onLongPress = { onSubSymbol("_", false) }, onFlickUp = { onSubSymbol("_", true) }, onLongPressStateChange = onLongPressStateChange)
-        SoftKeyCap("4", height = keyHeight, weight = 1.2f, palette = palette, onTap = { onText("4") })
-        SoftKeyCap("5", height = keyHeight, weight = 1.2f, palette = palette, onTap = { onText("5") })
-        SoftKeyCap("6", height = keyHeight, weight = 1.2f, palette = palette, onTap = { onText("6") })
-        SoftKeyCap("空格", height = keyHeight, weight = 1.15f, kind = SoftKeyKind.FN, palette = palette, longPressMs = 260L, onTap = onSpace, onLongPress = onSpaceLongPress)
+        SoftKeyCap("-", subTop = "_", height = keyHeight, weight = 1.55f, kind = SoftKeyKind.FN, palette = palette, enableFlickUp = enableFlick, onTap = { onText("-") }, onLongPress = { onSubSymbol("_", false) }, onFlickUp = { onSubSymbol("_", true) }, onLongPressStateChange = onLongPressStateChange)
+        SoftKeyCap("4", height = keyHeight, weight = 2.15f, palette = palette, onTap = { onText("4") })
+        SoftKeyCap("5", height = keyHeight, weight = 2.15f, palette = palette, onTap = { onText("5") })
+        SoftKeyCap("6", height = keyHeight, weight = 2.15f, palette = palette, onTap = { onText("6") })
+        SoftKeyCap("空格", height = keyHeight, weight = 2.00f, kind = SoftKeyKind.FN, palette = palette, longPressMs = 260L, onTap = onSpace, onLongPress = onSpaceLongPress)
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-        SoftKeyCap("*", subTop = "×", height = keyHeight, weight = 0.9f, kind = SoftKeyKind.FN, palette = palette, enableFlickUp = enableFlick, onTap = { onText("*") }, onLongPress = { onSubSymbol("×", false) }, onFlickUp = { onSubSymbol("×", true) }, onLongPressStateChange = onLongPressStateChange)
-        SoftKeyCap("7", height = keyHeight, weight = 1.2f, palette = palette, onTap = { onText("7") })
-        SoftKeyCap("8", height = keyHeight, weight = 1.2f, palette = palette, onTap = { onText("8") })
-        SoftKeyCap("9", height = keyHeight, weight = 1.2f, palette = palette, onTap = { onText("9") })
-        SoftKeyCap("/", subTop = "@", height = keyHeight, weight = 1.15f, kind = SoftKeyKind.FN, palette = palette, enableFlickUp = enableFlick, onTap = { onText("/") }, onLongPress = { onSubSymbol("@", false) }, onFlickUp = { onSubSymbol("@", true) }, onLongPressStateChange = onLongPressStateChange)
+        SoftKeyCap("*", subTop = "×", height = keyHeight, weight = 1.55f, kind = SoftKeyKind.FN, palette = palette, enableFlickUp = enableFlick, onTap = { onText("*") }, onLongPress = { onSubSymbol("×", false) }, onFlickUp = { onSubSymbol("×", true) }, onLongPressStateChange = onLongPressStateChange)
+        SoftKeyCap("7", height = keyHeight, weight = 2.15f, palette = palette, onTap = { onText("7") })
+        SoftKeyCap("8", height = keyHeight, weight = 2.15f, palette = palette, onTap = { onText("8") })
+        SoftKeyCap("9", height = keyHeight, weight = 2.15f, palette = palette, onTap = { onText("9") })
+        SoftKeyCap("/", subTop = "@", height = keyHeight, weight = 2.00f, kind = SoftKeyKind.FN, palette = palette, enableFlickUp = enableFlick, onTap = { onText("/") }, onLongPress = { onSubSymbol("@", false) }, onFlickUp = { onSubSymbol("@", true) }, onLongPressStateChange = onLongPressStateChange)
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-        SoftKeyCap("返回", height = keyHeight, weight = 0.9f, kind = SoftKeyKind.FN, palette = palette, onTap = onToAbc)
-        SoftKeyCap("符", height = keyHeight, weight = 1.0f, kind = SoftKeyKind.FN, palette = palette, onTap = onOpenSymbol)
-        SoftKeyCap("0", height = keyHeight, weight = 1.4f, palette = palette, onTap = { onText("0") })
-        SoftKeyCap(".", subTop = ":", height = keyHeight, weight = 1.0f, palette = palette, enableFlickUp = enableFlick, onTap = { onText(".") }, onLongPress = { onSubSymbol(":", false) }, onFlickUp = { onSubSymbol(":", true) }, onLongPressStateChange = onLongPressStateChange)
-        SoftKeyCap(enterLabel, height = keyHeight, weight = 1.35f, kind = SoftKeyKind.ENTER, palette = palette, onTap = onEnter)
+        // Exact 1.20f / 1.35f out of 10.0f matching Main ABC's 符 / 123 left-edge positions 1:1!
+        SoftKeyCap("符", height = keyHeight, weight = 1.20f, kind = SoftKeyKind.FN, palette = palette, onTap = onOpenSymbol)
+        SoftKeyCap("返回", height = keyHeight, weight = 1.35f, kind = SoftKeyKind.FN, palette = palette, onTap = onToAbc)
+        SoftKeyCap("0", height = keyHeight, weight = 3.20f, palette = palette, onTap = { onText("0") })
+        SoftKeyCap(".", subTop = ":", height = keyHeight, weight = 1.90f, palette = palette, enableFlickUp = enableFlick, onTap = { onText(".") }, onLongPress = { onSubSymbol(":", false) }, onFlickUp = { onSubSymbol(":", true) }, onLongPressStateChange = onLongPressStateChange)
+        SoftKeyCap(enterLabel, height = keyHeight, weight = 2.35f, kind = SoftKeyKind.ENTER, palette = palette, onTap = onEnter)
     }
 }
 

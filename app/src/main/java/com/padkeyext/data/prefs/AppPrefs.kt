@@ -3,6 +3,7 @@ package com.padkeyext.data.prefs
 import android.content.Context
 import android.content.SharedPreferences
 import android.view.KeyEvent
+import com.padkeyext.data.pinyin.ShuangpinScheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,6 +67,7 @@ enum class CandidatePositionMode(val id: String, val label: String) {
 enum class SoftToolbarItem(val id: String, val label: String) {
     SPLIT("split", "合拢 / 分体"),
     CLIPBOARD("clipboard", "剪贴板"),
+    T9("t9", "九键 / 26键"),
     EMOJI("emoji", "表情"),
     EDIT("edit", "⟨I⟩ 编辑"),
     WIDTH("width", "单侧宽度 -/+"),
@@ -163,7 +165,12 @@ data class PadKeySettings(
     val softBottomChinRightAction: String = AppPrefs.CHIN_ACTION_CLIPBOARD,
     val enableDynamicKeyHitTarget: Boolean = true,
     val enableDynamicKeyHitAutoLearn: Boolean = true,
-    val keyTouchOffsetJson: String = "{}"
+    val keyTouchOffsetJson: String = "{}",
+    // v1.4.0: Shuangpin, T9 Chinese 9-key, offline next-word prediction & post-delete correction
+    val shuangpinScheme: ShuangpinScheme = ShuangpinScheme.OFF,
+    val enableChineseT9: Boolean = false,
+    val enableNextWordPrediction: Boolean = true,
+    val enablePostDeleteCorrection: Boolean = true
 ) {
     fun softProfile(isLandscape: Boolean): SoftKeyboardOrientationProfile =
         if (isLandscape) landscapeSoftProfile else portraitSoftProfile
@@ -335,6 +342,10 @@ object AppPrefs {
     private const val KEY_ENABLE_DYNAMIC_KEY_HIT = "enable_dynamic_key_hit"
     private const val KEY_ENABLE_DYNAMIC_KEY_AUTOLEARN = "enable_dynamic_key_autolearn"
     private const val KEY_TOUCH_OFFSET_JSON = "key_touch_offset_json"
+    private const val KEY_SHUANGPIN_SCHEME = "shuangpin_scheme"
+    private const val KEY_ENABLE_CHINESE_T9 = "enable_chinese_t9"
+    private const val KEY_ENABLE_NEXT_WORD_PREDICTION = "enable_next_word_prediction"
+    private const val KEY_ENABLE_POST_DELETE_CORRECTION = "enable_post_delete_correction"
 
     val DEFAULT_IGNORED_PACKAGES = setOf(
         "com.x8bit.bitwarden",
@@ -492,7 +503,11 @@ object AppPrefs {
                     ?.takeIf { it in VALID_CHIN_ACTIONS } ?: CHIN_ACTION_CLIPBOARD,
                 enableDynamicKeyHitTarget = sp.getBoolean(KEY_ENABLE_DYNAMIC_KEY_HIT, true),
                 enableDynamicKeyHitAutoLearn = sp.getBoolean(KEY_ENABLE_DYNAMIC_KEY_AUTOLEARN, true),
-                keyTouchOffsetJson = sp.getString(KEY_TOUCH_OFFSET_JSON, "{}") ?: "{}"
+                keyTouchOffsetJson = sp.getString(KEY_TOUCH_OFFSET_JSON, "{}") ?: "{}",
+                shuangpinScheme = ShuangpinScheme.fromId(sp.getString(KEY_SHUANGPIN_SCHEME, null)),
+                enableChineseT9 = sp.getBoolean(KEY_ENABLE_CHINESE_T9, false),
+                enableNextWordPrediction = sp.getBoolean(KEY_ENABLE_NEXT_WORD_PREDICTION, true),
+                enablePostDeleteCorrection = sp.getBoolean(KEY_ENABLE_POST_DELETE_CORRECTION, true)
             )
         }
     }
@@ -1276,5 +1291,25 @@ object AppPrefs {
 
     fun resetKeyTouchOffsets() {
         setKeyTouchOffsetJson("{}")
+    }
+
+    fun setShuangpinScheme(scheme: ShuangpinScheme) {
+        prefs?.edit()?.putString(KEY_SHUANGPIN_SCHEME, scheme.id)?.apply()
+        _settings.value = _settings.value.copy(shuangpinScheme = scheme)
+    }
+
+    fun setEnableChineseT9(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_ENABLE_CHINESE_T9, enabled)?.apply()
+        _settings.value = _settings.value.copy(enableChineseT9 = enabled)
+    }
+
+    fun setEnableNextWordPrediction(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_ENABLE_NEXT_WORD_PREDICTION, enabled)?.apply()
+        _settings.value = _settings.value.copy(enableNextWordPrediction = enabled)
+    }
+
+    fun setEnablePostDeleteCorrection(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_ENABLE_POST_DELETE_CORRECTION, enabled)?.apply()
+        _settings.value = _settings.value.copy(enablePostDeleteCorrection = enabled)
     }
 }

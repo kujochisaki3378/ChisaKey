@@ -10,9 +10,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.channels.FileChannel
 import java.util.zip.GZIPInputStream
 
 data class DictWord(
@@ -25,15 +30,371 @@ data class DictWord(
 )
 
 /**
- * In-memory index over ~118K rime-ice single characters, base phrases, ext spoken phrases,
- * plus optional live-synced hotwords cached locally in filesDir.
+ * Zero-GC memory-mapped index over ~100K rime-ice single characters, base phrases, and idioms
+ * (`pinyin_dict.bin`, magic "CKPD" v2), plus optional local hotwords cache.
+ *
+ * On Android, `pinyin_dict.bin` is stored uncompressed (`noCompress += "bin"`) and mapped directly
+ * via `AssetFileDescriptor` + `FileChannel.map(READ_ONLY)` so base dictionary queries allocate
+ * ZERO permanent JVM HashMaps and load in <2 ms.
  */
 object PinyinDictIndex {
 
     private const val TAG = "PadKeyExtPinyin"
     private const val ASSET_NAME = "pinyin_dict.bin"
+    private const val MAGIC_CKPD = 0x44504B43 // "CKPD" LE
     private const val HOTWORDS_CACHE_FILE = "hotwords_cache.tsv"
     private const val HOTWORDS_URL = "https://raw.githubusercontent.com/iDvel/rime-ice/main/cn_dicts/ext.dict.yaml"
+
+    private class MappedDict(
+        val buf: ByteBuffer,
+        val totalEntries: Int,
+        val fullKeyCount: Int,
+        val fullKeysOff: Int,
+        val entriesOff: Int,
+        val wordPoolOff: Int,
+        val codePoolOff: Int,
+        val abbrKeyCount: Int,
+        val abbrKeysOff: Int,
+        val abbrPostingsOff: Int,
+        val initOffsetsOff: Int,
+        val initPostingsOff: Int,
+        val c2pCount: Int,
+        val c2pOff: Int
+    ) {
+        private fun read5BitChar(byteBase: Int, charIdx: Int): Char {
+            val bitPos = charIdx * 5
+            val bOff = byteBase + (bitPos ushr 3)
+            val shift = bitPos and 7
+            val lo = buf.get(bOff).toInt() and 0xFF
+            val v = if (shift <= 3) {
+                (lo ushr shift) and 0x1F
+            } else {
+                val hi = buf.get(bOff + 1).toInt() and 0xFF
+                ((lo or (hi shl 8)) ushr shift) and 0x1F
+            }
+            return ('a'.code + v - 1).toChar()
+        }
+
+        private fun decode5BitCode(codeByteOff: Int, codeLen: Int): String {
+            val chars = CharArray(codeLen)
+            val base = codePoolOff + codeByteOff
+            for (i in 0 until codeLen) {
+                chars[i] = read5BitChar(base, i)
+            }
+            return String(chars)
+        }
+
+        private fun compare5BitCode(codeByteOff: Int, codeLen: Int, target: String): Int {
+            val minLen = minOf(codeLen, target.length)
+            val base = codePoolOff + codeByteOff
+            for (i in 0 until minLen) {
+                val c = read5BitChar(base, i)
+                val t = target[i]
+                if (c != t) return c.code - t.code
+            }
+            return codeLen - target.length
+        }
+
+        private fun startsWith5BitCode(codeByteOff: Int, codeLen: Int, prefix: String): Boolean {
+            if (codeLen < prefix.length) return false
+            val base = codePoolOff + codeByteOff
+            for (i in prefix.indices) {
+                if (read5BitChar(base, i) != prefix[i]) return false
+            }
+            return true
+        }
+
+        private fun readWord(wordCharOff: Int, wordCharLen: Int): String {
+            val chars = CharArray(wordCharLen)
+            var byteOff = wordPoolOff + wordCharOff * 2
+            for (i in 0 until wordCharLen) {
+                chars[i] = buf.getChar(byteOff)
+                byteOff += 2
+            }
+            return String(chars)
+        }
+
+        private fun decodeWeightF16(code: Int): Int {
+            val shift = (code ushr 11) and 0x1F
+            val mant = code and 0x7FF
+            return mant shl shift
+        }
+
+        private fun unpackDictWord(entryIdx: Int, fullCode: String): DictWord {
+            val packed = buf.getLong(entriesOff + entryIdx * 8)
+            val wOff = (packed and 0xFFFFFL).toInt()
+            val wLen = ((packed ushr 20) and 0xFL).toInt()
+            val wF16 = ((packed ushr 24) and 0xFFFFL).toInt()
+            val sylPack = ((packed ushr 40) and 0x1FFFFFL).toInt()
+            val sylCount = sylPack and 0x7
+
+            val word = readWord(wOff, wLen)
+            val weight = decodeWeightF16(wF16)
+
+            if (sylCount <= 1) {
+                val abbr = if (fullCode.isNotEmpty()) fullCode.substring(0, 1) else ""
+                return DictWord(
+                    word = word,
+                    fullCode = fullCode,
+                    abbrCode = abbr,
+                    syllableCount = 1,
+                    weight = weight,
+                    pyField = fullCode
+                )
+            }
+
+            val pySb = StringBuilder(fullCode.length + sylCount)
+            val abbrSb = StringBuilder(sylCount)
+            var pos = 0
+            for (k in 0 until sylCount) {
+                val sLen = (sylPack ushr (3 + k * 3)) and 0x7
+                if (k > 0) pySb.append(' ')
+                val end = (pos + sLen).coerceAtMost(fullCode.length)
+                if (pos < end) {
+                    pySb.append(fullCode, pos, end)
+                    abbrSb.append(fullCode[pos])
+                }
+                pos = end
+            }
+            return DictWord(
+                word = word,
+                fullCode = fullCode,
+                abbrCode = abbrSb.toString(),
+                syllableCount = sylCount,
+                weight = weight,
+                pyField = pySb.toString()
+            )
+        }
+
+        private fun findFullKeyIndex(code: String): Int {
+            var lo = 0
+            var hi = fullKeyCount - 1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                val fk = buf.getLong(fullKeysOff + mid * 8)
+                val cOff = (fk and 0x1FFFFFL).toInt()
+                val cLen = ((fk ushr 21) and 0x3FL).toInt()
+                val cmp = compare5BitCode(cOff, cLen, code)
+                when {
+                    cmp < 0 -> lo = mid + 1
+                    cmp > 0 -> hi = mid - 1
+                    else -> return mid
+                }
+            }
+            return -1
+        }
+
+        private fun findFullKeyIndexForEntry(entryIdx: Int): Int {
+            var lo = 0
+            var hi = fullKeyCount - 1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                val fk = buf.getLong(fullKeysOff + mid * 8)
+                val eCount = ((fk ushr 27) and 0x7FFL).toInt()
+                val eStart = ((fk ushr 38) and 0x3FFFFL).toInt()
+                when {
+                    entryIdx < eStart -> hi = mid - 1
+                    entryIdx >= eStart + eCount -> lo = mid + 1
+                    else -> return mid
+                }
+            }
+            return -1
+        }
+
+        fun getFullCodeByKeyIdx(fkIdx: Int): String {
+            if (fkIdx < 0 || fkIdx >= fullKeyCount) return ""
+            val fk = buf.getLong(fullKeysOff + fkIdx * 8)
+            val cOff = (fk and 0x1FFFFFL).toInt()
+            val cLen = ((fk ushr 21) and 0x3FL).toInt()
+            return decode5BitCode(cOff, cLen)
+        }
+
+        fun lookupFull(code: String): List<DictWord> {
+            val fkIdx = findFullKeyIndex(code)
+            if (fkIdx < 0) return emptyList()
+            val fk = buf.getLong(fullKeysOff + fkIdx * 8)
+            val eCount = ((fk ushr 27) and 0x7FFL).toInt()
+            val eStart = ((fk ushr 38) and 0x3FFFFL).toInt()
+            val out = ArrayList<DictWord>(eCount)
+            for (i in 0 until eCount) {
+                out.add(unpackDictWord(eStart + i, code))
+            }
+            return out
+        }
+
+        fun lookupAbbr(abbr: String): List<DictWord> {
+            var lo = 0
+            var hi = abbrKeyCount - 1
+            var akIdx = -1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                val ak = buf.getLong(abbrKeysOff + mid * 8)
+                val cOff = (ak and 0x1FFFFFL).toInt()
+                val cLen = ((ak ushr 21) and 0xFL).toInt()
+                val cmp = compare5BitCode(cOff, cLen, abbr)
+                when {
+                    cmp < 0 -> lo = mid + 1
+                    cmp > 0 -> hi = mid - 1
+                    else -> {
+                        akIdx = mid
+                        break
+                    }
+                }
+            }
+            if (akIdx < 0) return emptyList()
+            val ak = buf.getLong(abbrKeysOff + akIdx * 8)
+            val pCount = ((ak ushr 25) and 0x3FL).toInt()
+            val pStart = ((ak ushr 31) and 0xFFFFFL).toInt()
+            val out = ArrayList<DictWord>(pCount)
+            var pByteOff = abbrPostingsOff + pStart * 3
+            for (i in 0 until pCount) {
+                val b0 = buf.get(pByteOff).toInt() and 0xFF
+                val b1 = buf.get(pByteOff + 1).toInt() and 0xFF
+                val b2 = buf.get(pByteOff + 2).toInt() and 0xFF
+                val eIdx = b0 or (b1 shl 8) or (b2 shl 16)
+                pByteOff += 3
+                val fkIdx = findFullKeyIndexForEntry(eIdx)
+                if (fkIdx >= 0) {
+                    val fullCode = getFullCodeByKeyIdx(fkIdx)
+                    out.add(unpackDictWord(eIdx, fullCode))
+                }
+            }
+            return out
+        }
+
+        fun lookupPrefix(prefix: String, limit: Int): List<DictWord> {
+            if (prefix.length < 2 || fullKeyCount <= 0) return emptyList()
+            // Lower-bound binary search for first fullKey >= prefix
+            var lo = 0
+            var hi = fullKeyCount
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                val fk = buf.getLong(fullKeysOff + mid * 8)
+                val cOff = (fk and 0x1FFFFFL).toInt()
+                val cLen = ((fk ushr 21) and 0x3FL).toInt()
+                if (compare5BitCode(cOff, cLen, prefix) < 0) {
+                    lo = mid + 1
+                } else {
+                    hi = mid
+                }
+            }
+            val collected = ArrayList<DictWord>(limit * 2)
+            val maxKeysToScan = 48
+            var scanned = 0
+            var idx = lo
+            while (idx < fullKeyCount && scanned < maxKeysToScan) {
+                val fk = buf.getLong(fullKeysOff + idx * 8)
+                val cOff = (fk and 0x1FFFFFL).toInt()
+                val cLen = ((fk ushr 21) and 0x3FL).toInt()
+                if (!startsWith5BitCode(cOff, cLen, prefix)) break
+                val eCount = ((fk ushr 27) and 0x7FFL).toInt()
+                val eStart = ((fk ushr 38) and 0x3FFFFL).toInt()
+                val fullCode = decode5BitCode(cOff, cLen)
+                val takePerKey = minOf(eCount, 4)
+                for (j in 0 until takePerKey) {
+                    collected.add(unpackDictWord(eStart + j, fullCode))
+                }
+                idx++
+                scanned++
+            }
+            collected.sortByDescending { it.weight }
+            return collected.take(limit)
+        }
+
+        fun lookupInitialSingleChars(initial: Char, limit: Int): List<DictWord> {
+            val bucket = initial.lowercaseChar() - 'a'
+            if (bucket !in 0..25) return emptyList()
+            val start = buf.getInt(initOffsetsOff + bucket * 8)
+            val count = minOf(limit, buf.getInt(initOffsetsOff + bucket * 8 + 4))
+            if (count <= 0) return emptyList()
+            val out = ArrayList<DictWord>(count)
+            for (i in 0 until count) {
+                val eIdx = buf.getInt(initPostingsOff + (start + i) * 4)
+                val fkIdx = findFullKeyIndexForEntry(eIdx)
+                if (fkIdx >= 0) {
+                    out.add(unpackDictWord(eIdx, getFullCodeByKeyIdx(fkIdx)))
+                }
+            }
+            return out
+        }
+
+        fun lookupPinyinsForChar(ch: Char): List<String> {
+            if (c2pCount <= 0) return emptyList()
+            val target = ch.code
+            // Lower-bound binary search for first record with unicodeChar == target
+            var lo = 0
+            var hi = c2pCount
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                val midCh = buf.getShort(c2pOff + mid * 6).toInt() and 0xFFFF
+                if (midCh < target) lo = mid + 1 else hi = mid
+            }
+            if (lo >= c2pCount) return emptyList()
+            val out = ArrayList<String>(2)
+            var idx = lo
+            while (idx < c2pCount) {
+                val recOff = c2pOff + idx * 6
+                val recCh = buf.getShort(recOff).toInt() and 0xFFFF
+                if (recCh != target) break
+                val fkIdx = buf.getInt(recOff + 2)
+                val py = getFullCodeByKeyIdx(fkIdx)
+                if (py.isNotEmpty() && py !in out) out.add(py)
+                idx++
+            }
+            return out
+        }
+
+        fun containsMultiCharWord(word: String): Boolean {
+            val len = word.length
+            if (len !in 2..6) return false
+            // Gather primary & secondary readings for each char via zero-RAM charToPinyin table
+            val perCharPys = Array<List<String>>(len) { i ->
+                lookupPinyinsForChar(word[i]).take(2)
+            }
+            if (perCharPys.any { it.isEmpty() }) return false
+
+            var checked = 0
+            fun dfs(pos: Int, sb: StringBuilder): Boolean {
+                if (checked >= 12) return false
+                if (pos == len) {
+                    checked++
+                    val code = sb.toString()
+                    val fkIdx = findFullKeyIndex(code)
+                    if (fkIdx < 0) return false
+                    val fk = buf.getLong(fullKeysOff + fkIdx * 8)
+                    val eCount = ((fk ushr 27) and 0x7FFL).toInt()
+                    val eStart = ((fk ushr 38) and 0x3FFFFL).toInt()
+                    for (i in 0 until eCount) {
+                        val packed = buf.getLong(entriesOff + (eStart + i) * 8)
+                        val wLen = ((packed ushr 20) and 0xFL).toInt()
+                        if (wLen != len) continue
+                        val wOff = (packed and 0xFFFFFL).toInt()
+                        var match = true
+                        var byteOff = wordPoolOff + wOff * 2
+                        for (k in 0 until len) {
+                            if (buf.getChar(byteOff) != word[k]) {
+                                match = false
+                                break
+                            }
+                            byteOff += 2
+                        }
+                        if (match) return true
+                    }
+                    return false
+                }
+                val startLen = sb.length
+                for (py in perCharPys[pos]) {
+                    sb.setLength(startLen)
+                    sb.append(py)
+                    if (dfs(pos + 1, sb)) return true
+                }
+                sb.setLength(startLen)
+                return false
+            }
+
+            return dfs(0, StringBuilder(len * 4))
+        }
+    }
 
     private val loadLock = Any()
 
@@ -44,16 +405,20 @@ object PinyinDictIndex {
     private var baseTotalCount = 0
 
     @Volatile
-    private var fullMap: Map<String, List<DictWord>> = emptyMap()
+    private var mappedDict: MappedDict? = null
+
+    // Legacy fallback maps (ONLY populated if a legacy GZIP TSV stream is fed in unit tests)
+    @Volatile
+    private var legacyFullMap: Map<String, List<DictWord>> = emptyMap()
 
     @Volatile
-    private var abbrMap: Map<String, List<DictWord>> = emptyMap()
+    private var legacyAbbrMap: Map<String, List<DictWord>> = emptyMap()
 
     @Volatile
-    private var prefix2Map: Map<String, List<DictWord>> = emptyMap()
+    private var legacyPrefix2Map: Map<String, List<DictWord>> = emptyMap()
 
     @Volatile
-    private var prefix1Map: Map<Char, List<DictWord>> = emptyMap()
+    private var legacyPrefix1Map: Map<Char, List<DictWord>> = emptyMap()
 
     @Volatile
     private var hotFullMap: Map<String, List<DictWord>> = emptyMap()
@@ -71,14 +436,12 @@ object PinyinDictIndex {
                 if (isLoaded) return@synchronized
                 val startMs = System.currentTimeMillis()
                 try {
-                    val total = context.assets.open(ASSET_NAME).use { raw ->
-                        loadBaseFromStream(raw)
-                    }
-
+                    val total = loadFromAssetInternal(context)
                     val hotCount = loadCachedHotwordsInternal(context)
                     _loadedCount.value = baseTotalCount + hotCount
                     val elapsed = System.currentTimeMillis() - startMs
-                    Log.i(TAG, "Loaded $total base + $hotCount hotword pinyin entries in ${elapsed}ms")
+                    val mode = if (mappedDict != null) "zero-GC mmap" else "legacy gzip"
+                    Log.i(TAG, "Loaded $total base + $hotCount hotword pinyin entries in ${elapsed}ms ($mode)")
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to load $ASSET_NAME", e)
                 }
@@ -86,7 +449,31 @@ object PinyinDictIndex {
         }
     }
 
-    internal fun loadFromStreamForTest(inputStream: java.io.InputStream) {
+    private fun loadFromAssetInternal(context: Context): Int {
+        // Fast path: direct mmap on uncompressed APK asset (0 heap HashMaps, <2ms startup!)
+        try {
+            context.assets.openFd(ASSET_NAME).use { afd ->
+                FileInputStream(afd.fileDescriptor).use { fis ->
+                    val mb = fis.channel.map(FileChannel.MapMode.READ_ONLY, afd.startOffset, afd.declaredLength)
+                    val parsed = parseMapped(mb)
+                    if (parsed != null) {
+                        mappedDict = parsed
+                        clearLegacyMaps()
+                        baseTotalCount = parsed.totalEntries
+                        isLoaded = true
+                        return parsed.totalEntries
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Fall through to stream loader
+        }
+        return context.assets.open(ASSET_NAME).use { raw ->
+            loadBaseFromStream(raw)
+        }
+    }
+
+    internal fun loadFromStreamForTest(inputStream: InputStream) {
         synchronized(loadLock) {
             val total = loadBaseFromStream(inputStream)
             hotFullMap = emptyMap()
@@ -95,14 +482,77 @@ object PinyinDictIndex {
         }
     }
 
-    private fun loadBaseFromStream(raw: java.io.InputStream): Int {
+    internal fun loadFromFileForTest(file: File) {
+        synchronized(loadLock) {
+            FileInputStream(file).use { fis ->
+                val mb = fis.channel.map(FileChannel.MapMode.READ_ONLY, 0, file.length())
+                val parsed = parseMapped(mb)
+                if (parsed != null) {
+                    mappedDict = parsed
+                    clearLegacyMaps()
+                    baseTotalCount = parsed.totalEntries
+                    isLoaded = true
+                    hotFullMap = emptyMap()
+                    hotAbbrMap = emptyMap()
+                    _loadedCount.value = parsed.totalEntries
+                    return
+                }
+            }
+            file.inputStream().use { loadFromStreamForTest(it) }
+        }
+    }
+
+    private fun clearLegacyMaps() {
+        legacyFullMap = emptyMap()
+        legacyAbbrMap = emptyMap()
+        legacyPrefix2Map = emptyMap()
+        legacyPrefix1Map = emptyMap()
+    }
+
+    private fun parseMapped(rawBuf: ByteBuffer): MappedDict? {
+        val buf = rawBuf.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+        if (buf.capacity() < 64) return null
+        val magic = buf.getInt(0)
+        val version = buf.getInt(4)
+        if (magic != MAGIC_CKPD || version != 2) return null
+        return MappedDict(
+            buf = buf,
+            totalEntries = buf.getInt(8),
+            fullKeyCount = buf.getInt(12),
+            fullKeysOff = buf.getInt(16),
+            entriesOff = buf.getInt(20),
+            wordPoolOff = buf.getInt(24),
+            codePoolOff = buf.getInt(28),
+            abbrKeyCount = buf.getInt(32),
+            abbrKeysOff = buf.getInt(36),
+            abbrPostingsOff = buf.getInt(40),
+            initOffsetsOff = buf.getInt(44),
+            initPostingsOff = buf.getInt(48),
+            c2pCount = buf.getInt(52),
+            c2pOff = buf.getInt(56)
+        )
+    }
+
+    private fun loadBaseFromStream(raw: InputStream): Int {
+        val bytes = raw.readBytes()
+        if (bytes.size >= 64) {
+            val parsed = parseMapped(ByteBuffer.wrap(bytes))
+            if (parsed != null) {
+                mappedDict = parsed
+                clearLegacyMaps()
+                baseTotalCount = parsed.totalEntries
+                isLoaded = true
+                return parsed.totalEntries
+            }
+        }
+        // Legacy GZIP TSV fallback
         val full = HashMap<String, MutableList<DictWord>>(32_768)
         val abbr = HashMap<String, MutableList<DictWord>>(16_384)
         val p2 = HashMap<String, MutableList<DictWord>>(512)
         val p1 = HashMap<Char, MutableList<DictWord>>(32)
         var total = 0
 
-        GZIPInputStream(raw).use { gz ->
+        GZIPInputStream(bytes.inputStream()).use { gz ->
             BufferedReader(InputStreamReader(gz, Charsets.UTF_8)).use { reader ->
                 var line = reader.readLine()
                 while (line != null) {
@@ -127,10 +577,11 @@ object PinyinDictIndex {
             }
         }
 
-        fullMap = full
-        abbrMap = abbr
-        prefix2Map = p2
-        prefix1Map = p1.mapValues { (_, list) ->
+        mappedDict = null
+        legacyFullMap = full
+        legacyAbbrMap = abbr
+        legacyPrefix2Map = p2
+        legacyPrefix1Map = p1.mapValues { (_, list) ->
             list.sortedByDescending { it.weight }.distinctBy { it.word }.take(18)
         }
         baseTotalCount = total
@@ -247,28 +698,34 @@ object PinyinDictIndex {
     }
 
     fun lookupFull(code: String): List<DictWord> {
-        val base = fullMap[code]
+        val m = mappedDict
+        val base = m?.lookupFull(code) ?: legacyFullMap[code]
         val hot = hotFullMap[code]
         return when {
             hot == null -> base.orEmpty()
-            base == null -> hot
+            base.isNullOrEmpty() -> hot
             else -> base + hot
         }
     }
 
     fun lookupAbbr(abbr: String): List<DictWord> {
-        val base = abbrMap[abbr]
+        val m = mappedDict
+        val base = m?.lookupAbbr(abbr) ?: legacyAbbrMap[abbr]
         val hot = hotAbbrMap[abbr]
         return when {
             hot == null -> base.orEmpty()
-            base == null -> hot
+            base.isNullOrEmpty() -> hot
             else -> base + hot
         }
     }
 
     fun lookupPrefix(prefix: String, limit: Int = 18): List<DictWord> {
         if (prefix.length < 2) return emptyList()
-        val bucket = prefix2Map[prefix.substring(0, 2)] ?: return emptyList()
+        val m = mappedDict
+        if (m != null) {
+            return m.lookupPrefix(prefix, limit)
+        }
+        val bucket = legacyPrefix2Map[prefix.substring(0, 2)] ?: return emptyList()
         return bucket.asSequence()
             .filter { it.fullCode.startsWith(prefix) }
             .take(limit)
@@ -276,6 +733,78 @@ object PinyinDictIndex {
     }
 
     fun lookupInitialSingleChars(initial: Char, limit: Int = 14): List<DictWord> {
-        return prefix1Map[initial.lowercaseChar()]?.take(limit).orEmpty()
+        val m = mappedDict
+        if (m != null) {
+            return m.lookupInitialSingleChars(initial, limit)
+        }
+        return legacyPrefix1Map[initial.lowercaseChar()]?.take(limit).orEmpty()
+    }
+
+    /**
+     * Returns all known pinyin syllable readings for a single Chinese character [ch], sorted by
+     * character frequency descending (e.g., `'的' -> ["de", "di"]`). Powered by zero-GC mmap table.
+     */
+    fun lookupPinyinsForChar(ch: Char): List<String> {
+        val m = mappedDict
+        if (m != null) {
+            return m.lookupPinyinsForChar(ch)
+        }
+        val target = ch.toString()
+        val matches = ArrayList<Pair<String, Int>>(2)
+        for ((code, list) in legacyFullMap) {
+            for (dw in list) {
+                if (dw.syllableCount == 1 && dw.word == target) {
+                    matches.add(code to dw.weight)
+                }
+            }
+        }
+        return matches.sortedByDescending { it.second }.map { it.first }.distinct()
+    }
+
+    /**
+     * Returns homophone replacement candidates for a just-deleted single Chinese character [ch]
+     * (e.g. deleting `'的'` yields `'得'`, `'地'`, `'德'`, ...).
+     */
+    fun lookupHomophonesForChar(
+        ch: Char,
+        excludeSelf: Boolean = true,
+        limit: Int = 18
+    ): List<DictWord> {
+        val readings = lookupPinyinsForChar(ch)
+        if (readings.isEmpty()) return emptyList()
+        val self = ch.toString()
+        val seen = HashSet<String>(limit * 2)
+        val out = ArrayList<DictWord>(limit)
+        for (py in readings) {
+            for (dw in lookupFull(py)) {
+                if (dw.syllableCount != 1 || dw.word.length != 1) continue
+                if (excludeSelf && dw.word == self) continue
+                if (seen.add(dw.word)) {
+                    out.add(dw)
+                    if (out.size >= limit) return out
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Zero-RAM check whether a multi-character Chinese word exists in the offline dictionary.
+     * Used by clipboard auto-tokenization.
+     */
+    fun containsWord(word: String): Boolean {
+        if (word.length < 2) return false
+        val m = mappedDict
+        if (m != null) {
+            if (m.containsMultiCharWord(word)) return true
+            for (list in hotFullMap.values) {
+                if (list.any { it.word == word }) return true
+            }
+            return false
+        }
+        for (list in legacyFullMap.values) {
+            if (list.any { it.word == word }) return true
+        }
+        return false
     }
 }

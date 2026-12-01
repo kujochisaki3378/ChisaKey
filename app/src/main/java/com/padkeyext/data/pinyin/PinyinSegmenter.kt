@@ -1,10 +1,31 @@
 package com.padkeyext.data.pinyin
 
 /**
- * Splits continuous lowercase pinyin strings into likely syllables using dynamic programming,
- * supporting apostrophe separators (e.g. "xi'an") and abbreviated initials (e.g. "zg").
+ * Splits continuous lowercase pinyin strings into syllables AND constructs a full-coverage
+ * character-indexed syllable lattice (DAG over `0..n`) supporting:
+ * - Ambiguous full-syllable alternatives simultaneously (e.g. `xian` -> `xi+an` & `xian`, `fangan` -> `fan+gan` & `fang+an`)
+ * - Explicit apostrophe hard boundaries (e.g. `xi'an` blocks edges crossing `'`)
+ * - Mixed initial-consonant abbreviation edges (e.g. `zgren` -> `z+g+ren`)
+ * - Trailing incomplete syllable prefix edges while mid-word typing
  */
 object PinyinSegmenter {
+
+    data class LatticeEdge(
+        val start: Int,
+        val end: Int,
+        val text: String,
+        val isFullSyllable: Boolean,
+        val isInitialAbbr: Boolean,
+        val isPrefix: Boolean = false
+    )
+
+    data class SyllableLattice(
+        val cleanInput: String,
+        val hardBoundaries: BooleanArray,
+        val edgesFrom: Array<List<LatticeEdge>>
+    ) {
+        val length: Int get() = cleanInput.length
+    }
 
     internal val syllables: Set<String> = hashSetOf(
         "a", "ai", "an", "ang", "ao",
@@ -52,6 +73,8 @@ object PinyinSegmenter {
 
     fun isValidInitial(s: String): Boolean = s in validInitials
 
+    fun allValidSyllables(): Set<String> = syllables
+
     fun isValidMixedSegmentation(segmented: List<String>): Boolean {
         return segmented.isNotEmpty() && segmented.all { it in syllables || it in validInitials }
     }
@@ -65,6 +88,98 @@ object PinyinSegmenter {
             result.addAll(segmentContiguous(part))
         }
         return result
+    }
+
+    /**
+     * Builds a complete syllable lattice DAG over character indices `0..cleanInput.length`.
+     * Explicit apostrophes in [raw] are encoded as interior hard boundaries so edges never
+     * merge across a user-specified separator (e.g. `xi'an` strictly separates `xi` and `an`).
+     */
+    fun buildSyllableLattice(raw: String): SyllableLattice {
+        val lower = raw.lowercase()
+        val sb = StringBuilder(lower.length)
+        val boundaryPositions = ArrayList<Int>(4)
+        for (ch in lower) {
+            if (ch == '\'') {
+                if (sb.isNotEmpty()) boundaryPositions.add(sb.length)
+            } else if (ch in 'a'..'z') {
+                sb.append(ch)
+            }
+        }
+        val clean = sb.toString()
+        val n = clean.length
+        val hardBoundaries = BooleanArray(n + 1)
+        hardBoundaries[0] = true
+        hardBoundaries[n] = true
+        for (pos in boundaryPositions) {
+            if (pos in 1 until n) hardBoundaries[pos] = true
+        }
+
+        val edgesFrom = Array<List<LatticeEdge>>(n) { emptyList() }
+        for (i in 0 until n) {
+            val out = ArrayList<LatticeEdge>(6)
+            val maxLen = minOf(6, n - i)
+            var foundFullOrInit = false
+            for (len in 1..maxLen) {
+                val end = i + len
+                // Never cross an interior user-specified apostrophe boundary
+                if (len > 1 && hardBoundaries[end - 1]) break
+                val sub = clean.substring(i, end)
+                val isSyl = sub in syllables
+                val isInit = !isSyl && (sub in validInitials)
+                if (isSyl) {
+                    out.add(
+                        LatticeEdge(
+                            start = i,
+                            end = end,
+                            text = sub,
+                            isFullSyllable = true,
+                            isInitialAbbr = false
+                        )
+                    )
+                    foundFullOrInit = true
+                } else if (isInit) {
+                    out.add(
+                        LatticeEdge(
+                            start = i,
+                            end = end,
+                            text = sub,
+                            isFullSyllable = false,
+                            isInitialAbbr = true
+                        )
+                    )
+                    foundFullOrInit = true
+                } else if (end == n && len >= 2 && sub in syllablePrefixes) {
+                    // Trailing incomplete syllable prefix (e.g. "zhongguor" / "niha")
+                    out.add(
+                        LatticeEdge(
+                            start = i,
+                            end = end,
+                            text = sub,
+                            isFullSyllable = false,
+                            isInitialAbbr = false,
+                            isPrefix = true
+                        )
+                    )
+                }
+            }
+            if (!foundFullOrInit && out.isEmpty()) {
+                // Fallback single character edge so DAG never dead-ends on unusual input
+                val sub = clean.substring(i, i + 1)
+                out.add(
+                    LatticeEdge(
+                        start = i,
+                        end = i + 1,
+                        text = sub,
+                        isFullSyllable = false,
+                        isInitialAbbr = sub in validInitials,
+                        isPrefix = sub in syllablePrefixes
+                    )
+                )
+            }
+            edgesFrom[i] = out
+        }
+        return SyllableLattice(clean, hardBoundaries, edgesFrom)
     }
 
     private fun segmentContiguous(s: String): List<String> {
