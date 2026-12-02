@@ -12,21 +12,21 @@
 [![Offline First](https://img.shields.io/badge/Engine-零%20GC%20mmap%20离线引擎%20·%20无广告-281F26?style=flat-square)](#隐私与权限说明)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
-[✨ 别人没有的独家特性](#-为什么是-chisakey其他输入法少有的独家体验) · [✋ 平板拇指零位移](#-1-平板触控拇指不离舒适区) · [⌨️ 外接物理键盘](#-2-外接物理键盘智能按需与全程不触屏) · [🧪 化学式与专业词库](#-3-万能化学式与按需扩展专业词库) · [🎨 实时预览与深度客制化](#-4-实时预览与全形态深度客制化) · [📥 下载安装](#-安装与上手)
+[✨ 核心特色体验](#-为什么是-chisakey核心特色体验) · [✋ 平板拇指零位移](#-1-平板触控拇指不离舒适区) · [⌨️ 外接物理键盘](#-2-外接物理键盘智能按需与全程不触屏) · [🧪 化学式与专业词库](#-3-万能化学式与按需扩展专业词库) · [🎨 实时预览与深度客制化](#-4-实时预览与全形态深度客制化) · [📥 下载安装](#-安装与上手)
 
 </div>
 
 ---
 
-## ✨ 为什么是 ChisaKey？（其他输入法少有的独家体验）
+## ✨ 为什么是 ChisaKey？（核心特色体验）
 
 主流安卓输入法要么只给手机做、在平板横屏上大拇指满屏乱飞；要么包体动辄上百 MB、充斥广告与臃肿插件；接上蓝牙/一体壳键盘时更是频繁误弹软键盘、找不到顺手的剪贴板和公式工具。
 
-**ChisaKey** 在约 **10 MB** 的极简体积内，集成了 **零 GC `mmap` 离线拼音引擎（52 万+ 词库 + 离线 Bigram + Lattice DAG）** 与一整套市面上少见的独家体验：
+**ChisaKey** 在约 **10 MB** 的极简体积内，集成了 **零 GC `mmap` 离线拼音引擎（52 万+ 词库 + 离线 Bigram + Lattice DAG）** 与一整套围绕平板与效率打磨的特色功能：
 
-| 独家特性 | ChisaKey 做到了什么 |
+| 核心特色 | ChisaKey 做到了什么 |
 | :--- | :--- |
-| **1. 平板全系分体 + 独家「双手双份九键」** | 不仅 26 键，连 **18 键 / 14 键**都支持中间核心键重叠分体；更独创**双手分体九键**——左右拇指各配完整 3×3 九宫格（左侧带标点/音节筛选列，右侧带退格/标点/回车），单侧宽度 `26%–44%` 无级可调。 |
+| **1. 平板全系分体 + 特色「双手双份九键」** | 不仅 26 键，连 **18 键 / 14 键**都支持中间核心键重叠分体；并提供**双手分体九键**——左右拇指各配完整 3×3 九宫格（左侧带标点/音节筛选列，右侧带退格/标点/回车），单侧宽度 `26%–44%` 无级可调。 |
 | **2. 拇指滑选微触控板 + 2D 符号触控板 + 双空格分工** | 平板分体打字时，大拇指在候选栏微触控条横滑即可连续控选整条候选流、边缘滚词、松手发送；符号面板自带 2D 微触控区与「锁定连输」；分体双空格可分工**一侧移光标、一侧 2D 跨行选区**。 |
 | **3. 外接一体壳键盘「智能按需切换」+ 候选条 80%–150% 缩放** | 专门针对平板键盘一体壳优化：手指点输入框照常可弹虚拟键盘，**一旦物理键盘敲下任意按键立刻自动收起切回实体浮条**；角落微胶囊随时一键唤起软键盘；实体候选条支持 `80%–150%` 自由缩放、光标跟随、`Alt+V` 秒搜剪贴板与 `Alt+S` 符号面板。 |
 | **4. 万能化学式 `vc` 模式 + 化合物拼音直出（零冲突）** | 无需切符号板或记编码：`vch2so4`→`H₂SO₄`、`vccuso4.5h2o`→`CuSO₄·5H₂O`、`vcso42-`→`SO₄²⁻`、`vcfe3+`→`Fe³⁺`、加 `^` 精确区分电荷/角标/同位素（`vco2^-`→`O₂⁻`、`vco^2-`→`O²⁻`、`vc^14c`→`¹⁴C`），甚至直接打整条方程式 `vc2h2+o2->2h2o`→`2H₂ + O₂ ⟶ 2H₂O`；日常打 `liusuan` 顺带出 `H₂SO₄`。 |
@@ -181,7 +181,7 @@ cd ChisaKey
 
 **ChisaKey** is a lightweight (`~10 MB`), offline-first Chinese / English / Japanese Input Method Editor built specifically for **Android tablets (touch + physical keyboard cases) and phones** (Android 8.0+).
 
-- **Zero-Reach Split Tablet Ergonomics (26 / 18 / 14 / Dual-T9)**: Overlapping split layouts for 26/18/14-key plus a unique **dual-thumb split T9** (full 3×3 T9 keypad on both halves), adjustable split width (`26%–44%`), continuous **Candidate Micro-Trackpad**, **2D Symbol Thumb Trackpad**, and dual-spacebar cursor/2D-selection split.
+- **Zero-Reach Split Tablet Ergonomics (26 / 18 / 14 / Dual-T9)**: Overlapping split layouts for 26/18/14-key plus a **dual-thumb split T9** (full 3×3 T9 keypad on both halves), adjustable split width (`26%–44%`), continuous **Candidate Micro-Trackpad**, **2D Symbol Thumb Trackpad**, and dual-spacebar cursor/2D-selection split.
 - **Smart On-Demand Physical Keyboard Workflow**: Tap an input box to use touch typing on a tablet keyboard case, and the soft keyboard automatically collapses the moment you press any physical key; resizable floating candidate bar (`80%–150%`), cursor-following bar + non-overlapping corner micro-pill, searchable clipboard/symbol overlays (`Alt+V` / `Alt+S` / `Alt+Q` / URL tracking cleaner), and customizable `0.4s A–Z` long-press symbols.
 - **Universal Chemical Formula Mode (`vc`) & Compound Assist**: Conflict-free automatic capitalization, subscripts, superscript charges (`vch2so4` → `H₂SO₄`, `vcso42-` → `SO₄²⁻`, `vco2^-` vs `vco^2-`, `vc^14c` → `¹⁴C`, equations `vc2h2+o2->2h2o` → `2H₂ + O₂ ⟶ 2H₂O`) plus ~140 common Chinese compound pinyin suggestions.
 - **Zero-GC `mmap` Engine + On-Demand Domain Dict Packs**: 520K+ offline CN/EN/JP dictionary, quantized Bigram LM, Lattice DAG, 4 Shuangpin schemes, plus on-demand downloadable Rime packs (Chemistry, Geology, Medicine, CS, Moegirlpedia Anime/Gaming, Internet Slang) and local `.dict.yaml` import.
