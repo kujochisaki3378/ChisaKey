@@ -443,8 +443,13 @@ object PinyinEngine {
         if (isShuangpin) {
             val sp = ShuangpinEngine.decode(rawInput, settings.shuangpinScheme)
             val spClean = sp.fullPinyin.lowercase().replace("'", "")
+            val chemCands = if (ChemFormulaEngine.isChemModeRaw(rawInput) && rawInput.length >= 3) {
+                ChemFormulaEngine.query(rawInput)
+            } else {
+                emptyList()
+            }
             if (spClean.isEmpty()) {
-                return PinyinQueryResult(emptyList(), ComposingDisplayInfo(rawInput), "")
+                return PinyinQueryResult(chemCands, ComposingDisplayInfo(rawInput), "")
             }
             val contextWord = PinyinBigramIndex.extractContextWord(contextBeforeCursor)
             val spSettings = settings.copy(shuangpinScheme = ShuangpinScheme.OFF)
@@ -460,8 +465,25 @@ object PinyinEngine {
                 }
                 cand.copy(consumedLength = rawConsumed)
             }
-            val cloudQuery = if (fullSylCount >= 2) spClean else ""
-            return PinyinQueryResult(mappedCands, ComposingDisplayInfo(sp.displayPinyin), cloudQuery)
+            val finalCands = if (chemCands.isEmpty()) {
+                mappedCands
+            } else {
+                val spInvalid = PinyinSegmenter.countInvalidFragments(PinyinSegmenter.segment(spClean)) > 0
+                val hasFullSpMatch = !spInvalid && mappedCands.any { it.consumedLength >= rawInput.length && it.text.length >= fullSylCount }
+                val merged = ArrayList<ImeCandidate>(mappedCands.size + chemCands.size)
+                val seenText = HashSet<String>()
+                if (!hasFullSpMatch) {
+                    chemCands.forEach { if (seenText.add(it.text)) merged.add(it) }
+                    mappedCands.forEach { if (seenText.add(it.text)) merged.add(it) }
+                } else {
+                    mappedCands.firstOrNull()?.let { if (seenText.add(it.text)) merged.add(it) }
+                    chemCands.forEach { if (seenText.add(it.text)) merged.add(it) }
+                    mappedCands.drop(1).forEach { if (seenText.add(it.text)) merged.add(it) }
+                }
+                merged
+            }
+            val cloudQuery = if (fullSylCount >= 2 && chemCands.isEmpty()) spClean else ""
+            return PinyinQueryResult(finalCands, ComposingDisplayInfo(if (chemCands.isNotEmpty() && finalCands.firstOrNull() == chemCands.firstOrNull()) rawInput else sp.displayPinyin), cloudQuery)
         }
         val clean = rawInput.lowercase().replace("'", "")
         if (clean.isEmpty()) {

@@ -150,14 +150,9 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
     val useSidebar = config.screenWidthDp >= 840
 
     val database = remember { AppDatabase.getInstance(context) }
-    val clips by database.clipDao().observeAllClips().collectAsState(initial = emptyList())
-    val customWords by database.userWordDao().observeCustomWords().collectAsState(initial = emptyList())
-    val learnedWords by database.userWordDao().observeLearnedWords().collectAsState(initial = emptyList())
     val settings by AppPrefs.settings.collectAsState()
     val imeRunning by PadKeyImeService.isImeRunning.collectAsState()
     val pinyinDictCount by PinyinDictIndex.loadedCount.collectAsState()
-    val englishDictCount by EnglishDictIndex.loadedCount.collectAsState()
-    val japaneseDictCount by JapaneseDictIndex.loadedCount.collectAsState()
     val extDictCount by ExtensionDictManager.totalActiveWords.collectAsState()
     val shellScope = rememberCoroutineScope()
 
@@ -201,13 +196,20 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
         currentNav = if (currentNav == SettingsNav.APPEARANCE) SettingsNav.GENERAL else SettingsNav.HOME
     }
 
+    // Lightweight startup: only load zero-GC mmap PinyinDictIndex (<2ms, 0 MB JVM heap) and enabled ext dicts.
+    // Never eagerly load 280K Japanese / 196K English JVM objects in Settings Activity to avoid phone OOM/jank!
     LaunchedEffect(Unit) {
-        PinyinDictIndex.ensureLoaded(context)
-        RadicalDictIndex.ensureLoaded(context)
-        EnglishDictIndex.ensureLoaded(context)
-        JapaneseDictIndex.ensureLoaded(context)
-        SymbolAssetsIndex.ensureLoaded(context)
-        withContext(Dispatchers.IO) { ExtensionDictManager.init(context) }
+        withContext(Dispatchers.IO) {
+            PinyinDictIndex.ensureLoaded(context)
+            ExtensionDictManager.init(context)
+        }
+    }
+    LaunchedEffect(currentNav) {
+        if (currentNav == SettingsNav.LEXICON) {
+            withContext(Dispatchers.IO) {
+                SymbolAssetsIndex.ensureLoaded(context)
+            }
+        }
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -221,7 +223,6 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val totalDictWords = pinyinDictCount + englishDictCount + japaneseDictCount + extDictCount
     val jumpToPage: (String) -> Unit = { id -> currentNav = SettingsNav.fromId(id) }
 
     availableRelease?.let { rel ->
@@ -365,12 +366,12 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = "离线词库：${if (totalDictWords > 0) "${totalDictWords / 10000}万+ 词" else "加载中..."}",
+                                text = "核心词库：${if (pinyinDictCount > 0) "${pinyinDictCount / 10000}万+ 词" else "就绪"}${if (extDictCount > 0) " · 扩展 +$extDictCount" else ""}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "剪贴板 ${clips.size} 条 · 悬浮窗${if (canOverlay) "已授权" else "未开"}",
+                                text = "悬浮窗${if (canOverlay) "已授权" else "未开"} · ${if (imeStatus.isDefault || imeRunning) "输入法就绪" else "待启用"}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -456,8 +457,6 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                             nav = currentNav,
                             settings = settings,
                             database = database,
-                            customWords = customWords,
-                            learnedWords = learnedWords,
                             imeStatus = imeStatus,
                             imeRunning = imeRunning,
                             canOverlay = canOverlay,
@@ -578,8 +577,6 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                         nav = currentNav,
                         settings = settings,
                         database = database,
-                        customWords = customWords,
-                        learnedWords = learnedWords,
                         imeStatus = imeStatus,
                         imeRunning = imeRunning,
                         canOverlay = canOverlay,
@@ -598,8 +595,6 @@ private fun SettingsPageBody(
     nav: SettingsNav,
     settings: PadKeySettings,
     database: AppDatabase,
-    customWords: List<UserWordEntity>,
-    learnedWords: List<UserWordEntity>,
     imeStatus: ImeStatus,
     imeRunning: Boolean,
     canOverlay: Boolean,
@@ -630,9 +625,7 @@ private fun SettingsPageBody(
         SettingsNav.APPEARANCE -> SettingsAppearanceSection(settings = settings)
         SettingsNav.LEXICON -> SettingsLexiconAndBackupPage(
             settings = settings,
-            database = database,
-            customWords = customWords,
-            learnedWords = learnedWords
+            database = database
         )
     }
 }
@@ -650,6 +643,7 @@ private fun SettingsHomeDashboard(
 ) {
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
+    var showSandbox by remember { mutableStateOf(false) }
     var sandboxText by remember { mutableStateOf("") }
 
     if (!imeStatus.isDefault && !imeRunning) {
@@ -793,26 +787,35 @@ private fun SettingsHomeDashboard(
         }
     }
 
-    // 5. Inline Sandbox Test Box
-    OutlinedTextField(
-        value = sandboxText,
-        onValueChange = { sandboxText = it },
-        modifier = Modifier.fillMaxWidth(),
-        minLines = 2,
-        maxLines = 4,
-        shape = RoundedCornerShape(12.dp),
-        label = { Text("在这里试打验证手感") }
-    )
+    // 5. Lightweight on-demand Sandbox Test Box (mounted only when tapped to keep phone Home ultra-snappy!)
+    if (!showSandbox) {
+        OutlinedButton(
+            onClick = { showSandbox = true },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("打开试打验证输入框")
+        }
+    } else {
+        OutlinedTextField(
+            value = sandboxText,
+            onValueChange = { sandboxText = it },
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 2,
+            maxLines = 4,
+            shape = RoundedCornerShape(12.dp),
+            label = { Text("在这里试打验证手感（试试 vc 化学式、左滑删字、滑光标）") }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsLexiconAndBackupPage(
     settings: PadKeySettings,
-    database: AppDatabase,
-    customWords: List<UserWordEntity>,
-    learnedWords: List<UserWordEntity>
+    database: AppDatabase
 ) {
+    val customWords by database.userWordDao().observeCustomWords().collectAsState(initial = emptyList())
+    val learnedWords by database.userWordDao().observeLearnedWords().collectAsState(initial = emptyList())
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var backupFeedback by remember { mutableStateOf("") }

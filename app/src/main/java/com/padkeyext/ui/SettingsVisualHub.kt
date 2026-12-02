@@ -118,9 +118,8 @@ fun OnboardingPlaygroundCard(
     settings: PadKeySettings,
     onJumpToPage: (String) -> Unit
 ) {
-    var expanded by remember(settings.onboardingPlaygroundCompleted) {
-        mutableStateOf(!settings.onboardingPlaygroundCompleted)
-    }
+    // Keep collapsed by default on launch to avoid mounting heavy OutlinedTextFields on phone Home first frame
+    var expanded by remember { mutableStateOf(false) }
     var step by remember { mutableIntStateOf(0) }
     var tryText1 by remember { mutableStateOf("按住退格键往左滑，一口气删掉这半句试试") }
     var tryText2 by remember { mutableStateOf("第一行：按住空格左右滑移光标\n第二行：上下滑也能跨行移动哦") }
@@ -145,9 +144,14 @@ fun OnboardingPlaygroundCard(
                     text = "30 秒新手演练场（左滑快删 · 2D 滑光标 · 剪贴板洗链）",
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = if (settings.onboardingPlaygroundCompleted) "再试一次 ›" else "点此体验 ›",
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
-                Text("再试一次 ›", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             }
         }
         return
@@ -179,7 +183,10 @@ fun OnboardingPlaygroundCard(
                 }) { Text("先跳过") }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 listOf("1. 左滑快删", "2. 2D 滑光标", "3. 剪贴板/热键").forEachIndexed { idx, lbl ->
                     FilterChip(
                         selected = step == idx,
@@ -998,6 +1005,8 @@ fun SettingsPhoneSoftSection(settings: PadKeySettings) {
     var editingKeyId by remember(activeLayout) { mutableStateOf<String?>(null) }
     var editingKeyDisplay by remember(activeLayout) { mutableStateOf("") }
     var draftFlick by remember { mutableStateOf("") }
+    var showFlickEditor by remember { mutableStateOf(false) }
+    var showBottomRowEditor by remember { mutableStateOf(false) }
     var showJsonBox by remember { mutableStateOf(false) }
     var jsonDraft by remember { mutableStateOf("") }
 
@@ -1218,14 +1227,16 @@ fun SettingsPhoneSoftSection(settings: PadKeySettings) {
             }
         }
 
-        // 2. Layout-Synchronized Per-Key Custom Flick / Long-press Output Editor
+        // 2. Layout-Synchronized Per-Key Custom Flick / Long-press Output Editor (collapsed by default for 120fps phone scroll)
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showFlickEditor = !showFlickEditor },
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1236,19 +1247,27 @@ fun SettingsPhoneSoftSection(settings: PadKeySettings) {
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "下方键盘已随布局自动同步，点任意键自定义输出",
+                            text = "已自定义 ${settings.softKeyFlickMap.size} 键 · 键盘已随布局同步",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    if (settings.softKeyFlickMap.isNotEmpty()) {
-                        TextButton(onClick = {
-                            AppPrefs.resetSoftKeyFlickMap()
-                            editingKeyId = null
-                        }) { Text("全部还原") }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (showFlickEditor && settings.softKeyFlickMap.isNotEmpty()) {
+                            TextButton(onClick = {
+                                AppPrefs.resetSoftKeyFlickMap()
+                                editingKeyId = null
+                            }) { Text("全部还原") }
+                        }
+                        Text(
+                            text = if (showFlickEditor) "收起 ▴" else "展开 ▾",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
 
+                if (showFlickEditor) {
                 editorRows.forEach { rowCells ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1331,6 +1350,7 @@ fun SettingsPhoneSoftSection(settings: PadKeySettings) {
                         }) { Text("默认") }
                     }
                 }
+                }
             }
         }
 
@@ -1378,20 +1398,32 @@ fun SettingsPhoneSoftSection(settings: PadKeySettings) {
             }
         }
 
-        // 4. Bottom-Row Key Order & Visibility Editor
+        // 4. Bottom-Row Key Order & Visibility Editor (collapsed by default for snappy phone rendering)
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showBottomRowEditor = !showBottomRowEditor },
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("底行按键排布", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    TextButton(onClick = { AppPrefs.resetSoftBottomRow() }) { Text("恢复默认") }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (showBottomRowEditor) {
+                            TextButton(onClick = { AppPrefs.resetSoftBottomRow() }) { Text("恢复默认") }
+                        }
+                        Text(
+                            text = if (showBottomRowEditor) "收起 ▴" else "展开 ▾",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
+                if (showBottomRowEditor) {
                 val order = SoftBottomKey.normalizeOrder(settings.softBottomRowOrder)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     order.forEachIndexed { idx, keyId ->
@@ -1442,6 +1474,7 @@ fun SettingsPhoneSoftSection(settings: PadKeySettings) {
                             }
                         }
                     }
+                }
                 }
             }
         }
@@ -1697,7 +1730,7 @@ fun SettingsGeneralSection(
                         verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Text(
-                            text = "vc 万能化学式速查（电荷与下标零冲突）",
+                            text = "全小写 vc 万能化学式（兼容 vC / 双拼 / 符号面板 / 英文预测）",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary

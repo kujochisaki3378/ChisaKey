@@ -49,6 +49,7 @@ import com.padkeyext.data.pinyin.CloudPinyinClient
 import com.padkeyext.data.pinyin.ImeCandidate
 import com.padkeyext.data.pinyin.PinyinBigramIndex
 import com.padkeyext.data.pinyin.PinyinDictIndex
+import com.padkeyext.data.pinyin.ChemFormulaEngine
 import com.padkeyext.data.pinyin.PinyinEngine
 import com.padkeyext.data.pinyin.T9PinyinEngine
 import com.padkeyext.data.pinyin.VModeEngine
@@ -202,8 +203,16 @@ class PadKeyImeService : InputMethodService() {
             }
         },
         onSelectSymbol = { symbol ->
-            recordSymbolUsageAsync(symbol)
-            commitDirectText(symbol)
+            val composing = _uiState.value.composingRaw
+            val chemNorm = if (ChemFormulaEngine.isChemModeRaw(composing)) {
+                ChemFormulaEngine.normalizeChemInputText(symbol)
+            } else null
+            if (chemNorm != null) {
+                insertComposingText(chemNorm)
+            } else {
+                recordSymbolUsageAsync(symbol)
+                commitDirectText(symbol)
+            }
             if (!_uiState.value.overlayState.symbolPanelLocked) {
                 closePanel()
             }
@@ -337,10 +346,11 @@ class PadKeyImeService : InputMethodService() {
         serviceScope.launch {
             PinyinDictIndex.ensureLoaded(applicationContext)
             PinyinBigramIndex.ensureLoaded(applicationContext)
-            RadicalDictIndex.ensureLoaded(applicationContext)
             EnglishDictIndex.ensureLoaded(applicationContext)
-            JapaneseDictIndex.ensureLoaded(applicationContext)
             SymbolAssetsIndex.ensureLoaded(applicationContext)
+            RadicalDictIndex.ensureLoaded(applicationContext)
+            // JapaneseDictIndex (~280K entries) is loaded lazily only when user switches to Japanese,
+            // saving ~100 MB of JVM heap and preventing OOM/lag on phones!
             seedDatabaseIfEmpty()
             refreshCachesFromDb()
             try {
@@ -348,9 +358,6 @@ class PadKeyImeService : InputMethodService() {
             } catch (_: Exception) {
             }
             captureLiveClipboardInternal()
-            val t1 = PinyinEngine.queryCandidates("zhnegdejiade", cachedSymbolUsage).firstOrNull()?.text
-            val t2 = PinyinEngine.queryCandidates("zhengdejiade", cachedSymbolUsage).firstOrNull()?.text
-            Log.i(TAG, "FuzzySelfTest: zhnegdejiade->$t1, zhengdejiade->$t2")
         }
         serviceScope.launch {
             database.clipDao().observeAllClips().collect { clips ->
@@ -1171,6 +1178,17 @@ class PadKeyImeService : InputMethodService() {
             return true
         }
 
+        if (state.inputLanguage == InputLanguage.ENGLISH && ChemFormulaEngine.isChemModeRaw(state.composingRaw)) {
+            val printableCh = resolveNormalPrintable(event)?.firstOrNull()
+            if (printableCh != null && ChemFormulaEngine.shouldAcceptChemChar(state.composingRaw, printableCh)) {
+                if (state.composingRaw.length >= 48) return true
+                val cursor = state.composingCursor.coerceIn(0, state.composingRaw.length)
+                val next = state.composingRaw.substring(0, cursor) + printableCh + state.composingRaw.substring(cursor)
+                updateComposing(next, cursor + 1)
+                return true
+            }
+        }
+
         if (state.inputLanguage == InputLanguage.CHINESE) {
             val printableCh = resolveNormalPrintable(event)?.firstOrNull()
             if (printableCh != null) {
@@ -1518,12 +1536,35 @@ class PadKeyImeService : InputMethodService() {
                 }
             }
             InputLanguage.ENGLISH -> {
-                val res = EnglishEngine.queryAll(raw)
-                candidates = res.candidates
-                displayText = res.displayInfo.displayText
-                correctedHint = res.displayInfo.correctedHint
+                if (ChemFormulaEngine.isChemModeRaw(raw) && raw.length >= 3) {
+                    val chemList = ChemFormulaEngine.query(raw)
+                    val enRes = EnglishEngine.queryAll(raw)
+                    val merged = ArrayList<ImeCandidate>(chemList.size + enRes.candidates.size)
+                    val seenText = HashSet<String>()
+                    chemList.forEach { if (seenText.add(it.text)) merged.add(it) }
+                    enRes.candidates.forEach { if (seenText.add(it.text)) merged.add(it) }
+                    candidates = merged
+                    displayText = raw
+                    correctedHint = ""
+                } else {
+                    val res = EnglishEngine.queryAll(raw)
+                    candidates = res.candidates
+                    displayText = res.displayInfo.displayText
+                    correctedHint = res.displayInfo.correctedHint
+                }
             }
             InputLanguage.JAPANESE -> {
+                if (JapaneseDictIndex.loadedCount.value == 0) {
+                    serviceScope.launch {
+                        JapaneseDictIndex.ensureLoaded(applicationContext)
+                        mainHandler.post {
+                            val latest = _uiState.value
+                            if (latest.inputLanguage == InputLanguage.JAPANESE && latest.composingRaw == raw) {
+                                updateComposing(latest.composingRaw, latest.composingCursor)
+                            }
+                        }
+                    }
+                }
                 val res = JapaneseEngine.queryAll(raw)
                 candidates = res.candidates
                 displayText = res.displayInfo.displayText
@@ -1985,7 +2026,9 @@ class PadKeyImeService : InputMethodService() {
     }
 
     private fun openOrSwitchPanel(targetMode: PanelMode, initialSymbolTab: Int = 0) {
-        if (_uiState.value.composingRaw.isNotEmpty()) {
+        val keepChemComposing = targetMode == PanelMode.SYMBOL &&
+            ChemFormulaEngine.isChemModeRaw(_uiState.value.composingRaw)
+        if (_uiState.value.composingRaw.isNotEmpty() && !keepChemComposing) {
             commitRawComposing()
         }
         val settings = AppPrefs.settings.value
@@ -2718,6 +2761,12 @@ class PadKeyImeService : InputMethodService() {
             }
         } else {
             val settings = AppPrefs.settings.value
+            if (ChemFormulaEngine.isChemModeRaw(state.composingRaw) &&
+                ChemFormulaEngine.shouldAcceptChemChar(state.composingRaw, ch)
+            ) {
+                insertComposingChar(ch)
+                return
+            }
             if (settings.enableEnglishPrediction &&
                 !isEnglishPreferredField(currentInputEditorInfo) &&
                 (ch in 'a'..'z' || ch in 'A'..'Z' || (ch == '\'' && state.composingRaw.isNotEmpty()))
@@ -2820,9 +2869,29 @@ class PadKeyImeService : InputMethodService() {
         sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
     }
 
+    private fun insertComposingText(text: String) {
+        if (text.isEmpty()) return
+        val state = _uiState.value
+        if (state.composingRaw.length + text.length > 48) return
+        val cursor = state.composingCursor.coerceIn(0, state.composingRaw.length)
+        val next = state.composingRaw.substring(0, cursor) + text + state.composingRaw.substring(cursor)
+        updateComposing(next, cursor + text.length)
+    }
+
     private fun handleSoftText(text: String) {
         if (text.isEmpty()) return
         val state = _uiState.value
+        if (ChemFormulaEngine.isChemModeRaw(state.composingRaw)) {
+            val chemNorm = ChemFormulaEngine.normalizeChemInputText(text)
+            if (chemNorm != null) {
+                insertComposingText(chemNorm)
+                return
+            }
+        }
+        if (state.composingRaw.equals("v", ignoreCase = true) && text.equals("c", ignoreCase = true)) {
+            insertComposingText(text)
+            return
+        }
         if (state.composingRaw.isNotEmpty() && state.candidates.isNotEmpty()) {
             commitCandidateAt(state.selectedCandidateIndex, trailingPunct = text)
         } else {

@@ -37,6 +37,9 @@ object VModeEngine {
 
     fun shouldAcceptDigitOrMathKey(raw: String, ch: Char): Boolean {
         if (!raw.startsWith("v", ignoreCase = true)) return false
+        if (raw.equals("v", ignoreCase = true) && (ch == 'c' || ch == 'C')) {
+            return true
+        }
         if (ChemFormulaEngine.isChemModeRaw(raw)) {
             return ChemFormulaEngine.shouldAcceptChemChar(raw, ch)
         }

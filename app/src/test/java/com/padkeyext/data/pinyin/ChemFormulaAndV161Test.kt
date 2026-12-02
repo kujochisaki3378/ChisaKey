@@ -50,10 +50,32 @@ class ChemFormulaAndV161Test {
         assertEquals("↓", ChemFormulaEngine.query("vcv").first().text)
 
         // VModeEngine routes `vc...` cleanly and accepts formula characters
+        assertTrue(VModeEngine.shouldAcceptDigitOrMathKey("v", 'c'))
+        assertTrue(VModeEngine.shouldAcceptDigitOrMathKey("v", 'C'))
+        assertTrue(VModeEngine.shouldAcceptDigitOrMathKey("vc", 'N'))
         assertTrue(VModeEngine.shouldAcceptDigitOrMathKey("vch2so", '4'))
         assertTrue(VModeEngine.shouldAcceptDigitOrMathKey("vcso42", '-'))
         assertTrue(VModeEngine.shouldAcceptDigitOrMathKey("vco2", '^'))
         assertEquals("H₂SO₄", VModeEngine.query("vch2so4", emptyMap()).candidates.first().text)
+        assertEquals("NaOH", VModeEngine.query("vCnaoh", emptyMap()).candidates.first().text)
+    }
+
+    @Test
+    fun `vc works under shuangpin for pure-letter formulas and symbol panel normalization`() {
+        val xiaohe = com.padkeyext.data.prefs.PadKeySettings(shuangpinScheme = ShuangpinScheme.XIAOHE)
+        assertEquals("NaCl", PinyinEngine.queryAll("vcnacl", emptyMap(), xiaohe).candidates.first().text)
+        assertEquals("NaOH", PinyinEngine.queryAll("vcnaoh", emptyMap(), xiaohe).candidates.first().text)
+        assertEquals("HCl", PinyinEngine.queryAll("vchcl", emptyMap(), xiaohe).candidates.first().text)
+        assertEquals("H₂SO₄", PinyinEngine.queryAll("vch2so4", emptyMap(), xiaohe).candidates.first().text)
+
+        // Symbol panel & 123 operator normalization keeps `vc` mode uninterrupted
+        assertEquals("+", ChemFormulaEngine.normalizeChemInputText("＋"))
+        assertEquals("-", ChemFormulaEngine.normalizeChemInputText("－"))
+        assertEquals("->", ChemFormulaEngine.normalizeChemInputText("→"))
+        assertEquals("==", ChemFormulaEngine.normalizeChemInputText("⇌"))
+        assertEquals("^", ChemFormulaEngine.normalizeChemInputText("↑"))
+        assertEquals(".", ChemFormulaEngine.normalizeChemInputText("·"))
+        assertEquals(null, ChemFormulaEngine.normalizeChemInputText("你好"))
     }
 
     @Test

@@ -316,6 +316,32 @@ object ChemFormulaEngine {
         return ch in '0'..'9' || ch in "+-()[]=.^><*'" || ch in 'A'..'Z' || ch in 'a'..'z'
     }
 
+    /**
+     * Normalizes symbols tapped from 123 numpad, flick-up labels, or the Symbol Panel
+     * into ASCII chemical formula tokens so switching panels NEVER interrupts `vc` mode.
+     * Returns null if [text] is not a chemical formula character/operator.
+     */
+    fun normalizeChemInputText(text: String): String? {
+        if (text.isEmpty() || text.length > 4) return null
+        val mapped = when (text) {
+            "＋" -> "+"
+            "－", "—", "–" -> "-"
+            "（" -> "("
+            "）" -> ")"
+            "［", "【" -> "["
+            "］", "】" -> "]"
+            "。", "·", "・" -> "."
+            "＝" -> "="
+            "×" -> "*"
+            "→", "⟶", "⟹" -> "->"
+            "⇌", "⇄", "↔" -> "=="
+            "↑" -> "^"
+            "↓" -> "v"
+            else -> text
+        }
+        return if (mapped.isNotEmpty() && mapped.all { shouldAcceptChemChar("vc", it) }) mapped else null
+    }
+
     fun lookupPinyinCompounds(cleanPinyin: String, consumedLen: Int): List<ImeCandidate> {
         val entries = pinyinCompounds[cleanPinyin] ?: return emptyList()
         return entries.map { (formula, note) ->
