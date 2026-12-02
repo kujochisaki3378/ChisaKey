@@ -1,6 +1,7 @@
 package com.padkeyext.data.pinyin
 
 import com.padkeyext.data.prefs.AppPrefs
+import com.padkeyext.data.prefs.ChineseKeyLayout
 import com.padkeyext.data.prefs.PadKeySettings
 import kotlin.math.ln
 
@@ -11,10 +12,20 @@ data class T9QueryResult(
     val bestPinyin: String
 )
 
+data class CompactKeySpec(
+    val keyChar: Char,
+    val label: String,
+    val defaultSub: String,
+    val letters: String
+)
+
 /**
- * Zero-bloat offline Chinese T9 (九键拼音) decoder.
+ * Zero-bloat offline Chinese compact multi-letter Pinyin decoder supporting:
+ * - T9 9-key (`2`..`9`)
+ * - 14-key compact QWERTY (`QW`, `ER`, `TY`, `UI`, `OP` / `AS`, `DF`, `GH`, `JK`, `L` / `ZX`, `CV`, `BN`, `M`)
+ * - 18-key compact QWERTY (`QW`, `E`, `RT`, `Y`, `U`, `I`, `OP` / `A`, `SD`, `FG`, `H`, `JK`, `L` / `ZX`, `C`, `VB`, `N`, `M`)
  *
- * Uses the ~415 canonical Chinese syllables from [PinyinSegmenter] to build a live digit-to-syllable
+ * Uses the ~415 canonical Chinese syllables from [PinyinSegmenter] to build a live key-to-syllable
  * Lattice DAG over `0..n`, then scores multi-syllable words & full sentences directly against
  * mmap [PinyinDictIndex] + [PinyinBigramIndex] with Top-K Beam Search.
  *
@@ -24,13 +35,8 @@ object T9PinyinEngine {
 
     private const val LOG_CORPUS_TOTAL = 19.2
     private const val CHUNK_BOUNDARY_COST = 1.15
-    private const val BEAM_WIDTH = 28
-    private const val MAX_SPAN_CANDS = 6
-
-    private val charToDigitMap = IntArray(26).apply {
-        val mapping = "22233344455566677778889999"
-        for (i in 0 until 26) this[i] = mapping[i] - '0'
-    }
+    private const val BEAM_WIDTH = 32
+    private const val MAX_SPAN_CANDS = 10
 
     val digitLabels: Map<Char, String> = mapOf(
         '2' to "ABC",
@@ -43,53 +49,161 @@ object T9PinyinEngine {
         '9' to "WXYZ"
     )
 
-    private val digitToInitialChars: Map<Char, List<Char>> = mapOf(
-        '2' to listOf('b', 'c', 'a'),
-        '3' to listOf('d', 'f', 'e'),
-        '4' to listOf('g', 'h'),
-        '5' to listOf('j', 'k', 'l'),
-        '6' to listOf('m', 'n', 'o'),
-        '7' to listOf('s', 'r', 'p', 'q'),
-        '8' to listOf('t'),
-        '9' to listOf('w', 'y', 'z', 'x')
+    val layout14Rows: List<List<CompactKeySpec>> = listOf(
+        listOf(
+            CompactKeySpec('q', "QW", "1", "qw"),
+            CompactKeySpec('e', "ER", "2", "er"),
+            CompactKeySpec('t', "TY", "3", "ty"),
+            CompactKeySpec('u', "UI", "4", "ui"),
+            CompactKeySpec('o', "OP", "5", "op")
+        ),
+        listOf(
+            CompactKeySpec('a', "AS", "6", "as"),
+            CompactKeySpec('d', "DF", "7", "df"),
+            CompactKeySpec('g', "GH", "8", "gh"),
+            CompactKeySpec('j', "JK", "9", "jk"),
+            CompactKeySpec('l', "L", "0", "l")
+        ),
+        listOf(
+            CompactKeySpec('z', "ZX", "，", "zx"),
+            CompactKeySpec('c', "CV", "。", "cv"),
+            CompactKeySpec('b', "BN", "？", "bn"),
+            CompactKeySpec('m', "M", "！", "m")
+        )
     )
+
+    val layout18Rows: List<List<CompactKeySpec>> = listOf(
+        listOf(
+            CompactKeySpec('q', "QW", "1", "qw"),
+            CompactKeySpec('e', "E", "2", "e"),
+            CompactKeySpec('r', "RT", "3", "rt"),
+            CompactKeySpec('y', "Y", "4", "y"),
+            CompactKeySpec('u', "U", "5", "u"),
+            CompactKeySpec('i', "I", "6", "i"),
+            CompactKeySpec('o', "OP", "7", "op")
+        ),
+        listOf(
+            CompactKeySpec('a', "A", "8", "a"),
+            CompactKeySpec('s', "SD", "9", "sd"),
+            CompactKeySpec('f', "FG", "0", "fg"),
+            CompactKeySpec('h', "H", "，", "h"),
+            CompactKeySpec('j', "JK", "。", "jk"),
+            CompactKeySpec('l', "L", "？", "l")
+        ),
+        listOf(
+            CompactKeySpec('z', "ZX", "！", "zx"),
+            CompactKeySpec('c', "C", "：", "c"),
+            CompactKeySpec('v', "VB", "；", "vb"),
+            CompactKeySpec('n', "N", "、", "n"),
+            CompactKeySpec('m', "M", "…", "m")
+        )
+    )
+
+    private class CompactProfile(
+        val validKeyChars: Set<Char>,
+        val separatorChars: Set<Char>,
+        val charToKey: Map<Char, Char>,
+        val keyToInitials: Map<Char, List<Char>>
+    ) {
+        fun encodePinyin(pinyin: String): String {
+            val sb = StringBuilder(pinyin.length)
+            for (ch in pinyin) {
+                val c = ch.lowercaseChar()
+                val k = charToKey[c] ?: if (c in validKeyChars) c else null
+                if (k != null) sb.append(k)
+            }
+            return sb.toString()
+        }
+
+        val seqToSyllables: Map<String, List<String>> by lazy {
+            val map = HashMap<String, MutableList<String>>(360)
+            for (syl in PinyinSegmenter.allValidSyllables()) {
+                val encoded = encodePinyin(syl)
+                if (encoded.isNotEmpty()) {
+                    map.getOrPut(encoded) { ArrayList(3) }.add(syl)
+                }
+            }
+            map
+        }
+
+        val seqPrefixes: Set<String> by lazy {
+            val set = HashSet<String>(512)
+            for (key in seqToSyllables.keys) {
+                for (len in 1 until key.length) {
+                    set.add(key.substring(0, len))
+                }
+            }
+            set
+        }
+    }
+
+    private fun buildCompactProfileFromRows(rows: List<List<CompactKeySpec>>): CompactProfile {
+        val valid = LinkedHashSet<Char>()
+        val charMap = HashMap<Char, Char>(32)
+        val initMap = HashMap<Char, List<Char>>(24)
+        for (row in rows) {
+            for (spec in row) {
+                valid.add(spec.keyChar)
+                val inits = ArrayList<Char>(2)
+                for (c in spec.letters) {
+                    charMap[c] = spec.keyChar
+                    if (c != 'u' && c != 'v' && c != 'i') {
+                        inits.add(c)
+                    }
+                }
+                if (inits.isNotEmpty()) initMap[spec.keyChar] = inits
+            }
+        }
+        return CompactProfile(
+            validKeyChars = valid,
+            separatorChars = setOf('\''),
+            charToKey = charMap,
+            keyToInitials = initMap
+        )
+    }
+
+    private val t9Profile: CompactProfile by lazy {
+        val mapping = "22233344455566677778889999"
+        val charMap = HashMap<Char, Char>(26)
+        for (i in 0 until 26) {
+            charMap[('a'.code + i).toChar()] = mapping[i]
+        }
+        val inits = mapOf(
+            '2' to listOf('b', 'c', 'a'),
+            '3' to listOf('d', 'f', 'e'),
+            '4' to listOf('g', 'h'),
+            '5' to listOf('j', 'k', 'l'),
+            '6' to listOf('m', 'n', 'o'),
+            '7' to listOf('s', 'r', 'p', 'q'),
+            '8' to listOf('t'),
+            '9' to listOf('w', 'y', 'z', 'x')
+        )
+        CompactProfile(
+            validKeyChars = ('2'..'9').toSet(),
+            separatorChars = setOf('\'', '1'),
+            charToKey = charMap,
+            keyToInitials = inits
+        )
+    }
+
+    private val profile14: CompactProfile by lazy { buildCompactProfileFromRows(layout14Rows) }
+    private val profile18: CompactProfile by lazy { buildCompactProfileFromRows(layout18Rows) }
+
+    private fun profileFor(layout: ChineseKeyLayout): CompactProfile = when (layout) {
+        ChineseKeyLayout.COMPACT_14 -> profile14
+        ChineseKeyLayout.COMPACT_18 -> profile18
+        else -> t9Profile
+    }
 
     fun charToT9Digit(ch: Char): Char {
         val c = ch.lowercaseChar()
-        if (c in 'a'..'z') return ('0'.code + charToDigitMap[c - 'a']).toChar()
-        return if (c in '2'..'9') c else '0'
+        return t9Profile.charToKey[c] ?: if (c in '2'..'9') c else '0'
     }
 
-    fun pinyinToT9Digits(pinyin: String): String {
-        val sb = StringBuilder(pinyin.length)
-        for (ch in pinyin) {
-            val d = charToT9Digit(ch)
-            if (d in '2'..'9') sb.append(d)
-        }
-        return sb.toString()
-    }
+    fun pinyinToT9Digits(pinyin: String): String = t9Profile.encodePinyin(pinyin)
 
-    // Lazily built from PinyinSegmenter's canonical valid syllables (415 entries -> ~1ms, ~12KB RAM)
-    private val digitToSyllables: Map<String, List<String>> by lazy {
-        val map = HashMap<String, MutableList<String>>(320)
-        for (syl in PinyinSegmenter.allValidSyllables()) {
-            val digits = pinyinToT9Digits(syl)
-            if (digits.isNotEmpty()) {
-                map.getOrPut(digits) { ArrayList(3) }.add(syl)
-            }
-        }
-        map
-    }
-
-    private val digitPrefixes: Set<String> by lazy {
-        val set = HashSet<String>(512)
-        for (key in digitToSyllables.keys) {
-            for (len in 1 until key.length) {
-                set.add(key.substring(0, len))
-            }
-        }
-        set
-    }
+    fun pinyinToLayoutKeys(pinyin: String, layout: ChineseKeyLayout): String =
+        profileFor(layout).encodePinyin(pinyin)
 
     private data class T9Edge(
         val start: Int,
@@ -118,50 +232,71 @@ object T9PinyinEngine {
     }
 
     /**
-     * Decodes a T9 digit sequence [rawDigits] (digits `'2'..'9'`, optional `'\''` separators),
-     * optionally filtered by [lockedLeadingSyllable] (when user taps a syllable chip on the T9 sidebar).
+     * Decodes a T9 digit sequence [rawDigits] (digits `'2'..'9'`, optional `'\''` separators).
      */
     fun query(
         rawDigits: String,
         lockedLeadingSyllable: String? = null,
         settings: PadKeySettings = AppPrefs.settings.value,
         contextBeforeCursor: CharSequence? = null
+    ): T9QueryResult = queryForLayout(
+        rawKeys = rawDigits,
+        layout = ChineseKeyLayout.T9_9,
+        lockedLeadingSyllable = lockedLeadingSyllable,
+        settings = settings,
+        contextBeforeCursor = contextBeforeCursor
+    )
+
+    /**
+     * Decodes a compact-keyboard key sequence [rawKeys] for [layout] (9-key, 14-key, or 18-key).
+     */
+    fun queryForLayout(
+        rawKeys: String,
+        layout: ChineseKeyLayout,
+        lockedLeadingSyllable: String? = null,
+        settings: PadKeySettings = AppPrefs.settings.value,
+        contextBeforeCursor: CharSequence? = null
     ): T9QueryResult {
-        if (rawDigits.isEmpty()) {
+        if (rawKeys.isEmpty()) {
             return T9QueryResult(emptyList(), "", emptyList(), "")
         }
+        val profile = profileFor(layout)
 
-        // Normalize into clean digits + hard boundaries from explicit '\''
-        val cleanSb = StringBuilder(rawDigits.length)
-        val hardBoundariesList = ArrayList<Boolean>(rawDigits.length + 1)
+        // Normalize into clean key tokens + hard boundaries from explicit '\''
+        val cleanSb = StringBuilder(rawKeys.length)
+        val hardBoundariesList = ArrayList<Boolean>(rawKeys.length + 1)
         hardBoundariesList.add(true)
         var pendingBoundary = false
-        for (ch in rawDigits) {
-            if (ch == '\'' || ch == '1') {
+        for (ch in rawKeys) {
+            val c = ch.lowercaseChar()
+            if (c in profile.separatorChars) {
                 if (cleanSb.isNotEmpty()) pendingBoundary = true
-            } else if (ch in '2'..'9') {
-                if (cleanSb.isNotEmpty()) hardBoundariesList.add(pendingBoundary)
-                pendingBoundary = false
-                cleanSb.append(ch)
+            } else {
+                val mapped = profile.charToKey[c] ?: if (c in profile.validKeyChars) c else null
+                if (mapped != null) {
+                    if (cleanSb.isNotEmpty()) hardBoundariesList.add(pendingBoundary)
+                    pendingBoundary = false
+                    cleanSb.append(mapped)
+                }
             }
         }
         hardBoundariesList.add(true)
-        val digits = cleanSb.toString()
-        val n = digits.length
+        val seq = cleanSb.toString()
+        val n = seq.length
         if (n == 0) {
             return T9QueryResult(emptyList(), "", emptyList(), "")
         }
         val hardBoundaries = BooleanArray(n + 1) { idx -> hardBoundariesList.getOrElse(idx) { false } }
 
-        // 1. Collect leading syllable filter options for the T9 left sidebar
+        // 1. Collect leading syllable filter options
         val leadingOptions = ArrayList<Pair<String, Int>>(16)
         val seenLeading = HashSet<String>(16)
         val maxLead = minOf(6, n)
         for (len in maxLead downTo 1) {
             val crossesHard = (1 until len).any { hardBoundaries[it] }
             if (crossesHard) continue
-            val sub = digits.substring(0, len)
-            val syls = digitToSyllables[sub] ?: continue
+            val sub = seq.substring(0, len)
+            val syls = profile.seqToSyllables[sub] ?: continue
             for (syl in syls) {
                 if (seenLeading.add(syl)) {
                     leadingOptions.add(syl to syllableBaseWeight(syl))
@@ -171,7 +306,7 @@ object T9PinyinEngine {
         leadingOptions.sortWith(compareByDescending<Pair<String, Int>> { it.first.length == n }.thenByDescending { it.second })
         val syllableChips = leadingOptions.map { it.first }.take(12)
 
-        // 2. Build T9 Syllable Lattice over 0..n
+        // 2. Build Syllable Lattice over 0..n
         val edgesFrom = Array<MutableList<T9Edge>>(n) { ArrayList(6) }
         for (i in 0 until n) {
             val maxSpan = minOf(6, n - i)
@@ -179,8 +314,8 @@ object T9PinyinEngine {
                 val end = i + len
                 val crossesHard = (i + 1 until end).any { hardBoundaries[it] }
                 if (crossesHard) continue
-                val sub = digits.substring(i, end)
-                val syls = digitToSyllables[sub]
+                val sub = seq.substring(i, end)
+                val syls = profile.seqToSyllables[sub]
                 if (syls != null) {
                     val ordered = syls.sortedByDescending { syllableBaseWeight(it) }.take(5)
                     for (syl in ordered) {
@@ -189,8 +324,7 @@ object T9PinyinEngine {
                     }
                 }
             }
-            // Add single-digit initial consonant edges for T9 abbreviation & fallback
-            val inits = digitToInitialChars[digits[i]].orEmpty()
+            val inits = profile.keyToInitials[seq[i]].orEmpty()
             for (initCh in inits) {
                 if (i == 0 && lockedLeadingSyllable != null && !lockedLeadingSyllable.startsWith(initCh)) continue
                 edgesFrom[i].add(T9Edge(i, i + 1, initCh.toString(), isFull = false, isInitial = true))
@@ -204,28 +338,42 @@ object T9PinyinEngine {
         val dfsAcc = ArrayList<T9Edge>(4)
         val perEndBest = HashMap<Int, HashMap<String, Pair<Double, String>>>(16)
 
-        fun collectPaths(pos: Int, depth: Int, abbrUsed: Int) {
-            if (pathBuf.size >= 44) return
+        fun collectFullPaths(pos: Int, depth: Int) {
+            if (pathBuf.size >= 120) return
             if (depth > 0) pathBuf.add(ArrayList(dfsAcc))
             if (depth >= 4 || pos >= n) return
-            // Full edges first, then initial edges
-            for (pass in 0..1) {
-                for (edge in edgesFrom[pos]) {
-                    if ((pass == 0 && !edge.isFull) || (pass == 1 && edge.isFull)) continue
-                    val nextAbbr = abbrUsed + if (edge.isInitial) 1 else 0
-                    // Allow initial-only paths up to length 4 for T9 abbr (e.g. "94" -> 中国/什么)
-                    if (edge.isInitial && n > 6 && nextAbbr > 2) continue
-                    dfsAcc.add(edge)
-                    collectPaths(edge.end, depth + 1, nextAbbr)
-                    dfsAcc.removeAt(dfsAcc.lastIndex)
-                }
+            for (edge in edgesFrom[pos]) {
+                if (!edge.isFull) continue
+                dfsAcc.add(edge)
+                collectFullPaths(edge.end, depth + 1)
+                dfsAcc.removeAt(dfsAcc.lastIndex)
+            }
+        }
+
+        fun collectInitialPaths(pos: Int, depth: Int) {
+            if (pathBuf.size >= 160) return
+            if (depth > 0) pathBuf.add(ArrayList(dfsAcc))
+            if (depth >= 4 || pos >= n) return
+            for (edge in edgesFrom[pos]) {
+                if (!edge.isInitial) continue
+                dfsAcc.add(edge)
+                collectInitialPaths(edge.end, depth + 1)
+                dfsAcc.removeAt(dfsAcc.lastIndex)
             }
         }
 
         for (i in 0 until n) {
             pathBuf.clear()
             dfsAcc.clear()
-            collectPaths(i, 0, 0)
+            collectFullPaths(i, 0)
+            if (i == 0 && n <= 4) {
+                dfsAcc.clear()
+                collectInitialPaths(i, 0)
+            } else if (i == n - 1) {
+                for (edge in edgesFrom[i]) {
+                    if (edge.isInitial) pathBuf.add(listOf(edge))
+                }
+            }
             if (pathBuf.isEmpty()) continue
 
             perEndBest.clear()
@@ -257,14 +405,12 @@ object T9PinyinEngine {
                             record(end, dw.word, pyJoined, sc)
                         }
                 } else if (allInit && len in 2..4 && i == 0 && end == n) {
-                    // T9 pure initial abbreviation (e.g. "94" -> "zg" -> 中国)
                     val abbr = buildString(len) { path.forEach { append(it.syllable[0]) } }
                     PinyinDictIndex.lookupAbbr(abbr).take(4).forEach { dw ->
                         val sc = ln(dw.weight.toDouble() + 1.0) - LOG_CORPUS_TOTAL - CHUNK_BOUNDARY_COST - 2.2
                         record(end, dw.word, pyJoined, sc)
                     }
                 } else if (len == 1 && path[0].isInitial && end == n) {
-                    // Trailing single-digit prefix fallback
                     PinyinDictIndex.lookupInitialSingleChars(path[0].syllable[0], limit = 3).forEach { dw ->
                         val sc = ln(dw.weight.toDouble() + 1.0) - LOG_CORPUS_TOTAL - CHUNK_BOUNDARY_COST - 3.4
                         record(end, dw.word, pyJoined, sc)
@@ -344,37 +490,37 @@ object T9PinyinEngine {
         val bestPinyin = finalBeam.firstOrNull()?.pinyinPath
             ?: lockedLeadingSyllable
             ?: syllableChips.firstOrNull()
-            ?: digits
+            ?: seq
 
         for (st in finalBeam.take(18)) {
-            if (st.text.isNotEmpty()) addCand(st.text, rawDigits.length)
+            if (st.text.isNotEmpty()) addCand(st.text, rawKeys.length)
         }
 
-        // Also enrich with full single-syllable & leading-syllable candidates so user can pick partial chars/words
+        // Enrich with leading-syllable single-char candidates so user can pick partial chars/words
         val leadSylsToExpand = if (lockedLeadingSyllable != null) {
             listOf(lockedLeadingSyllable)
         } else {
             syllableChips.take(4)
         }
         for (syl in leadSylsToExpand) {
-            val consumedDigits = syl.length
-            val consumedRaw = rawLenForCleanDigits(rawDigits, consumedDigits)
+            val consumedTokens = syl.length
+            val consumedRaw = rawLenForCleanTokens(rawKeys, consumedTokens, profile)
             PinyinDictIndex.lookupFull(syl).take(18).forEach { dw ->
                 if (dw.syllableCount == 1) addCand(dw.word, consumedRaw)
             }
         }
 
-        // Incomplete prefix fallback when no full beam hit (e.g. typing "946" for "zhong")
-        if (out.isEmpty() && digits in digitPrefixes) {
-            val matchedSyls = digitToSyllables.entries
+        // Incomplete prefix fallback when no full beam hit
+        if (out.isEmpty() && seq in profile.seqPrefixes) {
+            val matchedSyls = profile.seqToSyllables.entries
                 .asSequence()
-                .filter { it.key.startsWith(digits) }
+                .filter { it.key.startsWith(seq) }
                 .flatMap { it.value.asSequence() }
                 .take(4)
                 .toList()
             for (syl in matchedSyls) {
                 PinyinDictIndex.lookupFull(syl).take(6).forEach { dw ->
-                    if (dw.syllableCount == 1) addCand(dw.word, rawDigits.length)
+                    if (dw.syllableCount == 1) addCand(dw.word, rawKeys.length)
                 }
             }
         }
@@ -387,18 +533,19 @@ object T9PinyinEngine {
         )
     }
 
-    private fun rawLenForCleanDigits(rawDigits: String, targetDigitCount: Int): Int {
+    private fun rawLenForCleanTokens(rawKeys: String, targetCount: Int, profile: CompactProfile): Int {
         var seen = 0
-        for (i in rawDigits.indices) {
-            if (rawDigits[i] in '2'..'9') {
+        for (i in rawKeys.indices) {
+            val c = rawKeys[i].lowercaseChar()
+            if (c in profile.charToKey || c in profile.validKeyChars) {
                 seen++
-                if (seen >= targetDigitCount) {
+                if (seen >= targetCount) {
                     var end = i + 1
-                    while (end < rawDigits.length && (rawDigits[end] == '\'' || rawDigits[end] == '1')) end++
+                    while (end < rawKeys.length && rawKeys[end].lowercaseChar() in profile.separatorChars) end++
                     return end
                 }
             }
         }
-        return rawDigits.length
+        return rawKeys.length
     }
 }

@@ -22,7 +22,8 @@ data class ImeCandidate(
     val isRadical: Boolean = false,
     val isCloud: Boolean = false,
     val commitText: String = text,
-    val isSymbol: Boolean = false
+    val isSymbol: Boolean = false,
+    val replaceBeforeCount: Int = 0
 )
 
 data class ComposingDisplayInfo(
@@ -423,19 +424,23 @@ object PinyinEngine {
         if (rawInput.isEmpty()) {
             return PinyinQueryResult(emptyList(), ComposingDisplayInfo(""), "")
         }
-        if (rawInput.startsWith("v", ignoreCase = true)) {
+        val isShuangpin = settings.shuangpinScheme != ShuangpinScheme.OFF
+        val isExplicitVMode = rawInput.startsWith("v", ignoreCase = true) &&
+            (!isShuangpin || (rawInput.length >= 2 && rawInput[1].isDigit()) ||
+                (ChemFormulaEngine.isChemModeRaw(rawInput) && rawInput.length >= 3 && rawInput.substring(2).any { !it.isLetter() }))
+        if (isExplicitVMode) {
             return VModeEngine.query(rawInput, symbolUsage, now)
         }
         if (isUrlOrEmailRaw(rawInput)) {
             val cand = ImeCandidate(text = rawInput, annotation = "直出", consumedLength = rawInput.length)
             return PinyinQueryResult(listOf(cand), ComposingDisplayInfo(rawInput), "")
         }
-        if (rawInput.startsWith("u") && rawInput.length >= 2) {
+        if (!isShuangpin && rawInput.startsWith("u") && rawInput.length >= 2) {
             val candidates = queryRadicalCandidates(rawInput, symbolUsage, now)
             return PinyinQueryResult(candidates, ComposingDisplayInfo(rawInput), "")
         }
         // Double Pinyin (双拼) transparent expansion into canonical full pinyin
-        if (settings.shuangpinScheme != ShuangpinScheme.OFF) {
+        if (isShuangpin) {
             val sp = ShuangpinEngine.decode(rawInput, settings.shuangpinScheme)
             val spClean = sp.fullPinyin.lowercase().replace("'", "")
             if (spClean.isEmpty()) {
@@ -478,6 +483,10 @@ object PinyinEngine {
         contextBeforeCursor: CharSequence? = null
     ): List<ImeCandidate> {
         if (rawInput.isEmpty()) return emptyList()
+        val isShuangpin = settings.shuangpinScheme != ShuangpinScheme.OFF
+        if (isShuangpin) {
+            return queryAll(rawInput, symbolUsage, settings, now, contextBeforeCursor).candidates
+        }
         if (rawInput.startsWith("v", ignoreCase = true)) {
             return VModeEngine.query(rawInput, symbolUsage, now).candidates
         }
@@ -487,9 +496,6 @@ object PinyinEngine {
         if (rawInput.startsWith("u") && rawInput.length >= 2) {
             return queryRadicalCandidates(rawInput, symbolUsage, now)
         }
-        if (settings.shuangpinScheme != ShuangpinScheme.OFF) {
-            return queryAll(rawInput, symbolUsage, settings, now, contextBeforeCursor).candidates
-        }
         val clean = rawInput.lowercase().replace("'", "")
         if (clean.isEmpty()) return emptyList()
         val contextWord = PinyinBigramIndex.extractContextWord(contextBeforeCursor)
@@ -498,29 +504,102 @@ object PinyinEngine {
     }
 
     /**
-     * Generates homophone correction candidates immediately after deleting a Chinese character
-     * (e.g. deleting `'的'` surfaces `'得'`, `'地'`, `'德'`, ... reranked by [textBeforeCursor] Bigram context).
+     * Generates post-delete replacement candidates immediately after deleting a Chinese character.
+     * Supports BOTH:
+     * 1) Multi-char segmented/whole-word replacement when deleting at the tail of a recently committed
+     *    multi-char phrase (e.g. deleted `'实'` from `'事实'` -> offers `'试试'`, `'实施'` with
+     *    `replaceBeforeCount = 1`, plus segmented prefix/tail alternatives).
+     * 2) Single-char homophone correction (e.g. deleting `'的'` -> `'得'`, `'地'`, `'德'`),
+     *    reranked by [textBeforeCursor] Bigram context.
      */
     fun queryPostDeleteCorrections(
         deletedChar: Char,
         textBeforeCursor: CharSequence? = null,
-        limit: Int = 18
+        limit: Int = 18,
+        recentWord: String = "",
+        recentPinyinCode: String = "",
+        settings: PadKeySettings = AppPrefs.settings.value
     ): List<ImeCandidate> {
-        val homophones = PinyinDictIndex.lookupHomophonesForChar(deletedChar, excludeSelf = true, limit = limit * 2)
-        if (homophones.isEmpty()) return emptyList()
+        val out = ArrayList<ImeCandidate>(limit)
+        val seen = HashSet<String>(limit * 2)
         val ctx = PinyinBigramIndex.extractContextWord(textBeforeCursor)
-        val ranked = homophones.map { dw ->
-            val base = ln(dw.weight.toDouble() + 1.0)
-            val bg = if (ctx.isNotEmpty()) PinyinBigramIndex.bigramBonus(ctx, dw.word) * 1.45 else 0.0
-            dw to (base + bg)
-        }.sortedByDescending { it.second }
-        return ranked.take(limit).map { (dw, _) ->
-            ImeCandidate(
-                text = dw.word,
-                commitText = dw.word,
-                consumedLength = 0
-            )
+
+        // 1. Multi-char phrase & segmented replacement candidates (replaceBeforeCount = remaining chars of recentWord)
+        if (recentWord.length >= 2 && recentPinyinCode.isNotEmpty() && recentWord.last() == deletedChar) {
+            val remainingPrefix = recentWord.dropLast(1)
+            val remainingLen = remainingPrefix.length
+            val prefixStillPresent = textBeforeCursor != null && textBeforeCursor.endsWith(remainingPrefix)
+            if (prefixStillPresent) {
+                val cleanCode = recentPinyinCode.lowercase().replace("'", "")
+                val multiCands = queryAll(
+                    rawInput = cleanCode,
+                    symbolUsage = emptyMap(),
+                    settings = settings,
+                    contextBeforeCursor = textBeforeCursor.subSequence(0, (textBeforeCursor.length - remainingLen).coerceAtLeast(0))
+                ).candidates
+
+                // Whole-word replacements with the same pinyin (excluding the word user just started deleting)
+                for (cand in multiCands) {
+                    if (out.size >= (limit * 2) / 3) break
+                    if (cand.commitText.length >= 2 && cand.commitText != recentWord && seen.add(cand.commitText)) {
+                        out.add(
+                            ImeCandidate(
+                                text = cand.commitText,
+                                commitText = cand.commitText,
+                                consumedLength = 0,
+                                replaceBeforeCount = remainingLen
+                            )
+                        )
+                    }
+                }
+
+                // Segmented prefix alternatives for 3+ char words (e.g., last 2 chars or first 2 chars)
+                if (recentWord.length >= 3) {
+                    val segs = PinyinSegmenter.segment(cleanCode)
+                    if (segs.size == recentWord.length) {
+                        val tailCode = segs.takeLast(2).joinToString("")
+                        val tailWord = recentWord.takeLast(2)
+                        for (dw in PinyinDictIndex.lookupFull(tailCode).take(6)) {
+                            if (out.size >= limit - 4) break
+                            if (dw.word != tailWord && dw.word.length == 2 && seen.add(dw.word)) {
+                                out.add(
+                                    ImeCandidate(
+                                        text = dw.word,
+                                        commitText = dw.word,
+                                        consumedLength = 0,
+                                        replaceBeforeCount = 1
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
+
+        // 2. Single-char homophone replacements (appended directly at cursor, replaceBeforeCount = 0)
+        val homophones = PinyinDictIndex.lookupHomophonesForChar(deletedChar, excludeSelf = true, limit = limit * 2)
+        if (homophones.isNotEmpty()) {
+            val ranked = homophones.map { dw ->
+                val base = ln(dw.weight.toDouble() + 1.0)
+                val bg = if (ctx.isNotEmpty()) PinyinBigramIndex.bigramBonus(ctx, dw.word) * 1.45 else 0.0
+                dw to (base + bg)
+            }.sortedByDescending { it.second }
+            for ((dw, _) in ranked) {
+                if (out.size >= limit) break
+                if (seen.add(dw.word)) {
+                    out.add(
+                        ImeCandidate(
+                            text = dw.word,
+                            commitText = dw.word,
+                            consumedLength = 0,
+                            replaceBeforeCount = 0
+                        )
+                    )
+                }
+            }
+        }
+        return out
     }
 
     /**
@@ -682,6 +761,15 @@ object PinyinEngine {
                                 annotation = if (uw.isCustom) "自定" else "",
                                 consumedLength = rawInput.length,
                                 isFromUserDict = true
+                            ) to sc
+                        )
+                    }
+                    ExtensionDictManager.lookup(fuzzyCode).forEach { (extWord, extWeight) ->
+                        val sc = dictChunkScore(extWeight, totalPenalty + 0.35, exactMultiSyllableBonus = syllables.size >= 2)
+                        scoredFull.add(
+                            ImeCandidate(
+                                text = extWord,
+                                consumedLength = rawInput.length
                             ) to sc
                         )
                     }
@@ -853,6 +941,20 @@ object PinyinEngine {
             }
             if (out.size > 160) {
                 out.subList(160, out.size).clear()
+            }
+        }
+
+        // 8b. Optional chemical compound pinyin-to-formula assist (e.g. `liusuan` -> `H₂SO₄`)
+        if (settings.enableChemPinyinSuggest && clean.length >= 3) {
+            val chemHits = ChemFormulaEngine.lookupPinyinCompounds(clean, rawInput.length)
+            if (chemHits.isNotEmpty()) {
+                var insertIdx = minOf(1, out.size)
+                for (chem in chemHits.take(2)) {
+                    if (seen.add(chem.text)) {
+                        out.add(insertIdx, chem)
+                        insertIdx++
+                    }
+                }
             }
         }
 

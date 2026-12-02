@@ -3,6 +3,7 @@ package com.padkeyext.ime
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Rect
@@ -53,11 +54,16 @@ import com.padkeyext.data.pinyin.T9PinyinEngine
 import com.padkeyext.data.pinyin.VModeEngine
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.CandidatePositionMode
+import com.padkeyext.data.prefs.ChineseKeyLayout
+import com.padkeyext.data.prefs.HwSoftKeyboardPolicy
 import com.padkeyext.data.prefs.InputLanguage
+import com.padkeyext.data.prefs.PostDeleteMode
 import com.padkeyext.data.symbol.CustomLexiconStore
+import com.padkeyext.data.symbol.CustomSymbolRecord
 import com.padkeyext.data.symbol.RadicalDictIndex
 import com.padkeyext.data.symbol.SymbolAssetsIndex
 import com.padkeyext.data.symbol.SymbolRepository
+import com.padkeyext.ui.MainActivity
 import com.padkeyext.model.ClipPreviewItem
 import com.padkeyext.model.OverlayUiState
 import com.padkeyext.model.PanelMode
@@ -202,6 +208,37 @@ class PadKeyImeService : InputMethodService() {
                 closePanel()
             }
         },
+        onQuickAddCustomSymbol = { rawText, isKaomoji ->
+            val clean = rawText.trim()
+            if (clean.isNotEmpty()) {
+                val trigger = "zdy${(System.currentTimeMillis() % 10000)}"
+                val rec = CustomSymbolRecord(
+                    symbol = clean,
+                    name = clean.take(8),
+                    triggers = listOf(trigger, "fav")
+                )
+                if (isKaomoji) {
+                    CustomLexiconStore.upsertCustomKaomoji(rec)
+                    updateSymbolFilter("", SymbolRepository.CAT_KAOMOJI)
+                    Toast.makeText(this, "已收藏到颜文字", Toast.LENGTH_SHORT).show()
+                } else {
+                    CustomLexiconStore.upsertCustomSymbol(rec)
+                    updateSymbolFilter("", SymbolRepository.CAT_MATH)
+                    Toast.makeText(this, "已收藏到常用符号", Toast.LENGTH_SHORT).show()
+                }
+            }
+        },
+        onOpenLexiconSettings = {
+            closePanel()
+            try {
+                val intent = Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    putExtra(MainActivity.EXTRA_START_PAGE, "lexicon")
+                }
+                startActivity(intent)
+            } catch (_: Exception) {
+            }
+        },
         onDragMove = { dxPx, dyPx ->
             overlayWindowManager.moveBy(dxPx, dyPx)
         },
@@ -266,6 +303,9 @@ class PadKeyImeService : InputMethodService() {
         _isImeRunning.value = true
         AppPrefs.init(applicationContext)
         CustomLexiconStore.init(applicationContext)
+        serviceScope.launch(Dispatchers.IO) {
+            com.padkeyext.data.pinyin.ExtensionDictManager.init(applicationContext)
+        }
         lifecycleOwner.onCreate()
         lifecycleOwner.onResume()
 
@@ -510,6 +550,7 @@ class PadKeyImeService : InputMethodService() {
                         },
                         onToggleIdleExpanded = { toggleIdleExpanded() },
                         onTogglePositionMode = { togglePositionMode() },
+                        onSummonSoftKeyboard = { summonSoftKeyboardFromHw() },
                         onSoftChar = { ch -> handleSoftChar(ch) },
                         onSoftText = { text -> handleSoftText(text) },
                         onSoftPairSymbol = { sym -> handleSoftPairSymbol(sym) },
@@ -540,7 +581,7 @@ class PadKeyImeService : InputMethodService() {
                         onT9Clear = { resetComposingOnly() },
                         onToggleT9 = {
                             resetComposingOnly()
-                            AppPrefs.setEnableChineseT9(!AppPrefs.settings.value.enableChineseT9)
+                            AppPrefs.cycleChineseKeyLayout()
                         }
                     )
                 }
@@ -566,7 +607,11 @@ class PadKeyImeService : InputMethodService() {
         if (!hasHwKb && isEditableFieldActive && settings.autoSwitchImeWhenNoHardwareKeyboard) {
             if (trySwitchImeOnDetach()) return
         }
-        val showSoft = !hasHwKb && isEditableFieldActive && !settings.autoSwitchImeWhenNoHardwareKeyboard
+        val nowMs = System.currentTimeMillis()
+        if (!restarting && (nowMs - lastHwKeyTimeMs) > 4_000L) {
+            hwKeyboardActivelyTyping = false
+        }
+        val showSoft = computeShouldShowSoftKeyboard(hasHwKb, settings)
         val autoEnglish = isEnglishPreferredField(attribute)
         val isNumeric = isNumericOnlyField(attribute)
         val isPassword = isPasswordField(attribute)
@@ -737,22 +782,30 @@ class PadKeyImeService : InputMethodService() {
                             onOpenSymbol = { togglePanelFromBar(PanelMode.SYMBOL) },
                             onSwitchIme = { showImePicker() },
                             onToggleIdleExpanded = { toggleIdleExpanded() },
-                            onTogglePositionMode = { togglePositionMode() }
+                            onTogglePositionMode = { togglePositionMode() },
+                            onSummonSoftKeyboard = { summonSoftKeyboardFromHw() }
                         )
                     }
                 },
                 drawerContent = {
                     val liveState by _uiState.collectAsState()
                     val drawerVisible by floatingImeBarManager.drawerAnimVisible.collectAsState()
-                    IdleDrawerContent(
-                        visible = drawerVisible,
-                        state = liveState,
-                        onOpenClipboard = { togglePanelFromBar(PanelMode.CLIPBOARD) },
-                        onOpenSymbol = { togglePanelFromBar(PanelMode.SYMBOL) },
-                        onTogglePositionMode = { togglePositionMode() },
-                        onToggleJapaneseMode = { toggleJapaneseMode() },
-                        onSwitchIme = { showImePicker() }
-                    )
+                    Box(
+                        modifier = Modifier.onSizeChanged { sz ->
+                            floatingImeBarManager.onDrawerMeasured(sz.width, sz.height)
+                        }
+                    ) {
+                        IdleDrawerContent(
+                            visible = drawerVisible,
+                            state = liveState,
+                            onOpenClipboard = { togglePanelFromBar(PanelMode.CLIPBOARD) },
+                            onOpenSymbol = { togglePanelFromBar(PanelMode.SYMBOL) },
+                            onTogglePositionMode = { togglePositionMode() },
+                            onToggleJapaneseMode = { toggleJapaneseMode() },
+                            onSummonSoftKeyboard = { summonSoftKeyboardFromHw() },
+                            onSwitchIme = { showImePicker() }
+                        )
+                    }
                 },
                 composingContent = {
                     val liveState by _uiState.collectAsState()
@@ -795,6 +848,25 @@ class PadKeyImeService : InputMethodService() {
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         val currentState = _uiState.value
         val settings = AppPrefs.settings.value
+
+        // Real physical keyboard keystroke detected: auto-collapse soft keyboard into sleek HW bar
+        // under SMART_ON_DEMAND policy (CyIME-inspired lazy hardware keyboard mode).
+        if (event.device != null && !event.device.isVirtual &&
+            keyCode != KeyEvent.KEYCODE_BACK &&
+            keyCode != KeyEvent.KEYCODE_VOLUME_UP &&
+            keyCode != KeyEvent.KEYCODE_VOLUME_DOWN
+        ) {
+            lastHwKeyTimeMs = System.currentTimeMillis()
+            if (!hwKeyboardActivelyTyping || manualSoftSummoned) {
+                hwKeyboardActivelyTyping = true
+                manualSoftSummoned = false
+                if (settings.hwSoftKeyboardPolicy == HwSoftKeyboardPolicy.SMART_ON_DEMAND &&
+                    currentState.showSoftKeyboard
+                ) {
+                    refreshHardwareKeyboardState()
+                }
+            }
+        }
 
         if (keyCode == KeyEvent.KEYCODE_SHIFT_LEFT || keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT) {
             if (event.repeatCount == 0 && !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed) {
@@ -929,7 +1001,11 @@ class PadKeyImeService : InputMethodService() {
             if (keyCode == KeyEvent.KEYCODE_DEL && !event.isShiftPressed && event.repeatCount == 0 &&
                 idleState.inputLanguage == InputLanguage.CHINESE && !idleState.isPasswordField
             ) {
-                prepareIdleBackspaceCorrection(sendSoftDel = false)
+                val handledDirectly = prepareIdleBackspaceCorrection(sendSoftDel = false)
+                if (handledDirectly) {
+                    swallowedKeyCodes.add(keyCode)
+                    return true
+                }
                 return super.onKeyDown(keyCode, event)
             }
             if (idleState.candidates.isNotEmpty() &&
@@ -1379,10 +1455,19 @@ class PadKeyImeService : InputMethodService() {
         when (lang) {
             InputLanguage.CHINESE -> {
                 val ctxBefore = if (!currentState.isPasswordField) readContextBeforeCursor() else null
+                val activeLayout = settings.effectiveChineseKeyLayout()
                 val isT9Input = raw.isNotEmpty() && raw[0] in '2'..'9'
-                if (isT9Input) {
-                    val t9Res = T9PinyinEngine.query(
-                        rawDigits = raw,
+                val isCompactAlphaLayout = currentState.showSoftKeyboard &&
+                    (activeLayout == ChineseKeyLayout.COMPACT_14 || activeLayout == ChineseKeyLayout.COMPACT_18) &&
+                    raw.isNotEmpty() &&
+                    !raw.startsWith("u") &&
+                    !raw.startsWith("v", ignoreCase = true) &&
+                    !PinyinEngine.isUrlOrEmailRaw(raw)
+                if (isT9Input || isCompactAlphaLayout) {
+                    val targetLayout = if (isT9Input) ChineseKeyLayout.T9_9 else activeLayout
+                    val t9Res = T9PinyinEngine.queryForLayout(
+                        rawKeys = raw,
+                        layout = targetLayout,
                         lockedLeadingSyllable = lockedT9Syllable,
                         settings = settings,
                         contextBeforeCursor = ctxBefore
@@ -1576,7 +1661,8 @@ class PadKeyImeService : InputMethodService() {
 
     private fun showNextWordPredictions(contextText: CharSequence?) {
         val st = _uiState.value
-        if (!AppPrefs.settings.value.enableNextWordPrediction ||
+        val settings = AppPrefs.settings.value
+        if (!settings.effectiveNextWordPrediction(isSoft = st.showSoftKeyboard) ||
             st.inputLanguage != InputLanguage.CHINESE ||
             st.isPasswordField ||
             st.composingRaw.isNotEmpty()
@@ -1597,10 +1683,17 @@ class PadKeyImeService : InputMethodService() {
         }
     }
 
-    private fun prepareIdleBackspaceCorrection(sendSoftDel: Boolean) {
+    /**
+     * Handles idle Chinese backspace for both soft and hardware keyboards.
+     * Returns `true` if this method already performed the text deletion directly (e.g., Scheme A
+     * single-initial restore or RESTORE_PINYIN whole-word undo), so hardware `onKeyDown` should
+     * consume `KEYCODE_DEL` instead of deleting a second time.
+     */
+    private fun prepareIdleBackspaceCorrection(sendSoftDel: Boolean): Boolean {
         val st = _uiState.value
         val settings = AppPrefs.settings.value
-        val before = if (!st.isPasswordField) readContextBeforeCursor(12) else null
+        val delMode = settings.effectivePostDeleteMode(isSoft = sendSoftDel)
+        val before = if (!st.isPasswordField) readContextBeforeCursor(16) else null
         val now = System.currentTimeMillis()
         val isDeletingRecentCommit = lastCommittedWord.isNotEmpty() &&
             (now - lastCommittedAtMs) <= 8_000L &&
@@ -1611,10 +1704,35 @@ class PadKeyImeService : InputMethodService() {
             PinyinEngine.recordBackspaceDemotion(lastCommittedPinyinCode, lastCommittedWord, now)
         }
 
-        // Within 3.5s of committing a multi-char Chinese word via soft keyboard backspace:
-        // undo the whole word back into composingRaw with the rejected word demoted!
-        if (sendSoftDel &&
-            settings.enablePostDeleteCorrection &&
+        if (delMode == PostDeleteMode.OFF) {
+            if (sendSoftDel) sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            clearIdleSuggestions()
+            return sendSoftDel
+        }
+
+        // Scheme A: If user just accidentally committed a single Chinese char from a 1-letter initial
+        // (e.g. typed `l` and picked `乐`, actually wanted `lai`), deleting it restores `l` directly
+        // into composingRaw with `乐` demoted so user can keep typing `ai` -> `lai` immediately!
+        if (isDeletingRecentCommit &&
+            lastCommittedWord.length == 1 &&
+            lastCommittedPinyinCode.length == 1 &&
+            lastCommittedPinyinCode[0] in 'a'..'z' &&
+            (now - lastCommittedAtMs) <= 4_500L &&
+            st.inputLanguage == InputLanguage.CHINESE &&
+            !st.isPasswordField
+        ) {
+            val restoreInitial = lastCommittedPinyinCode
+            lastCommittedWord = ""
+            lastCommittedPinyinCode = ""
+            lastCommittedAtMs = 0L
+            currentInputConnection?.deleteSurroundingText(1, 0)
+            updateComposing(restoreInitial, restoreInitial.length)
+            return true
+        }
+
+        // Explicit RESTORE_PINYIN mode: within 3.5s of committing a multi-char Chinese word,
+        // undo the whole word back into composingRaw with the rejected word demoted.
+        if (delMode == PostDeleteMode.RESTORE_PINYIN &&
             isDeletingRecentCommit &&
             lastCommittedWord.length >= 2 &&
             lastCommittedPinyinCode.isNotEmpty() &&
@@ -1629,29 +1747,35 @@ class PadKeyImeService : InputMethodService() {
             lastCommittedAtMs = 0L
             currentInputConnection?.deleteSurroundingText(wordLen, 0)
             updateComposing(restoreCode, restoreCode.length)
-            return
+            return true
         }
 
         if (sendSoftDel) {
             sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
         }
 
-        if (!settings.enablePostDeleteCorrection ||
-            st.inputLanguage != InputLanguage.CHINESE ||
+        if (st.inputLanguage != InputLanguage.CHINESE ||
             st.isPasswordField ||
             before.isNullOrEmpty()
         ) {
             clearIdleSuggestions()
-            return
+            return sendSoftDel
         }
         val deletedChar = before[before.length - 1]
         val isCjk = deletedChar.code in 0x4E00..0x9FFF || deletedChar.code in 0x3400..0x4DBF
         if (!isCjk) {
             clearIdleSuggestions()
-            return
+            return sendSoftDel
         }
         val ctxBeforeDeleted = before.subSequence(0, before.length - 1)
-        val corrections = PinyinEngine.queryPostDeleteCorrections(deletedChar, ctxBeforeDeleted, limit = 18)
+        val corrections = PinyinEngine.queryPostDeleteCorrections(
+            deletedChar = deletedChar,
+            textBeforeCursor = ctxBeforeDeleted,
+            limit = 18,
+            recentWord = if (isDeletingRecentCommit) lastCommittedWord else "",
+            recentPinyinCode = if (isDeletingRecentCommit) lastCommittedPinyinCode else "",
+            settings = settings
+        )
         if (corrections.isNotEmpty()) {
             _uiState.update {
                 it.copy(
@@ -1665,6 +1789,7 @@ class PadKeyImeService : InputMethodService() {
         } else {
             clearIdleSuggestions()
         }
+        return sendSoftDel
     }
 
     private fun commitRawComposing() {
@@ -1685,12 +1810,15 @@ class PadKeyImeService : InputMethodService() {
             ""
         }
 
-        // Handle tapping a Next-Word Prediction or Post-Delete Homophone Correction chip when composing is empty
+        // Handle tapping a Next-Word Prediction or Post-Delete Correction chip when composing is empty
         if (raw.isEmpty()) {
+            if (candidate.replaceBeforeCount > 0) {
+                currentInputConnection?.deleteSurroundingText(candidate.replaceBeforeCount, 0)
+            }
             val commitValue = candidate.commitText
             commitDirectText(commitValue)
             if (state.inputLanguage == InputLanguage.CHINESE && !state.isPasswordField) {
-                if (prevCtxWord.isNotEmpty()) {
+                if (prevCtxWord.isNotEmpty() && candidate.replaceBeforeCount == 0) {
                     PinyinBigramIndex.recordUserBigram(prevCtxWord, commitValue, serviceScope, database)
                 }
                 lastCommittedPinyinCode = ""
@@ -1700,7 +1828,7 @@ class PadKeyImeService : InputMethodService() {
                 if (trailingPunct != null) {
                     commitDirectText(trailingPunct)
                 } else {
-                    showNextWordPredictions(prevCtxWord + commitValue)
+                    showNextWordPredictions(if (candidate.replaceBeforeCount > 0) commitValue else (prevCtxWord + commitValue))
                 }
             } else {
                 clearIdleSuggestions()
@@ -1733,7 +1861,11 @@ class PadKeyImeService : InputMethodService() {
             if (trailingPunct != null) {
                 commitDirectText(remaining + trailingPunct)
                 resetComposingOnly()
-            } else if (state.inputLanguage == InputLanguage.CHINESE && remaining[0] in '2'..'9') {
+            } else if (state.inputLanguage == InputLanguage.CHINESE &&
+                (remaining[0] in '2'..'9' ||
+                    (state.showSoftKeyboard &&
+                        AppPrefs.settings.value.effectiveChineseKeyLayout() in setOf(ChineseKeyLayout.COMPACT_14, ChineseKeyLayout.COMPACT_18)))
+            ) {
                 updateComposing(remaining, remaining.length, lockedT9Syllable = null)
             } else {
                 val (nextCands, nextDisplay, nextHint) = when (state.inputLanguage) {
@@ -2455,13 +2587,39 @@ class PadKeyImeService : InputMethodService() {
         }
     }
 
+    private var hwKeyboardActivelyTyping = false
+    private var manualSoftSummoned = false
+    private var lastHwKeyTimeMs = 0L
+
+    private fun computeShouldShowSoftKeyboard(
+        hasHwKb: Boolean,
+        settings: com.padkeyext.data.prefs.PadKeySettings
+    ): Boolean {
+        if (!isEditableFieldActive) return false
+        if (!hasHwKb) return !settings.autoSwitchImeWhenNoHardwareKeyboard
+        if (manualSoftSummoned) return true
+        return when (settings.hwSoftKeyboardPolicy) {
+            HwSoftKeyboardPolicy.AUTO_HIDE -> false
+            HwSoftKeyboardPolicy.SMART_ON_DEMAND -> !hwKeyboardActivelyTyping
+            HwSoftKeyboardPolicy.ALWAYS_ALLOW -> true
+        }
+    }
+
+    private fun summonSoftKeyboardFromHw() {
+        manualSoftSummoned = true
+        hwKeyboardActivelyTyping = false
+        _uiState.update { it.copy(isIdleExpanded = false) }
+        refreshHardwareKeyboardState()
+        requestShowSelf(0)
+    }
+
     private fun refreshHardwareKeyboardState() {
         val settings = AppPrefs.settings.value
         val hasHwKb = hasPhysicalKeyboard()
         if (!hasHwKb && isEditableFieldActive && settings.autoSwitchImeWhenNoHardwareKeyboard) {
             if (trySwitchImeOnDetach()) return
         }
-        val showSoft = !hasHwKb && isEditableFieldActive && !settings.autoSwitchImeWhenNoHardwareKeyboard
+        val showSoft = computeShouldShowSoftKeyboard(hasHwKb, settings)
         if (_uiState.value.showSoftKeyboard != showSoft) {
             _uiState.update { it.copy(showSoftKeyboard = showSoft) }
             updateInputViewShown()
@@ -3156,6 +3314,7 @@ class PadKeyImeService : InputMethodService() {
     }
 
     private fun handleSoftDismiss() {
+        manualSoftSummoned = false
         closePanel()
         requestHideSelf(0)
     }

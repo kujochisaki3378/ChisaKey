@@ -156,6 +156,7 @@ fun ImeRootView(
     onSwitchIme: () -> Unit,
     onToggleIdleExpanded: () -> Unit = {},
     onTogglePositionMode: () -> Unit = {},
+    onSummonSoftKeyboard: () -> Unit = {},
     onSoftChar: (Char) -> Unit = {},
     onSoftText: (String) -> Unit = {},
     onSoftPairSymbol: (String) -> Unit = {},
@@ -344,7 +345,8 @@ fun ImeRootView(
                             onOpenClipboard = onOpenClipboard,
                             onOpenSymbol = onOpenSymbol,
                             onSwitchIme = onSwitchIme,
-                            onTogglePositionMode = onTogglePositionMode
+                            onTogglePositionMode = onTogglePositionMode,
+                            onSummonSoftKeyboard = onSummonSoftKeyboard
                         )
                     }
                 }
@@ -389,10 +391,14 @@ fun ComposingCandidateBar(
 
     val themeSettings by AppPrefs.settings.collectAsState()
     val palette = KeyboardThemePresets.resolve(themeSettings, isSystemInDarkTheme())
+    val scale = (themeSettings.hwCandidateBarScalePercent.coerceIn(
+        AppPrefs.MIN_HW_BAR_SCALE_PERCENT,
+        AppPrefs.MAX_HW_BAR_SCALE_PERCENT
+    ) / 100f)
 
     Surface(
         modifier = Modifier
-            .widthIn(min = 220.dp, max = 620.dp)
+            .widthIn(min = (220f * scale).dp, max = (620f * scale).coerceAtMost(860f).dp)
             .graphicsLayer {
                 alpha = animProgress
                 translationY = (1f - animProgress) * 4f
@@ -406,31 +412,31 @@ fun ComposingCandidateBar(
         Column(
             modifier = Modifier
                 .width(IntrinsicSize.Max)
-                .padding(horizontal = 8.dp, vertical = 5.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+                .padding(horizontal = (8f * scale).dp, vertical = (5f * scale).dp),
+            verticalArrangement = Arrangement.spacedBy((3f * scale).dp)
         ) {
             // Row 1: Grip + subtle mode label + sans-serif pinyin + Hint + Right-aligned pagination
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(22.dp),
+                    .height((22f * scale).dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy((5f * scale).dp)
                 ) {
                     if (isFloating) {
                         DragGrip(onDrag = onBarDrag, onDragEnd = onBarDragEnd)
                     }
                     Text(
                         text = state.inputLanguage.shortLabel,
-                        fontSize = 10.sp,
+                        fontSize = (10f * scale).sp,
                         fontWeight = FontWeight.Medium,
                         style = TextStyle(
                             platformStyle = PlatformTextStyle(includeFontPadding = false),
-                            lineHeight = 11.sp
+                            lineHeight = (11f * scale).sp
                         ),
                         color = palette.subText,
                         maxLines = 1,
@@ -438,40 +444,18 @@ fun ComposingCandidateBar(
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
                             .clickable(onClick = onToggleChineseMode)
-                            .padding(horizontal = 3.dp, vertical = 2.dp)
+                            .padding(horizontal = (3f * scale).dp, vertical = (2f * scale).dp)
                     )
                     if (state.composingRaw.isEmpty() && state.candidates.isNotEmpty()) {
-                        val badgeLabel = when (state.candidateStripMode) {
-                            CandidateStripMode.DELETE_CORRECTION -> "改选"
-                            CandidateStripMode.PREDICTION -> "联想"
-                            CandidateStripMode.COMPOSING -> ""
-                        }
-                        if (badgeLabel.isNotEmpty()) {
-                            Text(
-                                text = badgeLabel,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                style = TextStyle(
-                                    platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                    lineHeight = 11.sp
-                                ),
-                                color = palette.accentText,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(palette.accentBg)
-                                    .padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
-                        }
+                        // Clean bare prediction / post-delete correction candidates (no redundant badge text)
                     } else if (isRadicalMode || isVMode) {
                         Text(
                             text = if (isVMode) "v快捷" else "u拆字",
-                            fontSize = 9.sp,
+                            fontSize = (9f * scale).sp,
                             fontWeight = FontWeight.Bold,
                             style = TextStyle(
                                 platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                lineHeight = 10.sp
+                                lineHeight = (10f * scale).sp
                             ),
                             color = palette.accentText,
                             maxLines = 1,
@@ -479,7 +463,7 @@ fun ComposingCandidateBar(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(5.dp))
                                 .background(palette.accentBg)
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                                .padding(horizontal = (4f * scale).dp, vertical = 1.dp)
                         )
                     }
 
@@ -512,11 +496,11 @@ fun ComposingCandidateBar(
                     var composingTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
                     Text(
                         text = annotatedComposing,
-                        fontSize = 12.sp,
+                        fontSize = (12f * scale).sp,
                         fontWeight = FontWeight.Normal,
                         style = TextStyle(
                             platformStyle = PlatformTextStyle(includeFontPadding = false),
-                            lineHeight = 14.sp
+                            lineHeight = (14f * scale).sp
                         ),
                         maxLines = 1,
                         softWrap = false,
@@ -544,10 +528,10 @@ fun ComposingCandidateBar(
                     if (state.composingHint.isNotEmpty()) {
                         Text(
                             text = "→ ${state.composingHint}",
-                            fontSize = 9.5.sp,
+                            fontSize = (9.5f * scale).sp,
                             style = TextStyle(
                                 platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                lineHeight = 11.sp
+                                lineHeight = (11f * scale).sp
                             ),
                             color = palette.subText,
                             maxLines = 1,
@@ -567,21 +551,21 @@ fun ComposingCandidateBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width((8f * scale).dp))
                         Box(
                             modifier = Modifier
-                                .size(width = 18.dp, height = 20.dp)
+                                .size(width = (18f * scale).dp, height = (20f * scale).dp)
                                 .clip(RoundedCornerShape(4.dp))
                                 .clickable(enabled = canPrev, onClick = onPrevPage),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = "‹",
-                                fontSize = 13.sp,
+                                fontSize = (13f * scale).sp,
                                 fontWeight = FontWeight.Normal,
                                 style = TextStyle(
                                     platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                    lineHeight = 13.sp
+                                    lineHeight = (13f * scale).sp
                                 ),
                                 maxLines = 1,
                                 softWrap = false,
@@ -590,18 +574,18 @@ fun ComposingCandidateBar(
                         }
                         Box(
                             modifier = Modifier
-                                .size(width = 18.dp, height = 20.dp)
+                                .size(width = (18f * scale).dp, height = (20f * scale).dp)
                                 .clip(RoundedCornerShape(4.dp))
                                 .clickable(enabled = canNext, onClick = onNextPage),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = "›",
-                                fontSize = 13.sp,
+                                fontSize = (13f * scale).sp,
                                 fontWeight = FontWeight.Normal,
                                 style = TextStyle(
                                     platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                    lineHeight = 13.sp
+                                    lineHeight = (13f * scale).sp
                                 ),
                                 maxLines = 1,
                                 softWrap = false,
@@ -620,15 +604,15 @@ fun ComposingCandidateBar(
             // Row 2: Candidates 1..8
             if (pageItems.isEmpty()) {
                 Box(
-                    modifier = Modifier.height(26.dp),
+                    modifier = Modifier.height((26f * scale).dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
                     Text(
                         text = "无候选 · Enter 直出原文",
-                        fontSize = 11.sp,
+                        fontSize = (11f * scale).sp,
                         style = TextStyle(
                             platformStyle = PlatformTextStyle(includeFontPadding = false),
-                            lineHeight = 13.sp
+                            lineHeight = (13f * scale).sp
                         ),
                         maxLines = 1,
                         softWrap = false,
@@ -637,8 +621,8 @@ fun ComposingCandidateBar(
                 }
             } else {
                 Row(
-                    modifier = Modifier.height(26.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.height((26f * scale).dp),
+                    horizontalArrangement = Arrangement.spacedBy((4f * scale).dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     pageItems.forEachIndexed { localIdx, cand ->
@@ -652,17 +636,17 @@ fun ComposingCandidateBar(
                                     else Color.Transparent
                                 )
                                 .clickable { onSelectCandidate(globalIdx) }
-                                .padding(horizontal = 6.dp, vertical = 2.5.dp),
+                                .padding(horizontal = (6f * scale).dp, vertical = (2.5f * scale).dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            horizontalArrangement = Arrangement.spacedBy((3f * scale).dp)
                         ) {
                             Text(
                                 text = "${localIdx + 1}",
-                                fontSize = 10.sp,
+                                fontSize = (10f * scale).sp,
                                 fontWeight = FontWeight.Normal,
                                 style = TextStyle(
                                     platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                    lineHeight = 11.sp
+                                    lineHeight = (11f * scale).sp
                                 ),
                                 maxLines = 1,
                                 softWrap = false,
@@ -671,11 +655,11 @@ fun ComposingCandidateBar(
                             )
                             Text(
                                 text = cand.text,
-                                fontSize = 13.sp,
+                                fontSize = (13f * scale).sp,
                                 fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
                                 style = TextStyle(
                                     platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                    lineHeight = 15.sp
+                                    lineHeight = (15f * scale).sp
                                 ),
                                 maxLines = 1,
                                 softWrap = false,
@@ -685,10 +669,10 @@ fun ComposingCandidateBar(
                             if (cand.annotation.isNotEmpty()) {
                                 Text(
                                     text = cand.annotation,
-                                    fontSize = 8.5.sp,
+                                    fontSize = (8.5f * scale).sp,
                                     style = TextStyle(
                                         platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                        lineHeight = 10.sp
+                                        lineHeight = (10f * scale).sp
                                     ),
                                     maxLines = 1,
                                     softWrap = false,
@@ -714,7 +698,8 @@ fun IdleFloatingPill(
     onOpenSymbol: () -> Unit,
     onSwitchIme: () -> Unit,
     onToggleIdleExpanded: () -> Unit,
-    onTogglePositionMode: () -> Unit
+    onTogglePositionMode: () -> Unit,
+    onSummonSoftKeyboard: () -> Unit = {}
 ) {
     if (!state.idlePillCompact) {
         IdleStatusBarInline(
@@ -723,7 +708,8 @@ fun IdleFloatingPill(
             onOpenClipboard = onOpenClipboard,
             onOpenSymbol = onOpenSymbol,
             onSwitchIme = onSwitchIme,
-            onTogglePositionMode = onTogglePositionMode
+            onTogglePositionMode = onTogglePositionMode,
+            onSummonSoftKeyboard = onSummonSoftKeyboard
         )
         return
     }
@@ -777,20 +763,9 @@ fun IdleFloatingPill(
         ) {
             if (dockedRight) {
                 ChevronToggle(symbol = chevron, palette = palette, onClick = onToggleIdleExpanded)
-                if (state.isCapsLockOn) {
-                    Text(
-                        text = "⇪",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.accentText,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.accentBg)
-                            .padding(horizontal = 5.dp, vertical = 3.dp)
-                    )
-                }
                 ModePill(
                     language = state.inputLanguage,
+                    isCapsLockOn = state.isCapsLockOn,
                     palette = palette,
                     onClick = onToggleChineseMode,
                     enableDrag = isFloating,
@@ -801,6 +776,7 @@ fun IdleFloatingPill(
             } else {
                 ModePill(
                     language = state.inputLanguage,
+                    isCapsLockOn = state.isCapsLockOn,
                     palette = palette,
                     onClick = onToggleChineseMode,
                     enableDrag = isFloating,
@@ -808,18 +784,6 @@ fun IdleFloatingPill(
                     onDrag = onBarDrag,
                     onDragEnd = onBarDragEnd
                 )
-                if (state.isCapsLockOn) {
-                    Text(
-                        text = "⇪",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.accentText,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.accentBg)
-                            .padding(horizontal = 5.dp, vertical = 3.dp)
-                    )
-                }
                 ChevronToggle(symbol = chevron, palette = palette, onClick = onToggleIdleExpanded)
             }
         }
@@ -834,6 +798,7 @@ fun IdleDrawerContent(
     onOpenSymbol: () -> Unit,
     onTogglePositionMode: () -> Unit,
     onToggleJapaneseMode: () -> Unit = {},
+    onSummonSoftKeyboard: () -> Unit = {},
     onSwitchIme: () -> Unit
 ) {
     val themeSettings by AppPrefs.settings.collectAsState()
@@ -841,7 +806,7 @@ fun IdleDrawerContent(
     val dockedRight = state.isIdleDockedRight
     Box(
         modifier = Modifier
-            .width(326.dp)
+            .width(com.padkeyext.overlay.FloatingImeBarManager.IDLE_DRAWER_WIDTH_DP.dp)
             .padding(horizontal = 4.dp, vertical = 10.dp),
         contentAlignment = if (dockedRight) Alignment.CenterEnd else Alignment.CenterStart
     ) {
@@ -869,6 +834,7 @@ fun IdleDrawerContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
+                    StripButton(label = "软键盘", palette = palette, onClick = onSummonSoftKeyboard)
                     StripButton(label = "剪贴板", palette = palette, onClick = onOpenClipboard)
                     StripButton(label = "符号", palette = palette, onClick = onOpenSymbol)
                     StripButton(
@@ -896,7 +862,8 @@ private fun IdleStatusBarInline(
     onOpenClipboard: () -> Unit,
     onOpenSymbol: () -> Unit,
     onSwitchIme: () -> Unit,
-    onTogglePositionMode: () -> Unit
+    onTogglePositionMode: () -> Unit,
+    onSummonSoftKeyboard: () -> Unit = {}
 ) {
     val themeSettings by AppPrefs.settings.collectAsState()
     val palette = KeyboardThemePresets.resolve(themeSettings, isSystemInDarkTheme())
@@ -914,6 +881,7 @@ private fun IdleStatusBarInline(
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             ModePill(language = state.inputLanguage, palette = palette, onClick = onToggleChineseMode)
+            StripButton(label = "软键盘", palette = palette, onClick = onSummonSoftKeyboard)
             StripButton(label = "剪贴板 ${state.clipboardHotkeyLabel}", palette = palette, onClick = onOpenClipboard)
             StripButton(label = "符号 ${state.symbolHotkeyLabel}", palette = palette, onClick = onOpenSymbol)
             StripButton(
@@ -1000,6 +968,7 @@ private fun ModePill(
     language: InputLanguage,
     palette: ResolvedKeyboardPalette,
     onClick: () -> Unit,
+    isCapsLockOn: Boolean = false,
     enableDrag: Boolean = false,
     compactHeight: Boolean = false,
     enableShake: Boolean = true,
@@ -1082,16 +1051,20 @@ private fun ModePill(
     val pillCorner = if (compactHeight) 6.dp else 8.dp
     val pillFont = if (compactHeight) 10.5.sp else 13.sp
 
-    val pillBg = when (language) {
-        InputLanguage.CHINESE -> palette.enterBg
-        InputLanguage.JAPANESE -> palette.accentBg
-        InputLanguage.ENGLISH -> palette.fnBg
+    val showEnglishCaps = language == InputLanguage.ENGLISH && isCapsLockOn
+    val pillBg = when {
+        showEnglishCaps -> palette.accentBg
+        language == InputLanguage.CHINESE -> palette.enterBg
+        language == InputLanguage.JAPANESE -> palette.accentBg
+        else -> palette.fnBg
     }
-    val pillFg = when (language) {
-        InputLanguage.CHINESE -> palette.enterText
-        InputLanguage.JAPANESE -> palette.accentText
-        InputLanguage.ENGLISH -> palette.fnText
+    val pillFg = when {
+        showEnglishCaps -> palette.accentText
+        language == InputLanguage.CHINESE -> palette.enterText
+        language == InputLanguage.JAPANESE -> palette.accentText
+        else -> palette.fnText
     }
+    val pillText = if (showEnglishCaps) "AA" else language.shortLabel
 
     Box(
         modifier = Modifier
@@ -1103,7 +1076,7 @@ private fun ModePill(
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text = language.shortLabel,
+            text = pillText,
             fontSize = pillFont,
             fontWeight = FontWeight.Bold,
             style = TextStyle(

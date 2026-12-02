@@ -37,6 +37,9 @@ object VModeEngine {
 
     fun shouldAcceptDigitOrMathKey(raw: String, ch: Char): Boolean {
         if (!raw.startsWith("v", ignoreCase = true)) return false
+        if (ChemFormulaEngine.isChemModeRaw(raw)) {
+            return ChemFormulaEngine.shouldAcceptChemChar(raw, ch)
+        }
         if (ch in "0123456789.") {
             return raw.length == 1 || raw.last() in "0123456789.+-*/("
         }
@@ -112,6 +115,10 @@ object VModeEngine {
                         )
                     )
                 }
+            }
+
+            low.startsWith("c") -> {
+                out.addAll(ChemFormulaEngine.query(rawInput))
             }
 
             low.startsWith("f") -> {

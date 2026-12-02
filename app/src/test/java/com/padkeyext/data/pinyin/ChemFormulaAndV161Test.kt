@@ -1,0 +1,130 @@
+package com.padkeyext.data.pinyin
+
+import com.padkeyext.data.prefs.AppUpdateChecker
+import com.padkeyext.overlay.CandidatePositionCalculator
+import com.padkeyext.overlay.FloatingImeBarManager
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChemFormulaAndV161Test {
+
+    @Test
+    fun `vc neutral compounds hydrates and brackets format accurately`() {
+        assertEquals("H₂SO₄", ChemFormulaEngine.query("vch2so4").first().text)
+        assertEquals("CO₂", ChemFormulaEngine.query("vcco2").first().text)
+        assertEquals("Fe₂O₃", ChemFormulaEngine.query("vcfe2o3").first().text)
+        assertEquals("Al₂(SO₄)₃", ChemFormulaEngine.query("vcal2(so4)3").first().text)
+        assertEquals("CuSO₄·5H₂O", ChemFormulaEngine.query("vccuso4.5h2o").first().text)
+        assertEquals("2H₂O", ChemFormulaEngine.query("vc2h2o").first().text)
+    }
+
+    @Test
+    fun `vc charge vs subscript disambiguation has zero conflict`() {
+        assertEquals("NH₄⁺", ChemFormulaEngine.query("vcnh4+").first().text)
+        assertEquals("Fe³⁺", ChemFormulaEngine.query("vcfe3+").first().text)
+        assertEquals("SO₄²⁻", ChemFormulaEngine.query("vcso42-").first().text)
+        assertEquals("O₂²⁻", ChemFormulaEngine.query("vco22-").first().text)
+        assertEquals("NO₃⁻", ChemFormulaEngine.query("vcno3-").first().text)
+
+        // Ambiguous O2- offers BOTH oxide (O²⁻) and superoxide (O₂⁻)
+        val o2Minus = ChemFormulaEngine.query("vco2-").map { it.text }
+        assertTrue("Expected O²⁻ in $o2Minus", "O²⁻" in o2Minus)
+        assertTrue("Expected O₂⁻ in $o2Minus", "O₂⁻" in o2Minus)
+
+        // Explicit caret `^` guarantees 100% unambiguous superscript / isotope
+        assertEquals("O₂⁻", ChemFormulaEngine.query("vco2^-").first().text)
+        assertEquals("O²⁻", ChemFormulaEngine.query("vco^2-").first().text)
+        assertEquals("Fe³⁺", ChemFormulaEngine.query("vcfe^3+").first().text)
+        assertEquals("¹⁴C", ChemFormulaEngine.query("vc^14c").first().text)
+    }
+
+    @Test
+    fun `vc chemical equations and symbols work end to end`() {
+        assertEquals("2H₂ + O₂ ⟶ 2H₂O", ChemFormulaEngine.query("vc2h2+o2->2h2o").first().text)
+        assertEquals("N₂ + 3H₂ ⇌ 2NH₃", ChemFormulaEngine.query("vcn2+3h2==2nh3").first().text)
+        assertEquals("⟶", ChemFormulaEngine.query("vc->").first().text)
+        assertEquals("⇌", ChemFormulaEngine.query("vc==").first().text)
+        assertEquals("↑", ChemFormulaEngine.query("vc^").first().text)
+        assertEquals("↓", ChemFormulaEngine.query("vcv").first().text)
+
+        // VModeEngine routes `vc...` cleanly and accepts formula characters
+        assertTrue(VModeEngine.shouldAcceptDigitOrMathKey("vch2so", '4'))
+        assertTrue(VModeEngine.shouldAcceptDigitOrMathKey("vcso42", '-'))
+        assertTrue(VModeEngine.shouldAcceptDigitOrMathKey("vco2", '^'))
+        assertEquals("H₂SO₄", VModeEngine.query("vch2so4", emptyMap()).candidates.first().text)
+    }
+
+    @Test
+    fun `pinyin compound suggestions cover common acids bases salts and organics`() {
+        assertEquals("H₂SO₄", ChemFormulaEngine.lookupPinyinCompounds("liusuan", 7).first().text)
+        assertEquals("CO₂", ChemFormulaEngine.lookupPinyinCompounds("eryanghuatan", 12).first().text)
+        assertEquals("C₆H₁₂O₆", ChemFormulaEngine.lookupPinyinCompounds("putaotang", 9).first().text)
+        assertEquals("NaHCO₃", ChemFormulaEngine.lookupPinyinCompounds("tansuanqingna", 13).first().text)
+    }
+
+    @Test
+    fun `extension dict parser supports both rime yaml and word-only dicts`() {
+        val sampleRime = """
+            # Rime dictionary
+            ---
+            name: test_pack
+            version: "1.0"
+            ...
+            奥陶纪
+            硫酸铜	liu suan tong	18000
+            珊瑚宫心海	shan hu gong xin hai	9000
+            阿司匹林	5000
+        """.trimIndent()
+
+        val fakeCharPy = mapOf(
+            '奥' to "ao", '陶' to "tao", '纪' to "ji",
+            '阿' to "a", '司' to "si", '匹' to "pi", '林' to "lin"
+        )
+        val out = LinkedHashMap<String, Int>()
+        ExtensionDictManager.parseRimeOrWordListInto(sampleRime, out) { ch -> fakeCharPy[ch] }
+
+        assertTrue(out.containsKey("aotaoji\t奥陶纪"))
+        assertTrue(out.containsKey("liusuantong\t硫酸铜"))
+        assertTrue(out.containsKey("shanhugongxinhai\t珊瑚宫心海"))
+        assertTrue(out.containsKey("asipilin\t阿司匹林"))
+        assertEquals(18000, out["liusuantong\t硫酸铜"])
+        assertEquals(5000, out["asipilin\t阿司匹林"])
+    }
+
+    @Test
+    fun `update checker compares semantic versions accurately`() {
+        assertTrue(AppUpdateChecker.isNewerVersion(remote = "1.6.2", local = "1.6.1"))
+        assertTrue(AppUpdateChecker.isNewerVersion(remote = "v1.7.0", local = "1.6.1"))
+        assertTrue(AppUpdateChecker.isNewerVersion(remote = "2.0.0", local = "1.9.9"))
+        assertFalse(AppUpdateChecker.isNewerVersion(remote = "1.6.1", local = "1.6.1"))
+        assertFalse(AppUpdateChecker.isNewerVersion(remote = "1.6.0", local = "1.6.1"))
+    }
+
+    @Test
+    fun `hardware drawer position never overlaps corner pill`() {
+        val density = 2f
+        val screenW = 2560
+        val screenH = 1600
+        val pillW = (96 * density).toInt()
+        val pillH = (62 * density).toInt()
+        val drawerW = (FloatingImeBarManager.IDLE_DRAWER_WIDTH_DP * density).toInt()
+
+        // Docked right: drawer right edge must stay strictly to the left of pill left edge
+        val pillRight = CandidatePositionCalculator.computeEdgeDockedPillPosition(true, 1200, pillW, pillH, screenW, screenH, density)
+        val drawerRight = CandidatePositionCalculator.computeDrawerPosition(true, pillRight.y, pillW, pillH, drawerW, pillH, screenW, screenH, density)
+        assertTrue(
+            "Drawer right edge (${drawerRight.x + drawerW}) overlapped pill left edge (${pillRight.x})",
+            drawerRight.x + drawerW < pillRight.x
+        )
+
+        // Docked left: drawer left edge must stay strictly to the right of pill right edge
+        val pillLeft = CandidatePositionCalculator.computeEdgeDockedPillPosition(false, 1200, pillW, pillH, screenW, screenH, density)
+        val drawerLeft = CandidatePositionCalculator.computeDrawerPosition(false, pillLeft.y, pillW, pillH, drawerW, pillH, screenW, screenH, density)
+        assertTrue(
+            "Drawer left edge (${drawerLeft.x}) overlapped pill right edge (${pillLeft.x + pillW})",
+            drawerLeft.x > pillLeft.x + pillW
+        )
+    }
+}

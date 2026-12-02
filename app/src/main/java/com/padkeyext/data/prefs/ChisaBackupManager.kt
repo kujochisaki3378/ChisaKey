@@ -38,26 +38,33 @@ object ChisaBackupManager {
         customKaomojis: List<CustomSymbolRecord> = CustomLexiconStore.customKaomojis.value,
         hiddenKaomojis: Set<String> = CustomLexiconStore.hiddenKaomojis.value,
         customSymbols: List<CustomSymbolRecord> = CustomLexiconStore.customSymbols.value,
-        hiddenSymbols: Set<String> = CustomLexiconStore.hiddenSymbols.value
+        hiddenSymbols: Set<String> = CustomLexiconStore.hiddenSymbols.value,
+        selection: BackupExportSelection = BackupExportSelection()
     ): String {
         val root = JSONObject().apply {
             put("app", "ChisaKey")
             put("version", BACKUP_VERSION)
             put("exportedAt", System.currentTimeMillis())
-            put("settings", AppPrefs.exportSettingsJson(settings))
-            put("customWords", JSONArray().apply {
-                customWords.forEach { w ->
-                    put(JSONObject().apply {
-                        put("code", w.code)
-                        put("word", w.word)
-                        put("weight", w.weight)
-                    })
-                }
-            })
-            put("customKaomojis", symbolListToJson(customKaomojis))
-            put("hiddenKaomojis", JSONArray(hiddenKaomojis.toList()))
-            put("customSymbols", symbolListToJson(customSymbols))
-            put("hiddenSymbols", JSONArray(hiddenSymbols.toList()))
+            if (selection.hasAnySettings) {
+                put("settings", AppPrefs.exportSettingsJson(settings, selection))
+            }
+            if (selection.includeCustomWords) {
+                put("customWords", JSONArray().apply {
+                    customWords.forEach { w ->
+                        put(JSONObject().apply {
+                            put("code", w.code)
+                            put("word", w.word)
+                            put("weight", w.weight)
+                        })
+                    }
+                })
+            }
+            if (selection.includeKaomojiAndSymbols) {
+                put("customKaomojis", symbolListToJson(customKaomojis))
+                put("hiddenKaomojis", JSONArray(hiddenKaomojis.toList()))
+                put("customSymbols", symbolListToJson(customSymbols))
+                put("hiddenSymbols", JSONArray(hiddenSymbols.toList()))
+            }
         }
         return root.toString(2)
     }

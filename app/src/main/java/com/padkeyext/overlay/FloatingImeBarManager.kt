@@ -62,6 +62,8 @@ class FloatingImeBarManager(private val context: Context) {
 
     private var pillMeasuredW = 0
     private var pillMeasuredH = 0
+    private var drawerMeasuredW = 0
+    private var drawerMeasuredH = 0
     private var composingMeasuredW = 0
     private var composingMeasuredH = 0
 
@@ -148,6 +150,17 @@ class FloatingImeBarManager(private val context: Context) {
                     updatePillPositionOnMain()
                     if (isDrawerOpen && drawerView != null) updateDrawerPositionOnMain()
                 }
+            }
+        }
+    }
+
+    fun onDrawerMeasured(widthPx: Int, heightPx: Int) {
+        if (widthPx <= 0 || heightPx <= 0) return
+        if (widthPx != drawerMeasuredW || heightPx != drawerMeasuredH) {
+            drawerMeasuredW = widthPx
+            drawerMeasuredH = heightPx
+            if (sessionActive && isDrawerOpen && drawerView != null) {
+                runOnMain { updateDrawerPositionOnMain() }
             }
         }
     }
@@ -454,7 +467,9 @@ class FloatingImeBarManager(private val context: Context) {
         val settings = AppPrefs.settings.value
         val pw = if (pillMeasuredW > 0) pillMeasuredW else (104 * density).toInt()
         val ph = if (pillMeasuredH > 0) pillMeasuredH else (62 * density).toInt()
-        val drawerW = (326 * density).toInt()
+        val defaultDrawerW = (IDLE_DRAWER_WIDTH_DP * density).toInt()
+        val drawerW = maxOf(defaultDrawerW, drawerMeasuredW)
+        val drawerH = if (drawerMeasuredH > 0) drawerMeasuredH else ph
         val pillPos = computeTargetPillPos()
 
         return CandidatePositionCalculator.computeDrawerPosition(
@@ -463,7 +478,7 @@ class FloatingImeBarManager(private val context: Context) {
             pillW = pw,
             pillH = ph,
             drawerW = drawerW,
-            drawerH = ph,
+            drawerH = drawerH,
             screenW = screenW,
             screenH = screenH,
             density = density
@@ -569,5 +584,6 @@ class FloatingImeBarManager(private val context: Context) {
 
     companion object {
         private const val TAG = "PadKeyImeFloatBar"
+        const val IDLE_DRAWER_WIDTH_DP = 408
     }
 }
