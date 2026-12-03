@@ -1508,6 +1508,7 @@ fun ImeSoftKeyboard(
         if (showBottomChin) {
             SoftBottomChinBar(
                 heightDp = themeSettings.softKeyboardBottomChinHeightDp,
+                horizontalPaddingDp = themeSettings.softBottomChinHorizontalPaddingDp,
                 rightActionId = themeSettings.softBottomChinRightAction,
                 palette = palette,
                 onSwitchIme = onSwitchIme,
@@ -1650,6 +1651,7 @@ private fun VModeQuickStrip(
 @Composable
 private fun SoftBottomChinBar(
     heightDp: Int,
+    horizontalPaddingDp: Int,
     rightActionId: String,
     palette: SoftKbPalette,
     onSwitchIme: () -> Unit,
@@ -1659,12 +1661,16 @@ private fun SoftBottomChinBar(
     onToggleEditPanel: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val safeHorizPad = horizontalPaddingDp.coerceIn(
+        AppPrefs.MIN_BOTTOM_CHIN_HORIZ_PADDING_DP,
+        AppPrefs.MAX_BOTTOM_CHIN_HORIZ_PADDING_DP
+    ).dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(heightDp.coerceIn(AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP, AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP).dp)
-            // Keep clear of Android's edge-to-edge bottom-left 🌐 IME switcher & bottom-right ⌄ dismiss chevron
-            .padding(horizontal = 56.dp),
+            // Customizable inset to stay clear of Android's edge-to-edge bottom-left 🌐 & bottom-right ⌄ icons
+            .padding(horizontal = safeHorizPad),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -1767,7 +1773,9 @@ private fun SoftTopBar(
         val hapticOn = LocalSoftHapticEnabled.current
         val view = LocalView.current
         val density = LocalDensity.current
-        val floatingPinyinOffsetY = with(density) { (-32).dp.roundToPx() }
+        var pinyinTappedEditing by remember(state.composingRaw.isEmpty()) { mutableStateOf(false) }
+        val isEditingPinyin = pinyinTappedEditing || isGlidingCursor || state.composingCursor < state.composingRaw.length
+        val floatingPinyinOffsetY = with(density) { (if (isEditingPinyin) (-44) else (-32)).dp.roundToPx() }
         val floatingPinyinOffsetX = with(density) { 4.dp.roundToPx() }
 
         LaunchedEffect(state.composingRaw) {
@@ -1779,7 +1787,7 @@ private fun SoftTopBar(
                 .fillMaxWidth()
                 .height(38.dp)
         ) {
-            // Floating pinyin pill above top-left of candidate bar (does NOT expand keyboard height!)
+            // Floating pinyin pill above top-left of candidate bar (enlarges automatically while editing pinyin!)
             val rawDisplay = state.composingDisplay.ifEmpty { state.composingRaw }
             val caretOffset = SmartInputHelper.mapRawCursorToDisplayIndex(rawDisplay, state.composingCursor)
                 .coerceIn(0, rawDisplay.length)
@@ -1790,15 +1798,18 @@ private fun SoftTopBar(
             ) {
                 Row(
                     modifier = Modifier
-                        .shadow(4.dp, RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomEnd = 6.dp))
+                        .shadow(if (isEditingPinyin) 6.dp else 4.dp, RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomEnd = 6.dp))
                         .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomEnd = 6.dp))
                         .background(palette.panelBg)
                         .border(
-                            width = 0.8.dp,
-                            color = palette.borderColor,
+                            width = if (isEditingPinyin) 1.2.dp else 0.8.dp,
+                            color = if (isEditingPinyin) palette.enterBg else palette.borderColor,
                             shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomEnd = 6.dp)
                         )
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                        .padding(
+                            horizontal = if (isEditingPinyin) 14.dp else 10.dp,
+                            vertical = if (isEditingPinyin) 7.dp else 4.dp
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
@@ -1806,10 +1817,13 @@ private fun SoftTopBar(
                         rawDisplay = rawDisplay,
                         composingRawLength = state.composingRaw.length,
                         caretOffset = caretOffset,
-                        fontSize = 14.sp,
+                        fontSize = if (isEditingPinyin) 19.sp else 14.sp,
                         textColor = palette.keyText,
                         caretColor = palette.enterBg,
-                        onSetComposingCursor = onSetComposingCursor
+                        onSetComposingCursor = { pos ->
+                            pinyinTappedEditing = true
+                            onSetComposingCursor(pos)
+                        }
                     )
                     if (isGlidingCursor) {
                         Text(
@@ -1912,14 +1926,22 @@ private fun SoftTopBar(
                     }
                 }
                 if (allCandidates.size > 4) {
-                    SoftToolbarPill(
-                        label = if (isCandidateGridExpanded) "⌃" else "⌄",
-                        palette = palette,
-                        accent = isCandidateGridExpanded,
-                        onClick = onToggleCandidateGrid
+                    Text(
+                        text = if (isCandidateGridExpanded) "⌃" else "⌄",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isCandidateGridExpanded) palette.accentText else palette.pillText,
+                        maxLines = 1,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isCandidateGridExpanded) palette.accentBg else palette.pillBg)
+                            .clickable(onClick = onToggleCandidateGrid)
+                            .padding(horizontal = 13.dp, vertical = 7.dp)
                     )
+                } else {
+                    SoftToolbarPill("收起", palette, onClick = onDismiss)
                 }
-                SoftToolbarPill("收起", palette, onClick = onDismiss)
             }
         }
         return
@@ -2075,7 +2097,9 @@ private fun SoftTopBar(
                 microTrackpadSlot()
             }
 
-            // Isolated blinking pinyin pill (520ms caret blink only recomposes this Text, NEVER the candidate LazyRow!)
+            // Isolated blinking pinyin pill (enlarges automatically when editing pinyin cursor!)
+            var tabletPinyinTappedEditing by remember(state.composingRaw.isEmpty()) { mutableStateOf(false) }
+            val isEditingTabletPinyin = tabletPinyinTappedEditing || isGlidingCursor || state.composingCursor < state.composingRaw.length
             val rawDisplay = state.composingDisplay.ifEmpty { state.composingRaw }
             val caretOffset = SmartInputHelper.mapRawCursorToDisplayIndex(rawDisplay, state.composingCursor)
                 .coerceIn(0, rawDisplay.length)
@@ -2083,14 +2107,27 @@ private fun SoftTopBar(
                 rawDisplay = rawDisplay,
                 composingRawLength = state.composingRaw.length,
                 caretOffset = caretOffset,
-                fontSize = 13.sp,
+                fontSize = if (isEditingTabletPinyin) 17.5.sp else 13.sp,
                 textColor = palette.accentText,
                 caretColor = palette.enterBg,
-                onSetComposingCursor = onSetComposingCursor,
+                onSetComposingCursor = { pos ->
+                    tabletPinyinTappedEditing = true
+                    onSetComposingCursor(pos)
+                },
                 modifier = Modifier
                     .clip(RoundedCornerShape(7.dp))
                     .background(palette.pillBg)
-                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                    .then(
+                        if (isEditingTabletPinyin) {
+                            Modifier.border(1.1.dp, palette.enterBg, RoundedCornerShape(7.dp))
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(
+                        horizontal = if (isEditingTabletPinyin) 11.dp else 8.dp,
+                        vertical = if (isEditingTabletPinyin) 5.dp else 5.dp
+                    )
             )
             if (isGlidingCursor) {
                 Text(
@@ -2164,14 +2201,22 @@ private fun SoftTopBar(
                 microTrackpadSlot()
             }
             if (allCandidates.size > 5) {
-                SoftToolbarPill(
-                    label = if (isCandidateGridExpanded) "⌃" else "⌄",
-                    palette = palette,
-                    accent = isCandidateGridExpanded,
-                    onClick = onToggleCandidateGrid
+                Text(
+                    text = if (isCandidateGridExpanded) "⌃" else "⌄",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isCandidateGridExpanded) palette.accentText else palette.pillText,
+                    maxLines = 1,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isCandidateGridExpanded) palette.accentBg else palette.pillBg)
+                        .clickable(onClick = onToggleCandidateGrid)
+                        .padding(horizontal = 13.dp, vertical = 7.dp)
                 )
+            } else {
+                SoftToolbarPill("收起", palette, onClick = onDismiss)
             }
-            SoftToolbarPill("收起", palette, onClick = onDismiss)
         } else if (state.candidates.isNotEmpty() && !isEditPanelOpen) {
             // Clean bare post-delete correction / next-word prediction candidates (no redundant text badges!)
             val isCorrection = state.candidateStripMode == CandidateStripMode.DELETE_CORRECTION

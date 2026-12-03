@@ -285,11 +285,15 @@ fun OverlayPanel(
                         AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP,
                         AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP
                     ).dp
+                    val chinHorizPad = settings.softBottomChinHorizontalPaddingDp.coerceIn(
+                        AppPrefs.MIN_BOTTOM_CHIN_HORIZ_PADDING_DP,
+                        AppPrefs.MAX_BOTTOM_CHIN_HORIZ_PADDING_DP
+                    ).dp
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(chinH)
-                            .padding(horizontal = 10.dp),
+                            .padding(horizontal = chinHorizPad),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {

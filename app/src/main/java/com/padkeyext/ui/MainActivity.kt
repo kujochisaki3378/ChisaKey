@@ -1,5 +1,7 @@
 package com.padkeyext.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -8,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -85,6 +88,7 @@ import com.padkeyext.data.prefs.AppReleaseInfo
 import com.padkeyext.data.prefs.AppUpdateChecker
 import com.padkeyext.data.prefs.BackupExportSelection
 import com.padkeyext.data.prefs.ChisaBackupManager
+import com.padkeyext.data.prefs.CrashGuard
 import com.padkeyext.data.prefs.PadKeySettings
 import com.padkeyext.data.symbol.CustomLexiconStore
 import com.padkeyext.data.symbol.CustomWordRecord
@@ -163,6 +167,17 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateStatusHint by remember { mutableStateOf("") }
     var availableRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
+    var crashLogDialogText by remember { mutableStateOf<String?>(null) }
+    var safeModeTriggeredNotice by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val safeNotice = CrashGuard.consumeSafeModeNotice(context)
+        val lastCrash = CrashGuard.readLastCrashLog(context)
+        if (lastCrash != null) {
+            safeModeTriggeredNotice = safeNotice
+            crashLogDialogText = lastCrash
+        }
+    }
 
     fun triggerUpdateCheck() {
         if (checkingUpdate) return
@@ -224,6 +239,52 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
     }
 
     val jumpToPage: (String) -> Unit = { id -> currentNav = SettingsNav.fromId(id) }
+
+    crashLogDialogText?.let { logText ->
+        AlertDialog(
+            onDismissRequest = { crashLogDialogText = null },
+            title = {
+                Text(if (safeModeTriggeredNotice) "已启用安全模式保护" else "检测到上次异常闪退日志")
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (safeModeTriggeredNotice) {
+                        Text(
+                            text = "检测到连续闪退，已自动临时暂停扩展大词库以确保正常打开。点击下方复制崩溃日志发给开发者，可快速根治问题。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else {
+                        Text(
+                            text = "ChisaKey 已自动记录上次崩溃堆栈（纯本地保存，不会自动上传），可一键复制发给开发者排查：",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Text(
+                        text = logText.take(2500),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("ChisaKeyCrashLog", logText))
+                    Toast.makeText(context, "崩溃日志已复制到剪贴板", Toast.LENGTH_SHORT).show()
+                }) { Text("复制崩溃日志") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    CrashGuard.clearLastCrashLog(context)
+                    crashLogDialogText = null
+                }) { Text("清除日志") }
+            }
+        )
+    }
 
     availableRelease?.let { rel ->
         AlertDialog(
@@ -915,7 +976,12 @@ private fun SettingsLexiconAndBackupPage(
                 FilterChip(
                     selected = exportSelection.includeSoftLayout,
                     onClick = { exportSelection = exportSelection.copy(includeSoftLayout = !exportSelection.includeSoftLayout) },
-                    label = { Text("布局与逐键上滑") }
+                    label = { Text("软键盘布局") }
+                )
+                FilterChip(
+                    selected = exportSelection.includeShortcuts,
+                    onClick = { exportSelection = exportSelection.copy(includeShortcuts = !exportSelection.includeShortcuts) },
+                    label = { Text("快捷输入与快捷键") }
                 )
                 FilterChip(
                     selected = exportSelection.includeInputPrefs,
@@ -935,8 +1001,32 @@ private fun SettingsLexiconAndBackupPage(
                 FilterChip(
                     selected = exportSelection.includeKaomojiAndSymbols,
                     onClick = { exportSelection = exportSelection.copy(includeKaomojiAndSymbols = !exportSelection.includeKaomojiAndSymbols) },
-                    label = { Text("颜文字与符号") }
+                    label = { Text("符号集/颜文字/置顶") }
                 )
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = {
+                    exportSelection = BackupExportSelection(
+                        includeAppearance = false,
+                        includeSoftLayout = false,
+                        includeInputPrefs = false,
+                        includeHardwarePrefs = false,
+                        includeShortcuts = true,
+                        includeCustomWords = false,
+                        includeKaomojiAndSymbols = false
+                    )
+                }) { Text("仅选快捷输入快捷键") }
+                TextButton(onClick = {
+                    exportSelection = BackupExportSelection(
+                        includeAppearance = false,
+                        includeSoftLayout = false,
+                        includeInputPrefs = false,
+                        includeHardwarePrefs = false,
+                        includeShortcuts = false,
+                        includeCustomWords = false,
+                        includeKaomojiAndSymbols = true
+                    )
+                }) { Text("仅选符号集与颜文字") }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(

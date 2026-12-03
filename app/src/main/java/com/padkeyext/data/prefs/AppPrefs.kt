@@ -168,11 +168,13 @@ data class BackupExportSelection(
     val includeSoftLayout: Boolean = true,
     val includeInputPrefs: Boolean = true,
     val includeHardwarePrefs: Boolean = true,
+    val includeShortcuts: Boolean = true,
     val includeCustomWords: Boolean = true,
     val includeKaomojiAndSymbols: Boolean = true
 ) {
     val hasAnySettings: Boolean
-        get() = includeAppearance || includeSoftLayout || includeInputPrefs || includeHardwarePrefs
+        get() = includeAppearance || includeSoftLayout || includeInputPrefs ||
+            includeHardwarePrefs || includeShortcuts || includeKaomojiAndSymbols
     val hasAnything: Boolean
         get() = hasAnySettings || includeCustomWords || includeKaomojiAndSymbols
 }
@@ -284,7 +286,10 @@ data class PadKeySettings(
     val enableChemPinyinSuggest: Boolean = true,
     val enabledExtDictPacks: Set<String> = emptySet(),
     // v1.6.3: Long-press pinned favorite symbols (ordered, newest pin first)
-    val pinnedSymbols: List<String> = emptyList()
+    val pinnedSymbols: List<String> = emptyList(),
+    // v1.6.4: Force soft keyboard (ignore OEM ghost HW keyboard detection) & customizable bottom chin inset
+    val forceSoftKeyboardIgnoreHw: Boolean = false,
+    val softBottomChinHorizontalPaddingDp: Int = AppPrefs.DEFAULT_BOTTOM_CHIN_HORIZ_PADDING_DP
 ) {
     fun effectiveNextWordPrediction(isSoft: Boolean): Boolean =
         if (syncSoftHwInputSettings || isSoft) enableNextWordPrediction else hwNextWordPrediction
@@ -338,6 +343,9 @@ object AppPrefs {
     const val DEFAULT_BOTTOM_CHIN_HEIGHT_DP = 40
     const val MIN_BOTTOM_CHIN_HEIGHT_DP = 28
     const val MAX_BOTTOM_CHIN_HEIGHT_DP = 56
+    const val DEFAULT_BOTTOM_CHIN_HORIZ_PADDING_DP = 56
+    const val MIN_BOTTOM_CHIN_HORIZ_PADDING_DP = 8
+    const val MAX_BOTTOM_CHIN_HORIZ_PADDING_DP = 96
     const val DEFAULT_CURSOR_GLIDE_TRIGGER_DP = 42
     const val MIN_CURSOR_GLIDE_TRIGGER_DP = 28
     const val MAX_CURSOR_GLIDE_TRIGGER_DP = 64
@@ -497,6 +505,8 @@ object AppPrefs {
     private const val KEY_ENABLE_CHEM_PINYIN_SUGGEST = "enable_chem_pinyin_suggest"
     private const val KEY_ENABLED_EXT_DICT_PACKS = "enabled_ext_dict_packs"
     private const val KEY_PINNED_SYMBOLS = "pinned_symbols_tsv"
+    private const val KEY_FORCE_SOFT_IGNORE_HW = "force_soft_keyboard_ignore_hw"
+    private const val KEY_SOFT_BOTTOM_CHIN_HORIZ_PADDING_DP = "soft_bottom_chin_horiz_padding_dp"
 
     val DEFAULT_IGNORED_PACKAGES = setOf(
         "com.x8bit.bitwarden",
@@ -718,7 +728,12 @@ object AppPrefs {
                 pinnedSymbols = sp.getString(KEY_PINNED_SYMBOLS, null)
                     ?.split('\u001F')
                     ?.filter { it.isNotEmpty() }
-                    ?: emptyList()
+                    ?: emptyList(),
+                forceSoftKeyboardIgnoreHw = sp.getBoolean(KEY_FORCE_SOFT_IGNORE_HW, false),
+                softBottomChinHorizontalPaddingDp = sp.getInt(
+                    KEY_SOFT_BOTTOM_CHIN_HORIZ_PADDING_DP,
+                    DEFAULT_BOTTOM_CHIN_HORIZ_PADDING_DP
+                ).coerceIn(MIN_BOTTOM_CHIN_HORIZ_PADDING_DP, MAX_BOTTOM_CHIN_HORIZ_PADDING_DP)
             )
         }
     }
@@ -1233,6 +1248,21 @@ object AppPrefs {
             put("idlePillDockedRight", s.idlePillDockedRight)
             put("hwCandidateBarScalePercent", s.hwCandidateBarScalePercent)
             put("hwSoftKeyboardPolicy", s.hwSoftKeyboardPolicy.code)
+            put("forceSoftKeyboardIgnoreHw", s.forceSoftKeyboardIgnoreHw)
+        }
+        if (selection.includeShortcuts) {
+            put("clipboardHotkey", s.clipboardHotkey.id)
+            put("symbolHotkey", s.symbolHotkey.id)
+            put("enableSymbolLongPress", s.enableSymbolLongPress)
+            put("enableLetterLongPress", s.enableLetterLongPress)
+            put("enableFlickUpSubLabel", s.enableFlickUpSubLabel)
+            put("enableLongPressSubLabel", s.enableLongPressSubLabel)
+            put("letterLongPressMap", JSONObject().apply {
+                s.letterLongPressMap.forEach { (k, v) -> put(k.toString(), v) }
+            })
+            put("softKeyFlickMap", JSONObject().apply {
+                s.softKeyFlickMap.forEach { (k, v) -> put(k, v) }
+            })
         }
         if (selection.includeInputPrefs) {
             put("ignoreSensitiveClips", s.ignoreSensitiveClips)
@@ -1307,8 +1337,14 @@ object AppPrefs {
             put("launcherIconStyle", s.launcherIconStyle)
             put("softSpacebarGraphic", s.softSpacebarGraphic)
         }
+        if (selection.includeSoftLayout) {
+            put("softBottomChinHorizontalPaddingDp", s.softBottomChinHorizontalPaddingDp)
+        }
         if (selection.includeInputPrefs) {
             put("enableChemPinyinSuggest", s.enableChemPinyinSuggest)
+        }
+        if (selection.includeKaomojiAndSymbols) {
+            put("pinnedSymbols", JSONArray(s.pinnedSymbols))
         }
     }
 
@@ -1441,7 +1477,20 @@ object AppPrefs {
                 obj.optInt("softHapticStrength", cur.softHapticStrength.code)
             ),
             softSpacebarGraphic = obj.optBoolean("softSpacebarGraphic", cur.softSpacebarGraphic),
-            enableChemPinyinSuggest = obj.optBoolean("enableChemPinyinSuggest", cur.enableChemPinyinSuggest)
+            enableChemPinyinSuggest = obj.optBoolean("enableChemPinyinSuggest", cur.enableChemPinyinSuggest),
+            forceSoftKeyboardIgnoreHw = obj.optBoolean("forceSoftKeyboardIgnoreHw", cur.forceSoftKeyboardIgnoreHw),
+            softBottomChinHorizontalPaddingDp = obj.optInt(
+                "softBottomChinHorizontalPaddingDp",
+                cur.softBottomChinHorizontalPaddingDp
+            ).coerceIn(MIN_BOTTOM_CHIN_HORIZ_PADDING_DP, MAX_BOTTOM_CHIN_HORIZ_PADDING_DP),
+            pinnedSymbols = obj.optJSONArray("pinnedSymbols")?.let { arr ->
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val v = arr.optString(i).trim()
+                        if (v.isNotEmpty() && v !in this) add(v)
+                    }
+                }.take(60)
+            } ?: cur.pinnedSymbols
         )
         prefs?.edit()?.apply {
             putString(KEY_CLIPBOARD_HOTKEY, updated.clipboardHotkey.id)
@@ -1539,6 +1588,11 @@ object AppPrefs {
             putInt(KEY_HW_BAR_SCALE_PERCENT, updated.hwCandidateBarScalePercent)
             putInt(KEY_HW_SOFT_KB_POLICY, updated.hwSoftKeyboardPolicy.code)
             putInt(KEY_SOFT_HAPTIC_STRENGTH, updated.softHapticStrength.code)
+            putBoolean(KEY_SOFT_SPACEBAR_GRAPHIC, updated.softSpacebarGraphic)
+            putBoolean(KEY_ENABLE_CHEM_PINYIN_SUGGEST, updated.enableChemPinyinSuggest)
+            putBoolean(KEY_FORCE_SOFT_IGNORE_HW, updated.forceSoftKeyboardIgnoreHw)
+            putInt(KEY_SOFT_BOTTOM_CHIN_HORIZ_PADDING_DP, updated.softBottomChinHorizontalPaddingDp)
+            putString(KEY_PINNED_SYMBOLS, updated.pinnedSymbols.joinToString("\u001F"))
             apply()
         }
         _settings.value = updated
@@ -1761,6 +1815,17 @@ object AppPrefs {
         prefs?.edit()?.putString(KEY_PINNED_SYMBOLS, next.joinToString("\u001F"))?.apply()
         _settings.value = _settings.value.copy(pinnedSymbols = next)
         return nowPinned
+    }
+
+    fun setForceSoftKeyboardIgnoreHw(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_FORCE_SOFT_IGNORE_HW, enabled)?.apply()
+        _settings.value = _settings.value.copy(forceSoftKeyboardIgnoreHw = enabled)
+    }
+
+    fun setSoftBottomChinHorizontalPaddingDp(paddingDp: Int) {
+        val clamped = paddingDp.coerceIn(MIN_BOTTOM_CHIN_HORIZ_PADDING_DP, MAX_BOTTOM_CHIN_HORIZ_PADDING_DP)
+        prefs?.edit()?.putInt(KEY_SOFT_BOTTOM_CHIN_HORIZ_PADDING_DP, clamped)?.apply()
+        _settings.value = _settings.value.copy(softBottomChinHorizontalPaddingDp = clamped)
     }
 
     fun setSoftKeyFlickOutput(keyId: String, output: String?) {

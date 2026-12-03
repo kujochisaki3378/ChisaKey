@@ -46,9 +46,16 @@ object PinyinFuzzyCorrector {
     }
 
     fun correctRawInput(raw: String): List<Pair<String, Double>> {
+        val hasExplicitSep = raw.contains('\'')
         val clean = raw.lowercase().replace("'", "")
         if (clean.isEmpty()) return emptyList()
         if (hasTripleRepeat(clean)) return listOf(clean to 0.0)
+
+        // Respect explicit user apostrophe boundaries when the split is already a valid full/mixed parse
+        // (e.g. `m'ming` MUST NEVER be mutated into `ming`!)
+        if (hasExplicitSep && PinyinSegmenter.isValidMixedSegmentation(PinyinSegmenter.segment(raw))) {
+            return listOf(clean to 0.0)
+        }
 
         val candidates = LinkedHashMap<String, Double>(16)
         fun addCandidate(code: String, penalty: Double) {
@@ -87,6 +94,7 @@ object PinyinFuzzyCorrector {
         // 2. Structural keyboard error recovery when invalid fragments remain
         val baseSeg = PinyinSegmenter.segment(cumulative)
         val baseInvalid = PinyinSegmenter.countInvalidFragments(baseSeg)
+        val baseIsValidMixed = PinyinSegmenter.isValidMixedSegmentation(baseSeg)
         val basePenalty = candidates[cumulative] ?: 0.0
 
         if (baseInvalid in 1..4 && cumulative.length in 3..24) {
@@ -126,6 +134,9 @@ object PinyinFuzzyCorrector {
                 val chars = cumulative.toCharArray()
 
                 // 2b. Accidental duplicate / adjacent extra key deletion
+                // When the input is already a valid mixed initial+full parse (e.g. `mming` -> `m'ming`,
+                // `sshi` -> `s'shi`), penalize deletion heavily so single-char `ming`/`shi` never hijacks #1!
+                val delPenalty = if (baseIsValidMixed) -4.8 else -2.0
                 for (i in regionIndices) {
                     val ch = chars[i]
                     val prev = chars.getOrNull(i - 1)
@@ -141,7 +152,7 @@ object PinyinFuzzyCorrector {
                     if (deleted.isNotEmpty()) {
                         val inv = PinyinSegmenter.countInvalidFragments(PinyinSegmenter.segment(deleted))
                         if (inv < baseInvalid) {
-                            addCandidate(deleted, basePenalty - 2.0)
+                            addCandidate(deleted, basePenalty + delPenalty)
                         }
                     }
                 }
@@ -191,7 +202,8 @@ object PinyinFuzzyCorrector {
 
         val sorted = candidates.entries
             .map { (code, penalty) ->
-                val inv = PinyinSegmenter.countInvalidFragments(PinyinSegmenter.segment(code))
+                val seg = PinyinSegmenter.segment(code)
+                val inv = if (code == clean && baseIsValidMixed) 0 else PinyinSegmenter.countInvalidFragments(seg)
                 Triple(code, penalty, inv)
             }
             .sortedWith(
@@ -245,7 +257,7 @@ object PinyinFuzzyCorrector {
         if (syl == "ni") addIfValid("nin", -0.55)
         if (syl == "nin") addIfValid("ni", -1.35)
 
-        // Retroflex: zh <-> z, ch <-> c, sh <-> s
+        // Retroflex: zh <-> z, ch <-> c, sh <-> s (calibrated so exact spelling stays #1 for common words)
         if (settings.fuzzyRetroflex) {
             val baseList = map.entries.toList()
             for ((k, p) in baseList) {
@@ -258,7 +270,7 @@ object PinyinFuzzyCorrector {
                     k.startsWith("s") -> "sh" + k.substring(1)
                     else -> null
                 }
-                if (swapped != null) addIfValid(swapped, p - 1.5)
+                if (swapped != null) addIfValid(swapped, p - 2.15)
             }
         }
 
@@ -275,7 +287,7 @@ object PinyinFuzzyCorrector {
                     k.endsWith("in") -> k + "g"
                     else -> null
                 }
-                if (swapped != null) addIfValid(swapped, p - 1.5)
+                if (swapped != null) addIfValid(swapped, p - 2.15)
             }
         }
 
@@ -284,14 +296,14 @@ object PinyinFuzzyCorrector {
             val baseList = map.entries.toList()
             for ((k, p) in baseList) {
                 when {
-                    k.startsWith("n") -> addIfValid("l" + k.substring(1), p - 1.6)
+                    k.startsWith("n") -> addIfValid("l" + k.substring(1), p - 2.30)
                     k.startsWith("l") -> {
-                        addIfValid("n" + k.substring(1), p - 1.6)
-                        addIfValid("r" + k.substring(1), p - 1.7)
+                        addIfValid("n" + k.substring(1), p - 2.30)
+                        addIfValid("r" + k.substring(1), p - 2.40)
                     }
-                    k.startsWith("r") -> addIfValid("l" + k.substring(1), p - 1.7)
-                    k.startsWith("f") -> addIfValid("h" + k.substring(1), p - 1.6)
-                    k.startsWith("h") -> addIfValid("f" + k.substring(1), p - 1.6)
+                    k.startsWith("r") -> addIfValid("l" + k.substring(1), p - 2.40)
+                    k.startsWith("f") -> addIfValid("h" + k.substring(1), p - 2.30)
+                    k.startsWith("h") -> addIfValid("f" + k.substring(1), p - 2.30)
                 }
             }
         }
@@ -312,7 +324,7 @@ object PinyinFuzzyCorrector {
             for ((prefix, p1) in acc) {
                 for ((v, p2) in variants) {
                     val totalP = p1 + p2
-                    if (totalP >= -4.6) {
+                    if (totalP >= -3.85) {
                         next.add((prefix + v) to totalP)
                     }
                 }

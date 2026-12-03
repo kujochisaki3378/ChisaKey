@@ -490,7 +490,7 @@ object PinyinEngine {
             return PinyinQueryResult(emptyList(), ComposingDisplayInfo(rawInput), "")
         }
         val contextWord = PinyinBigramIndex.extractContextWord(contextBeforeCursor)
-        val typoVariants = PinyinFuzzyCorrector.correctRawInput(clean)
+        val typoVariants = PinyinFuzzyCorrector.correctRawInput(rawInput)
         val candidates = queryCandidatesInternal(rawInput, clean, typoVariants, settings, now, contextWord)
         val displayInfo = formatComposingDisplayInternal(rawInput, clean, typoVariants)
         val cloudQuery = bestCloudQueryInternal(clean, typoVariants, settings)
@@ -521,7 +521,7 @@ object PinyinEngine {
         val clean = rawInput.lowercase().replace("'", "")
         if (clean.isEmpty()) return emptyList()
         val contextWord = PinyinBigramIndex.extractContextWord(contextBeforeCursor)
-        val typoVariants = PinyinFuzzyCorrector.correctRawInput(clean)
+        val typoVariants = PinyinFuzzyCorrector.correctRawInput(rawInput)
         return queryCandidatesInternal(rawInput, clean, typoVariants, settings, now, contextWord)
     }
 
@@ -594,6 +594,41 @@ object PinyinEngine {
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // 1b. Incomplete-spelling single-char replacement (e.g. typed `d` -> picked `的`, deleted under CANDIDATES_ONLY)
+        if (recentWord.length == 1 && recentPinyinCode.isNotEmpty() && recentWord[0] == deletedChar) {
+            val cleanCode = recentPinyinCode.lowercase().replace("'", "")
+            val initPool = when {
+                cleanCode.length == 1 && cleanCode[0] in 'a'..'z' ->
+                    PinyinDictIndex.lookupInitialSingleChars(cleanCode[0], limit = limit * 2)
+                cleanCode.length in 2..5 && !PinyinSegmenter.isValidSyllable(cleanCode) ->
+                    PinyinDictIndex.lookupPrefix(cleanCode, limit = limit * 2).filter { it.word.length == 1 }
+                else -> emptyList()
+            }
+            if (initPool.isNotEmpty()) {
+                val rankedInit = initPool
+                    .filter { it.word != deletedChar.toString() }
+                    .map { dw ->
+                        val base = ln(dw.weight.toDouble() + 1.0)
+                        val bg = if (ctx.isNotEmpty()) PinyinBigramIndex.bigramBonus(ctx, dw.word) * 1.45 else 0.0
+                        dw to (base + bg)
+                    }
+                    .sortedByDescending { it.second }
+                for ((dw, _) in rankedInit) {
+                    if (out.size >= (limit * 2) / 3) break
+                    if (seen.add(dw.word)) {
+                        out.add(
+                            ImeCandidate(
+                                text = dw.word,
+                                commitText = dw.word,
+                                consumedLength = 0,
+                                replaceBeforeCount = 0
+                            )
+                        )
                     }
                 }
             }
@@ -750,8 +785,34 @@ object PinyinEngine {
                 }
         }
 
-        // 2. Fuzzy full-phrase + Mixed full/initial + Full-coverage Lattice DAG Beam Search across typo variants
         val rawHasApostrophe = rawInput.contains('\'')
+        // 1b. Fuse contextual next-word predictions matching the active input prefix/initials
+        // (e.g. context "今天" + typing "t" / "tq" / "tian" -> boosts "天气" directly into active candidates!)
+        if ((settings.enableNextWordPrediction || settings.hwNextWordPrediction) &&
+            contextWord.isNotEmpty() &&
+            clean.length in 1..12 &&
+            !rawHasApostrophe
+        ) {
+            val predWords = PinyinBigramIndex.predictNextWords(contextWord, limit = 24)
+            for ((rankIdx, pw) in predWords.withIndex()) {
+                if (pw.length !in 1..4) continue
+                val matchKind = matchWordToInputPrefix(pw, clean)
+                if (matchKind > 0) {
+                    val bgBoost = PinyinBigramIndex.bigramBonus(contextWord, pw)
+                    val base = if (matchKind == 2) 11.8 else if (clean.length == 1) 11.1 else 10.6
+                    val demote = demotionPenalty(clean, pw, now)
+                    val score = base + bgBoost * 1.15 - rankIdx * 0.14 + demote
+                    scoredFull.add(
+                        ImeCandidate(
+                            text = pw,
+                            consumedLength = rawInput.length
+                        ) to score
+                    )
+                }
+            }
+        }
+
+        // 2. Fuzzy full-phrase + Mixed full/initial + Full-coverage Lattice DAG Beam Search across typo variants
         val rawSeg = PinyinSegmenter.segment(rawInput)
         val trailingIncomplete = isTrailingIncompletePrefix(rawSeg)
         val isValidMixed = PinyinSegmenter.isValidMixedSegmentation(rawSeg)
@@ -824,13 +885,54 @@ object PinyinEngine {
                 PinyinDictIndex.lookupAbbr(spanAbbr).forEach { dw ->
                     val mixPenalty = matchMixedSyllables(dw.pyField, syllables, settings)
                     if (mixPenalty != null) {
-                        val sc = dictChunkScore(dw.weight, typoPenalty + mixPenalty)
+                        val ctxBg = if (contextWord.isNotEmpty()) PinyinBigramIndex.bigramBonus(contextWord, dw.word) * 1.25 else 0.0
+                        val demote = demotionPenalty(clean, dw.word, now)
+                        val sc = dictChunkScore(dw.weight, typoPenalty + mixPenalty + ctxBg + demote, exactMultiSyllableBonus = true)
                         scoredFull.add(
                             ImeCandidate(
                                 text = dw.word,
                                 consumedLength = rawInput.length
                             ) to sc
                         )
+                    }
+                }
+                // Exhaustive zero-GC mmap expansion for 2-syllable mixed `[initial, full]` & `[full, initial]`
+                // (e.g. `mming`/`m'ming` -> 明明/命名/莫名/美名, `sshi` -> 事实/实时/硕士, even when abbr bucket is capped!)
+                if (!isMutated && syllables.size == 2) {
+                    val s0 = syllables[0]
+                    val s1 = syllables[1]
+                    val s0IsInitOnly = !PinyinSegmenter.isValidSyllable(s0) && PinyinSegmenter.isValidInitial(s0)
+                    val s1IsInitOnly = !PinyinSegmenter.isValidSyllable(s1) && PinyinSegmenter.isValidInitial(s1)
+                    if (s0IsInitOnly && PinyinSegmenter.isValidSyllable(s1)) {
+                        for (candS0 in PinyinSegmenter.allValidSyllables()) {
+                            if (!candS0.startsWith(s0)) continue
+                            val fullCode = candS0 + s1
+                            PinyinDictIndex.lookupFull(fullCode)
+                                .asSequence()
+                                .filter { it.syllableCount == 2 }
+                                .take(6)
+                                .forEach { dw ->
+                                    val ctxBg = if (contextWord.isNotEmpty()) PinyinBigramIndex.bigramBonus(contextWord, dw.word) * 1.25 else 0.0
+                                    val demote = demotionPenalty(clean, dw.word, now)
+                                    val sc = dictChunkScore(dw.weight, typoPenalty - 0.15 + ctxBg + demote, exactMultiSyllableBonus = true)
+                                    scoredFull.add(ImeCandidate(text = dw.word, consumedLength = rawInput.length) to sc)
+                                }
+                        }
+                    } else if (PinyinSegmenter.isValidSyllable(s0) && s1IsInitOnly) {
+                        for (candS1 in PinyinSegmenter.allValidSyllables()) {
+                            if (!candS1.startsWith(s1)) continue
+                            val fullCode = s0 + candS1
+                            PinyinDictIndex.lookupFull(fullCode)
+                                .asSequence()
+                                .filter { it.syllableCount == 2 }
+                                .take(6)
+                                .forEach { dw ->
+                                    val ctxBg = if (contextWord.isNotEmpty()) PinyinBigramIndex.bigramBonus(contextWord, dw.word) * 1.25 else 0.0
+                                    val demote = demotionPenalty(clean, dw.word, now)
+                                    val sc = dictChunkScore(dw.weight, typoPenalty - 0.15 + ctxBg + demote, exactMultiSyllableBonus = true)
+                                    scoredFull.add(ImeCandidate(text = dw.word, consumedLength = rawInput.length) to sc)
+                                }
+                        }
                     }
                 }
             }
@@ -1205,6 +1307,37 @@ object PinyinEngine {
             }
         }
         return results
+    }
+
+    /**
+     * Checks whether a predicted next word [word] matches the active lowercase pinyin input [clean]:
+     * returns 2 for exact full/abbr match, 1 for prefix/initial match, 0 for no match.
+     */
+    private fun matchWordToInputPrefix(word: String, clean: String): Int {
+        if (word.isEmpty() || clean.isEmpty()) return 0
+        val charReadings = ArrayList<List<String>>(word.length)
+        for (ch in word) {
+            val pys = PinyinDictIndex.lookupPinyinsForChar(ch)
+            if (pys.isEmpty()) return 0
+            charReadings.add(pys.take(2))
+        }
+        var best = 0
+        fun dfs(idx: Int, fullAcc: String, abbrAcc: String) {
+            if (best == 2) return
+            if (idx == charReadings.size) {
+                when {
+                    fullAcc == clean || abbrAcc == clean -> best = 2
+                    fullAcc.startsWith(clean) || abbrAcc.startsWith(clean) -> if (best < 1) best = 1
+                }
+                return
+            }
+            for (py in charReadings[idx]) {
+                if (py.isEmpty()) continue
+                dfs(idx + 1, fullAcc + py, abbrAcc + py[0])
+            }
+        }
+        dfs(0, "", "")
+        return best
     }
 
     private fun lengthForFirstSyllables(raw: String, syllables: List<String>, takeCount: Int): Int {

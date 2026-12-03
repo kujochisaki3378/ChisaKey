@@ -211,4 +211,56 @@ class ChemFormulaAndV161Test {
         val greek = SymbolRepository.search("", SymbolRepository.CAT_GREEK, emptyMap(), pinnedSymbols = pinned)
         assertEquals("λ", greek[0].symbol)
     }
+
+    @Test
+    fun `v164 mming preserves mixed two-syllable parse and fuzzy penalties keep exact ahead`() {
+        // Explicit apostrophe m'ming must NOT be mutated into single-syllable ming
+        val explicitVariants = PinyinFuzzyCorrector.correctRawInput("m'ming")
+        assertEquals(listOf("mming" to 0.0), explicitVariants)
+
+        // Plain mming must keep original valid mixed parse first and heavily penalize ming deletion
+        val rawVariants = PinyinFuzzyCorrector.correctRawInput("mming")
+        assertEquals("mming", rawVariants.first().first)
+        val delMing = rawVariants.firstOrNull { it.first == "ming" }
+        assertTrue("Expected ming deletion penalty <= -4.5, got $delMing", delMing == null || delMing.second <= -4.5)
+
+        // Calibrated fuzzy penalties keep exact spelling firmly ahead of fuzzy variants
+        val shiExp = PinyinFuzzyCorrector.expandSyllable("shi", com.padkeyext.data.prefs.PadKeySettings(fuzzyRetroflex = true))
+        val siPen = shiExp.firstOrNull { it.first == "si" }?.second ?: 0.0
+        assertTrue("Expected retroflex fuzzy penalty <= -2.0, got $siPen", siPen <= -2.0)
+    }
+
+    @Test
+    fun `v164 selective shortcuts-only and symbols-only backup selection works`() {
+        val empty = com.padkeyext.data.prefs.BackupExportSelection(
+            includeAppearance = false,
+            includeSoftLayout = false,
+            includeInputPrefs = false,
+            includeHardwarePrefs = false,
+            includeShortcuts = false,
+            includeCustomWords = false,
+            includeKaomojiAndSymbols = false
+        )
+        assertFalse(empty.hasAnySettings)
+        assertFalse(empty.hasAnything)
+
+        val shortcutsOnly = empty.copy(includeShortcuts = true)
+        assertTrue(shortcutsOnly.hasAnySettings)
+        assertTrue(shortcutsOnly.hasAnything)
+
+        val symbolsOnly = empty.copy(includeKaomojiAndSymbols = true)
+        assertTrue(symbolsOnly.hasAnySettings)
+        assertTrue(symbolsOnly.hasAnything)
+
+        val sampleSettings = com.padkeyext.data.prefs.PadKeySettings(
+            softKeyFlickMap = mapOf("q" to "1", "a" to "(ﾟ∀。)"),
+            softBottomChinHorizontalPaddingDp = 44,
+            forceSoftKeyboardIgnoreHw = true
+        )
+        val layoutJson = com.padkeyext.data.prefs.AppPrefs.exportSoftLayoutProfileJson(sampleSettings)
+        assertTrue(layoutJson.contains("\"softKeyFlickMap\""))
+        assertTrue(layoutJson.contains("(ﾟ∀。)"))
+        assertEquals(44, sampleSettings.softBottomChinHorizontalPaddingDp)
+        assertTrue(sampleSettings.forceSoftKeyboardIgnoreHw)
+    }
 }

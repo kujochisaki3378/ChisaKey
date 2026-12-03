@@ -244,6 +244,7 @@ class PinyinBenchmarkTest {
             includeSoftLayout = false,
             includeInputPrefs = false,
             includeHardwarePrefs = false,
+            includeShortcuts = false,
             includeCustomWords = false,
             includeKaomojiAndSymbols = false
         )

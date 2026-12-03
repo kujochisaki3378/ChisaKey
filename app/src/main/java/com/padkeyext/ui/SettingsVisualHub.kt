@@ -1388,6 +1388,16 @@ fun SettingsPhoneSoftSection(settings: PadKeySettings) {
                         onValueChange = { AppPrefs.setSoftKeyboardBottomChinHeightDp(it.roundToInt()) },
                         valueRange = AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP.toFloat()..AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP.toFloat()
                     )
+                    Text(
+                        text = "底栏两侧避让间隔：${settings.softBottomChinHorizontalPaddingDp} dp（主键盘/剪贴板/符号面板同步）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Slider(
+                        value = settings.softBottomChinHorizontalPaddingDp.toFloat(),
+                        onValueChange = { AppPrefs.setSoftBottomChinHorizontalPaddingDp(it.roundToInt()) },
+                        valueRange = AppPrefs.MIN_BOTTOM_CHIN_HORIZ_PADDING_DP.toFloat()..AppPrefs.MAX_BOTTOM_CHIN_HORIZ_PADDING_DP.toFloat()
+                    )
                 }
                 SettingSwitchRow(
                     title = "手机剪贴板默认展开选中条目全文",
@@ -1656,8 +1666,8 @@ fun SettingsGeneralSection(
                 Text(
                     text = when (effectiveDelMode) {
                         PostDeleteMode.OFF -> "仅逐字删除，不弹替换候选"
-                        PostDeleteMode.CANDIDATES_ONLY -> "单字出同音、多字出切词/换词候选；单字母误选(如 l→乐)删字后直接还原声母"
-                        PostDeleteMode.RESTORE_PINYIN -> "刚打完的词 3.5 秒内按退格直接还原回拼音重改"
+                        PostDeleteMode.CANDIDATES_ONLY -> "单字（含 d 等不完全拼写）出同声母/同音候选；多字出切词/换词候选"
+                        PostDeleteMode.RESTORE_PINYIN -> "刚打完的词或单字母误选（如 l→乐）按退格直接还原回拼音重改"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1942,6 +1952,15 @@ fun SettingsHardwareSection(
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                HorizontalDivider(thickness = 0.5.dp)
+
+                SettingSwitchRow(
+                    title = "始终使用软键盘（忽略物理键盘检测）",
+                    subtitle = "纯手机或部分系统（如 MagicOS）未接键盘却只显示浮标时，打开此项强制恢复软键盘",
+                    checked = settings.forceSoftKeyboardIgnoreHw,
+                    onCheckedChange = { AppPrefs.setForceSoftKeyboardIgnoreHw(it) }
                 )
 
                 HorizontalDivider(thickness = 0.5.dp)

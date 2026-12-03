@@ -629,6 +629,7 @@ class PadKeyImeService : InputMethodService() {
         val nowMs = System.currentTimeMillis()
         if (!restarting && (nowMs - lastHwKeyTimeMs) > 4_000L) {
             hwKeyboardActivelyTyping = false
+            manualSoftSummoned = false
         }
         val showSoft = computeShouldShowSoftKeyboard(hasHwKb, settings)
         val autoEnglish = isEnglishPreferredField(attribute)
@@ -881,6 +882,7 @@ class PadKeyImeService : InputMethodService() {
         // Real physical keyboard keystroke detected: auto-collapse soft keyboard into sleek HW bar
         // under SMART_ON_DEMAND or AUTO_HIDE policy (never leave mechanical keyboard stranded!).
         if (event.device != null && !event.device.isVirtual &&
+            !settings.forceSoftKeyboardIgnoreHw &&
             keyCode != KeyEvent.KEYCODE_BACK &&
             keyCode != KeyEvent.KEYCODE_VOLUME_UP &&
             keyCode != KeyEvent.KEYCODE_VOLUME_DOWN
@@ -893,8 +895,15 @@ class PadKeyImeService : InputMethodService() {
                     currentState.showSoftKeyboard
                 ) {
                     refreshHardwareKeyboardState()
-                    requestHideSelf(0)
                     syncFloatingImeBar()
+                    // Only hide the IME window when floating overlay is ACTUALLY active!
+                    // If SYSTEM_ALERT_WINDOW is not granted, the inline candidate bar lives INSIDE
+                    // the IME window — calling requestHideSelf(0) would hide the candidate bar!
+                    if (Settings.canDrawOverlays(this) && _uiState.value.useFloatingImeBar) {
+                        requestHideSelf(0)
+                    } else {
+                        updateInputViewShown()
+                    }
                 }
             }
         }
@@ -1538,11 +1547,8 @@ class PadKeyImeService : InputMethodService() {
                         val brandWord = SmartInputHelper.resolveMixedBrandCasing(raw)
                         val exactEn: ImeCandidate? = if (brandWord != null) {
                             ImeCandidate(text = brandWord, commitText = brandWord, consumedLength = raw.length)
-                        } else if (raw.length >= 3) {
-                            val enRes = EnglishEngine.queryAll(raw)
-                            enRes.candidates.firstOrNull {
-                                it.text.equals(raw, ignoreCase = true) && it.commitText.length >= 3
-                            }
+                        } else if (raw.length >= 3 && EnglishDictIndex.isExactWord(raw)) {
+                            ImeCandidate(text = raw, commitText = raw, consumedLength = raw.length)
                         } else null
                         if (exactEn != null && baseList.none { it.commitText.equals(exactEn.commitText, ignoreCase = true) }) {
                             val merged = baseList.toMutableList()
@@ -1783,10 +1789,11 @@ class PadKeyImeService : InputMethodService() {
             return sendSoftDel
         }
 
-        // Scheme A: If user just accidentally committed a single Chinese char from a 1-letter initial
-        // (e.g. typed `l` and picked `乐`, actually wanted `lai`), deleting it restores `l` directly
-        // into composingRaw with `乐` demoted so user can keep typing `ai` -> `lai` immediately!
-        if (isDeletingRecentCommit &&
+        // Scheme A (RESTORE_PINYIN only): If user accidentally committed a single Chinese char from a
+        // 1-letter initial (e.g. typed `l` and picked `乐`, actually wanted `lai`), restore `l` directly
+        // into composingRaw. Under CANDIDATES_ONLY mode, delete normally and show initial+homophone candidates!
+        if (delMode == PostDeleteMode.RESTORE_PINYIN &&
+            isDeletingRecentCommit &&
             lastCommittedWord.length == 1 &&
             lastCommittedPinyinCode.length == 1 &&
             lastCommittedPinyinCode[0] in 'a'..'z' &&
@@ -2647,20 +2654,54 @@ class PadKeyImeService : InputMethodService() {
             keyCode == KeyEvent.KEYCODE_META_RIGHT
     }
 
-    private fun hasPhysicalKeyboard(): Boolean {
-        val cfg = resources.configuration
-        if (cfg.keyboard == Configuration.KEYBOARD_QWERTY &&
-            cfg.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
-        ) {
-            return true
+    private fun isLikelyRealPhysicalKeyboard(dev: InputDevice): Boolean {
+        if (dev.isVirtual) return false
+        if (dev.keyboardType != InputDevice.KEYBOARD_TYPE_ALPHABETIC) return false
+        if ((dev.sources and InputDevice.SOURCE_KEYBOARD) != InputDevice.SOURCE_KEYBOARD) return false
+
+        // Filter OEM ghost / virtual / multi-screen / sensor / headset devices
+        // (e.g., MagicOS MagicRing virtual nodes or stale sensor/audio nodes; NEVER block real "Honor/Huawei Keyboard"!)
+        val lowerName = (dev.name ?: "").lowercase()
+        val ghostTokens = listOf(
+            "virtual", "uinput", "magicring", "magic_link", "hw_virtual",
+            "gpio", "fingerprint", "touchscreen", "sensor", "avrcp", "headset",
+            "stylus", "pen", "mouse", "trackpad", "gamepad", "joystick",
+            "audio", "button", "power", "volume"
+        )
+        if (ghostTokens.any { lowerName.contains(it) }) return false
+
+        // Verify the device actually exposes core QWERTY keys
+        val hasCoreKeys = runCatching {
+            dev.hasKeys(
+                KeyEvent.KEYCODE_Q,
+                KeyEvent.KEYCODE_A,
+                KeyEvent.KEYCODE_Z,
+                KeyEvent.KEYCODE_SPACE,
+                KeyEvent.KEYCODE_ENTER
+            ).all { it }
+        }.getOrDefault(false)
+        if (!hasCoreKeys) return false
+
+        // On Android 10+ (API 29+), prefer external hardware devices; allow non-external only on tablets
+        // (for built-in pogo-pin magnetic cases that occasionally report isExternal == false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !dev.isExternal) {
+            val isTablet = resources.configuration.smallestScreenWidthDp >= 600
+            if (!isTablet) return false
         }
+        return true
+    }
+
+    private fun hasPhysicalKeyboard(): Boolean {
+        if (AppPrefs.settings.value.forceSoftKeyboardIgnoreHw) return false
         return try {
             inputManager.inputDeviceIds.any { id ->
                 val dev = InputDevice.getDevice(id)
-                dev != null && !dev.isVirtual && dev.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC
+                dev != null && isLikelyRealPhysicalKeyboard(dev)
             }
         } catch (_: Exception) {
-            false
+            val cfg = resources.configuration
+            cfg.keyboard == Configuration.KEYBOARD_QWERTY &&
+                cfg.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
         }
     }
 

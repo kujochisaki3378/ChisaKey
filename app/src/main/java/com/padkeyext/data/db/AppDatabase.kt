@@ -77,6 +77,7 @@ abstract class AppDatabase : RoomDatabase() {
                     "padkeyext.db"
                 )
                     .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
                     .also { INSTANCE = it }
             }

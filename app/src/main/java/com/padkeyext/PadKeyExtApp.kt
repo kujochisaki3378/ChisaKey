@@ -3,6 +3,7 @@ package com.padkeyext
 import android.app.Application
 import com.padkeyext.data.db.AppDatabase
 import com.padkeyext.data.prefs.AppPrefs
+import com.padkeyext.data.prefs.CrashGuard
 
 class PadKeyExtApp : Application() {
 
@@ -11,7 +12,8 @@ class PadKeyExtApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
-        AppPrefs.init(this)
+        CrashGuard.install(this)
+        runCatching { AppPrefs.init(this) }
     }
 
     companion object {

@@ -62,23 +62,31 @@ object CustomLexiconStore {
 
     private fun reloadFromDisk() {
         val dir = appFilesDir ?: return
-        val kaoFile = File(dir, FILE_CUSTOM_KAOMOJI)
-        if (kaoFile.exists()) {
-            _customKaomojis.value = parseSymbolText(kaoFile.readText(Charsets.UTF_8))
+        runCatching {
+            val kaoFile = File(dir, FILE_CUSTOM_KAOMOJI)
+            if (kaoFile.exists()) {
+                _customKaomojis.value = parseSymbolText(kaoFile.readText(Charsets.UTF_8))
+            }
         }
-        val hidKaoFile = File(dir, FILE_HIDDEN_KAOMOJI)
-        if (hidKaoFile.exists()) {
-            _hiddenKaomojis.value = hidKaoFile.readLines(Charsets.UTF_8)
-                .map { unescape(it.trim()) }.filter { it.isNotEmpty() }.toSet()
+        runCatching {
+            val hidKaoFile = File(dir, FILE_HIDDEN_KAOMOJI)
+            if (hidKaoFile.exists()) {
+                _hiddenKaomojis.value = hidKaoFile.readLines(Charsets.UTF_8)
+                    .map { unescape(it.trim()) }.filter { it.isNotEmpty() }.toSet()
+            }
         }
-        val symFile = File(dir, FILE_CUSTOM_SYMBOLS)
-        if (symFile.exists()) {
-            _customSymbols.value = parseSymbolText(symFile.readText(Charsets.UTF_8))
+        runCatching {
+            val symFile = File(dir, FILE_CUSTOM_SYMBOLS)
+            if (symFile.exists()) {
+                _customSymbols.value = parseSymbolText(symFile.readText(Charsets.UTF_8))
+            }
         }
-        val hidSymFile = File(dir, FILE_HIDDEN_SYMBOLS)
-        if (hidSymFile.exists()) {
-            _hiddenSymbols.value = hidSymFile.readLines(Charsets.UTF_8)
-                .map { unescape(it.trim()) }.filter { it.isNotEmpty() }.toSet()
+        runCatching {
+            val hidSymFile = File(dir, FILE_HIDDEN_SYMBOLS)
+            if (hidSymFile.exists()) {
+                _hiddenSymbols.value = hidSymFile.readLines(Charsets.UTF_8)
+                    .map { unescape(it.trim()) }.filter { it.isNotEmpty() }.toSet()
+            }
         }
     }
 

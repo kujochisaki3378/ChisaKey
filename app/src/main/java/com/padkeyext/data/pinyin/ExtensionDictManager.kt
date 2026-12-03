@@ -125,8 +125,14 @@ object ExtensionDictManager {
         )
     )
 
+    private const val MAX_ACTIVE_WORDS = 160_000
+    private val reloadLock = Any()
+
     @Volatile
     private var appDir: File? = null
+
+    @Volatile
+    private var initialized = false
 
     @Volatile
     private var activeWordsByCode: Map<String, List<Pair<String, Int>>> = emptyMap()
@@ -138,9 +144,13 @@ object ExtensionDictManager {
     val totalActiveWords: StateFlow<Int> = _totalActiveWords.asStateFlow()
 
     fun init(context: Context) {
-        val dir = File(context.applicationContext.filesDir, "ext_dicts").apply { mkdirs() }
-        appDir = dir
-        reloadEnabledPacksFromDisk()
+        synchronized(reloadLock) {
+            val dir = File(context.applicationContext.filesDir, "ext_dicts").apply { mkdirs() }
+            appDir = dir
+            if (initialized) return
+            initialized = true
+            reloadEnabledPacksFromDisk()
+        }
     }
 
     fun lookup(cleanCode: String): List<Pair<String, Int>> {
@@ -154,8 +164,8 @@ object ExtensionDictManager {
         _totalActiveWords.value = entries.values.sumOf { it.size }
     }
 
-    fun reloadEnabledPacksFromDisk() {
-        val dir = appDir ?: return
+    fun reloadEnabledPacksFromDisk() = synchronized(reloadLock) {
+        val dir = appDir ?: return@synchronized
         val enabledIds = AppPrefs.settings.value.enabledExtDictPacks
         val statusMap = LinkedHashMap<String, ExtDictPackStatus>()
         val merged = HashMap<String, MutableList<Pair<String, Int>>>(8192)
@@ -167,12 +177,13 @@ object ExtensionDictManager {
             val isEnabled = exists && spec.id in enabledIds
             var count = 0
             if (exists) {
-                if (isEnabled) {
+                if (isEnabled && totalWords < MAX_ACTIVE_WORDS) {
                     runCatching {
                         file.bufferedReader(Charsets.UTF_8).useLines { lines ->
-                            lines.forEach { line ->
+                            for (line in lines) {
+                                if (totalWords + count >= MAX_ACTIVE_WORDS) break
                                 val tab1 = line.indexOf('\t')
-                                if (tab1 <= 0) return@forEach
+                                if (tab1 <= 0) continue
                                 val code = line.substring(0, tab1)
                                 val tab2 = line.indexOf('\t', tab1 + 1)
                                 val word = if (tab2 > tab1) line.substring(tab1 + 1, tab2) else line.substring(tab1 + 1)
@@ -197,12 +208,13 @@ object ExtensionDictManager {
 
         // Also load any custom imported local .dict.yaml packs saved as `local_custom.tsv`
         val customFile = File(dir, "local_custom.tsv")
-        if (customFile.exists() && customFile.length() > 0L) {
+        if (customFile.exists() && customFile.length() > 0L && totalWords < MAX_ACTIVE_WORDS) {
             runCatching {
                 customFile.bufferedReader(Charsets.UTF_8).useLines { lines ->
-                    lines.forEach { line ->
+                    for (line in lines) {
+                        if (totalWords >= MAX_ACTIVE_WORDS) break
                         val tab1 = line.indexOf('\t')
-                        if (tab1 <= 0) return@forEach
+                        if (tab1 <= 0) continue
                         val code = line.substring(0, tab1)
                         val tab2 = line.indexOf('\t', tab1 + 1)
                         val word = if (tab2 > tab1) line.substring(tab1 + 1, tab2) else line.substring(tab1 + 1)
