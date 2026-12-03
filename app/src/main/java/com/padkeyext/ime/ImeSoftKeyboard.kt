@@ -112,6 +112,8 @@ private enum class SoftShiftMode { OFF, SINGLE, LOCKED }
 private val LocalSoftHapticEnabled = compositionLocalOf { true }
 private val LocalSoftKeyPopupEnabled = compositionLocalOf { true }
 private val LocalSoftSpaceGraphic = compositionLocalOf { true }
+private val LocalSoftShiftHeld = compositionLocalOf { false }
+private val LocalSoftSelecting2D = compositionLocalOf { false }
 
 private typealias SoftKbPalette = ResolvedKeyboardPalette
 
@@ -301,6 +303,7 @@ fun ImeSoftKeyboard(
     var shiftMode by remember { mutableStateOf(SoftShiftMode.OFF) }
     var isGlidingCursor by remember { mutableStateOf(false) }
     var isSelecting2D by remember { mutableStateOf(false) }
+    var isSelecting2DDelete by remember { mutableStateOf(false) }
     var spaceTrackpadRequested by remember { mutableStateOf(false) }
     var activeSpaceSide by remember { mutableIntStateOf(-1) } // -1 none, 0 left/full space, 1 right space
     var isShiftHeld by remember { mutableStateOf(false) }
@@ -313,6 +316,7 @@ fun ImeSoftKeyboard(
     val latestOnCursorMove by rememberUpdatedState(onCursorMove)
     val latestOnSelectionDrag by rememberUpdatedState(onSelectionDrag)
     val latestOnSelectionDragEnd by rememberUpdatedState(onSelectionDragEnd)
+    val latestOnBackspace by rememberUpdatedState(onBackspace)
     val latestBackspaceActive by rememberUpdatedState(isBackspaceActive)
     val latestLongPressActive by rememberUpdatedState(isLongPressActive)
     val latestSpaceTrackpad by rememberUpdatedState(spaceTrackpadRequested)
@@ -331,7 +335,7 @@ fun ImeSoftKeyboard(
     }
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val showBottomChin = !isFloating && themeSettings.softKeyboardBottomChinEnabled && (isCompactPhone || !isSplit)
+    val showBottomChin = !isFloating && themeSettings.softKeyboardBottomChinEnabled
     val safeBottom = when {
         isFloating -> 8.dp
         showBottomChin -> maxOf(navBottom, 6.dp)
@@ -481,7 +485,9 @@ fun ImeSoftKeyboard(
     CompositionLocalProvider(
         LocalSoftHapticEnabled provides themeSettings.enableSoftHapticFeedback,
         LocalSoftKeyPopupEnabled provides themeSettings.enableSoftKeyPopup,
-        LocalSoftSpaceGraphic provides themeSettings.softSpacebarGraphic
+        LocalSoftSpaceGraphic provides themeSettings.softSpacebarGraphic,
+        LocalSoftShiftHeld provides isShiftHeld,
+        LocalSoftSelecting2D provides isSelecting2D
     ) {
     Column(
         modifier = outerModifier,
@@ -535,6 +541,7 @@ fun ImeSoftKeyboard(
             onToggleT9 = onToggleT9,
             isGlidingCursor = isGlidingCursor,
             isSelecting2D = isSelecting2D,
+            isSelecting2DDelete = isSelecting2DDelete,
             swipeDeleteSteps = swipeDeleteSteps,
             statusBanner = statusBanner,
             splitHalfPercent = halfPct,
@@ -645,6 +652,7 @@ fun ImeSoftKeyboard(
                         var trackId: PointerId? = null
                         var shiftSelectAnchorId: PointerId? = null
                         var shiftSelectDragId: PointerId? = null
+                        var shiftSelectDeleteOnRelease = false
                         var downX = 0f
                         var downY = 0f
                         var lastX = 0f
@@ -655,16 +663,26 @@ fun ImeSoftKeyboard(
                         var gliding = false
                         var selecting = false
 
+                        fun finishSelectionIfActive() {
+                            if (!selecting) return
+                            selecting = false
+                            isSelecting2D = false
+                            val shouldDelete = shiftSelectDeleteOnRelease
+                            shiftSelectDeleteOnRelease = false
+                            isSelecting2DDelete = false
+                            latestOnSelectionDragEnd()
+                            if (shouldDelete) {
+                                latestOnBackspace()
+                                SoftHapticFeedback.perform(view, SoftHapticKind.BACKSPACE_OR_FN)
+                            }
+                        }
+
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             val pressedChanges = event.changes.filter { it.pressed }
 
                             if (pressedChanges.isEmpty()) {
-                                if (selecting) {
-                                    selecting = false
-                                    isSelecting2D = false
-                                    latestOnSelectionDragEnd()
-                                }
+                                finishSelectionIfActive()
                                 if (gliding || latestSpaceTrackpad) {
                                     gliding = false
                                     isGlidingCursor = false
@@ -673,13 +691,16 @@ fun ImeSoftKeyboard(
                                 trackId = null
                                 shiftSelectAnchorId = null
                                 shiftSelectDragId = null
+                                shiftSelectDeleteOnRelease = false
+                                isSelecting2DDelete = false
                                 multiTouchSeen = false
                                 accumX = 0f
                                 accumY = 0f
                                 continue
                             }
 
-                            // Scheme C: Left thumb holding Shift + second finger (right thumb) 2D drag selects text
+                            // Scheme C: Left thumb holding Shift + second finger (right thumb) 2D drag selects text.
+                            // If the second finger starts on Backspace, promote to 2D cross-line select-and-delete!
                             if (latestEnableShiftSelect && latestShiftHeld && pressedChanges.size == 2) {
                                 if (shiftSelectAnchorId == null) {
                                     // First finger is the Shift pointer; second is the dragging pointer
@@ -687,6 +708,7 @@ fun ImeSoftKeyboard(
                                     val second = pressedChanges.first { it.id != first.id }
                                     shiftSelectAnchorId = first.id
                                     shiftSelectDragId = second.id
+                                    shiftSelectDeleteOnRelease = latestBackspaceActive
                                     downX = second.position.x
                                     downY = second.position.y
                                     lastX = downX
@@ -699,11 +721,15 @@ fun ImeSoftKeyboard(
                                 }
                                 val dragCh = pressedChanges.firstOrNull { it.id == shiftSelectDragId }
                                 if (dragCh != null) {
+                                    if (!selecting && latestBackspaceActive) {
+                                        shiftSelectDeleteOnRelease = true
+                                    }
                                     val tdx = dragCh.position.x - downX
                                     val tdy = dragCh.position.y - downY
                                     if (!selecting && (abs(tdx) > glideSlopPx * 0.72f || abs(tdy) > glideSlopPx * 0.72f)) {
                                         selecting = true
                                         isSelecting2D = true
+                                        isSelecting2DDelete = shiftSelectDeleteOnRelease
                                         shiftConsumedBySelect = true
                                         shiftMode = SoftShiftMode.OFF
                                         lastX = dragCh.position.x
@@ -746,14 +772,12 @@ fun ImeSoftKeyboard(
                                     continue
                                 }
                             } else if (shiftSelectDragId != null) {
-                                // Right thumb lifted while Shift may still be held -> finalize selection immediately
-                                if (selecting) {
-                                    selecting = false
-                                    isSelecting2D = false
-                                    latestOnSelectionDragEnd()
-                                }
+                                // Right thumb or Shift lifted -> finalize selection (and delete if started from Backspace)
+                                finishSelectionIfActive()
                                 shiftSelectAnchorId = null
                                 shiftSelectDragId = null
+                                shiftSelectDeleteOnRelease = false
+                                isSelecting2DDelete = false
                                 multiTouchSeen = true
                                 continue
                             }
@@ -765,11 +789,7 @@ fun ImeSoftKeyboard(
                                     isGlidingCursor = false
                                     spaceTrackpadRequested = false
                                 }
-                                if (selecting) {
-                                    selecting = false
-                                    isSelecting2D = false
-                                    latestOnSelectionDragEnd()
-                                }
+                                finishSelectionIfActive()
                                 continue
                             }
 
@@ -829,7 +849,7 @@ fun ImeSoftKeyboard(
                                 accumX = 0f
                                 accumY = 0f
                                 ch.consume()
-                                if (AppPrefs.settings.value.enableSoftHapticFeedback) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
                                 continue
                             }
 
@@ -839,6 +859,7 @@ fun ImeSoftKeyboard(
                                 CursorGlideMode.OFF -> false
                                 CursorGlideMode.SPACE_ONLY -> startedOnSpace
                                 CursorGlideMode.FULL_KEYBOARD -> true
+                                CursorGlideMode.BOTTOM_BAR -> false
                             }
                             val effectiveGlideSlop = if (startedOnSpace) spaceGlideSlopPx else glideSlopPx
                             val effectiveHorizRatio = if (startedOnSpace) 1.55f else 2.1f
@@ -1505,12 +1526,16 @@ fun ImeSoftKeyboard(
         }
         }
 
+        val isBottomBarCursorEnabled = themeSettings.cursorGlideMode == CursorGlideMode.BOTTOM_BAR
         if (showBottomChin) {
             SoftBottomChinBar(
                 heightDp = themeSettings.softKeyboardBottomChinHeightDp,
                 horizontalPaddingDp = themeSettings.softBottomChinHorizontalPaddingDp,
                 rightActionId = themeSettings.softBottomChinRightAction,
                 palette = palette,
+                enableCursorTrackpad = isBottomBarCursorEnabled,
+                onCursorMove = onCursorMove,
+                onCursorGlidingChange = { isGlidingCursor = it },
                 onSwitchIme = onSwitchIme,
                 onOpenClipboard = onOpenClipboard,
                 onOpenEmoji = onOpenEmoji,
@@ -1521,6 +1546,23 @@ fun ImeSoftKeyboard(
                 },
                 onDismiss = onDismiss
             )
+        } else if (isBottomBarCursorEnabled && !isFloating) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp)
+                    .padding(horizontal = 24.dp, vertical = 3.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                BottomCursorTouchStrip(
+                    modifier = Modifier
+                        .fillMaxWidth(0.84f)
+                        .fillMaxHeight(),
+                    palette = palette,
+                    onCursorMove = onCursorMove,
+                    onGlidingChange = { isGlidingCursor = it }
+                )
+            }
         }
     }
     }
@@ -1654,6 +1696,9 @@ private fun SoftBottomChinBar(
     horizontalPaddingDp: Int,
     rightActionId: String,
     palette: SoftKbPalette,
+    enableCursorTrackpad: Boolean = false,
+    onCursorMove: (Int, Int) -> Unit = { _, _ -> },
+    onCursorGlidingChange: (Boolean) -> Unit = {},
     onSwitchIme: () -> Unit,
     onOpenClipboard: () -> Unit,
     onOpenEmoji: () -> Unit,
@@ -1685,7 +1730,19 @@ private fun SoftBottomChinBar(
                 .clickable(onClick = onSwitchIme)
                 .padding(horizontal = 10.dp, vertical = 7.dp)
         )
-        Spacer(modifier = Modifier.weight(1f))
+        if (enableCursorTrackpad) {
+            BottomCursorTouchStrip(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                palette = palette,
+                onCursorMove = onCursorMove,
+                onGlidingChange = onCursorGlidingChange
+            )
+        } else {
+            Spacer(modifier = Modifier.weight(1f))
+        }
         Row(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -1714,6 +1771,147 @@ private fun SoftBottomChinBar(
     }
 }
 
+@Composable
+private fun BottomCursorTouchStrip(
+    modifier: Modifier = Modifier,
+    palette: SoftKbPalette,
+    onCursorMove: (Int, Int) -> Unit,
+    onGlidingChange: (Boolean) -> Unit
+) {
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val latestOnMove by rememberUpdatedState(onCursorMove)
+    val latestOnGliding by rememberUpdatedState(onGlidingChange)
+    var isTouching by remember { mutableStateOf(false) }
+    var boxWidthPx by remember { mutableStateOf(1f) }
+
+    val deadzonePx = with(density) { 6.dp.toPx() }
+    val stepXPx = with(density) { 14.dp.toPx() }
+    val stepYPx = with(density) { 22.dp.toPx() }
+
+    Box(
+        modifier = modifier
+            .onSizeChanged { boxWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isTouching) palette.accentBg else palette.fnBg.copy(alpha = 0.65f))
+            .border(
+                width = if (isTouching) 1.dp else 0.5.dp,
+                color = if (isTouching) palette.accentText.copy(alpha = 0.5f) else palette.borderColor.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(12.dp)
+            )
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val downEvent = awaitPointerEvent(PointerEventPass.Main)
+                        val down = downEvent.changes.firstOrNull { it.pressed && !it.previousPressed } ?: continue
+                        down.consume()
+                        isTouching = true
+                        val startX = down.position.x
+                        val startY = down.position.y
+                        var lastX = startX
+                        var lastY = startY
+                        var accumX = 0f
+                        var accumY = 0f
+                        var moved = false
+
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Main)
+                            val ch = ev.changes.firstOrNull { it.id == down.id }
+                            if (ch == null || !ch.pressed) {
+                                break
+                            }
+                            ch.consume()
+                            val totalDx = ch.position.x - startX
+                            val totalDy = ch.position.y - startY
+                            if (!moved && (abs(totalDx) >= deadzonePx || abs(totalDy) >= deadzonePx)) {
+                                moved = true
+                                latestOnGliding(true)
+                                lastX = ch.position.x
+                                lastY = ch.position.y
+                                accumX = totalDx
+                                accumY = totalDy
+                            } else if (moved) {
+                                accumX += ch.position.x - lastX
+                                accumY += ch.position.y - lastY
+                                lastX = ch.position.x
+                                lastY = ch.position.y
+                            }
+
+                            if (moved) {
+                                while (accumX >= stepXPx) {
+                                    accumX -= stepXPx
+                                    latestOnMove(+1, 0)
+                                    SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
+                                }
+                                while (accumX <= -stepXPx) {
+                                    accumX += stepXPx
+                                    latestOnMove(-1, 0)
+                                    SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
+                                }
+                                while (accumY >= stepYPx) {
+                                    accumY -= stepYPx
+                                    latestOnMove(0, +1)
+                                    SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
+                                }
+                                while (accumY <= -stepYPx) {
+                                    accumY += stepYPx
+                                    latestOnMove(0, -1)
+                                    SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
+                                }
+                            }
+                        }
+
+                        if (!moved) {
+                            // Single-char nudge when tapping left or right edge of the cursor bar
+                            val frac = startX / boxWidthPx
+                            if (frac <= 0.28f) {
+                                latestOnMove(-1, 0)
+                                SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
+                            } else if (frac >= 0.72f) {
+                                latestOnMove(+1, 0)
+                                SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
+                            }
+                        }
+
+                        isTouching = false
+                        latestOnGliding(false)
+                    }
+                }
+            }
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "◀",
+                fontSize = 9.sp,
+                color = if (isTouching) palette.accentText else palette.subText.copy(alpha = 0.72f),
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+            )
+            Box(
+                modifier = Modifier
+                    .width(if (isTouching) 44.dp else 32.dp)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(
+                        if (isTouching) palette.accentText.copy(alpha = 0.85f)
+                        else palette.subText.copy(alpha = 0.42f)
+                    )
+            )
+            Text(
+                text = "▶",
+                fontSize = 9.sp,
+                color = if (isTouching) palette.accentText else palette.subText.copy(alpha = 0.72f),
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SoftTopBar(
@@ -1733,6 +1931,7 @@ private fun SoftTopBar(
     onToggleT9: () -> Unit = {},
     isGlidingCursor: Boolean,
     isSelecting2D: Boolean,
+    isSelecting2DDelete: Boolean = false,
     swipeDeleteSteps: Int,
     statusBanner: String,
     splitHalfPercent: Int,
@@ -1916,7 +2115,7 @@ private fun SoftTopBar(
                                     .combinedClickable(
                                         onClick = { onSelectCandidate(globalIdx) },
                                         onLongClick = {
-                                            if (hapticOn) view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                            SoftHapticFeedback.perform(view, SoftHapticKind.LONG_PRESS_OR_FLICK)
                                             longPressedCandIdx = globalIdx
                                         }
                                     )
@@ -1974,14 +2173,18 @@ private fun SoftTopBar(
         if (isSelecting2D) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
-                    text = "◀ ▲ ▼ ▶  2D 批量选区中（上下跨行 / 松手出复制剪切）",
+                    text = if (isSelecting2DDelete) {
+                        "◀ ▲ ▼ ▶  跨行选择删除（上下跨行 / 松手删除）"
+                    } else {
+                        "◀ ▲ ▼ ▶  2D 批量选区中（上下跨行 / 松手出复制剪切）"
+                    },
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.enterText,
+                    fontWeight = if (isSelecting2DDelete) FontWeight.Medium else FontWeight.SemiBold,
+                    color = if (isSelecting2DDelete) palette.dangerText else palette.enterText,
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
-                        .background(palette.enterBg)
+                        .background(if (isSelecting2DDelete) palette.dangerBg else palette.enterBg)
                         .padding(horizontal = 14.dp, vertical = 5.dp)
                 )
             }
@@ -2629,7 +2832,7 @@ private fun CandidateMicroTrackpad(
                             stopAutoScroll()
                             scrollRepeatJob = scope.launch {
                                 listState.scrollBy(dir * tapScrollPx)
-                                if (hapticEnabled) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
                                 delay(220L)
                                 while (isTouching) {
                                     listState.scrollBy(dir * holdScrollStepPx)
@@ -2652,7 +2855,7 @@ private fun CandidateMicroTrackpad(
                                         hoverZone = 2
                                         hoveredIdx = -1
                                         latestOnHover(-1)
-                                        if (hapticEnabled) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
                                     }
                                 }
                                 x <= prevEnd -> {
@@ -2692,7 +2895,7 @@ private fun CandidateMicroTrackpad(
                                             lastGlobalIdx = idx
                                             hoveredIdx = idx
                                             latestOnHover(idx)
-                                            if (hapticEnabled) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
                                         }
                                     }
                                 }
@@ -2715,7 +2918,7 @@ private fun CandidateMicroTrackpad(
                         hoverZone = 0
                         hoveredIdx = -1
                         if (commitIdx in latestItems.indices) {
-                            if (hapticEnabled) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            SoftHapticFeedback.perform(view, SoftHapticKind.CANDIDATE_COMMIT)
                             latestOnCommit(commitIdx)
                         } else {
                             latestOnCancel()
@@ -4232,15 +4435,13 @@ private fun FullWidthAbcRows(
 
     fun registerBounds(id: String, ch: Char?, coords: LayoutCoordinates) {
         val pos = coords.positionInRoot()
-        val left = pos.x - gridOriginInRoot.x
-        val top = pos.y - gridOriginInRoot.y
         keyBoundsMap[id] = KeyHitBounds(
             id = id,
             char = ch,
-            left = left,
-            top = top,
-            right = left + coords.size.width.toFloat(),
-            bottom = top + coords.size.height.toFloat()
+            left = pos.x,
+            top = pos.y,
+            right = pos.x + coords.size.width.toFloat(),
+            bottom = pos.y + coords.size.height.toFloat()
         )
     }
 
@@ -4291,20 +4492,22 @@ private fun FullWidthAbcRows(
                                 }
                                 val px = change.position.x
                                 val py = change.position.y
+                                val rootX = px + gridOriginInRoot.x
+                                val rootY = py + gridOriginInRoot.y
                                 // Do not hijack direct touches on Shift or Backspace — ignore this pointer
                                 // for its entire lifetime so swiping UP off Backspace NEVER bleeds into L/M!
                                 val shiftB = keyBoundsMap["fn_shift"]
                                 val bkspB = keyBoundsMap["fn_bksp"]
-                                if ((shiftB != null && shiftB.contains(px, py)) ||
-                                    (bkspB != null && bkspB.contains(px, py))
+                                if ((shiftB != null && shiftB.contains(rootX, rootY)) ||
+                                    (bkspB != null && bkspB.contains(rootX, rootY))
                                 ) {
                                     ignoredPointers.add(pid)
                                     continue
                                 }
                                 val letterKeys = keyBoundsMap.values.filter { it.char != null }
                                 val hit = DynamicKeyHitModel.resolveKeyHit(
-                                    x = px,
-                                    y = py,
+                                    x = rootX,
+                                    y = rootY,
                                     keys = letterKeys,
                                     nextWeights = latestNextWeights,
                                     learnedOffsets = latestLearnedOffsets,
@@ -4314,7 +4517,7 @@ private fun FullWidthAbcRows(
                                 val ch = hit?.char ?: continue
                                 pressedLetters[ch] = true
                                 SoftHapticFeedback.perform(view, SoftHapticKind.CHAR_TAP)
-                                val ptrState = ActiveLetterPointer(ch = ch, bounds = hit, downX = px, downY = py)
+                                val ptrState = ActiveLetterPointer(ch = ch, bounds = hit, downX = rootX, downY = rootY)
                                 val sub = latestSubByChar[ch].orEmpty()
                                 if (latestEnableLongPress && sub.isNotEmpty()) {
                                     ptrState.longJob = scope.launch {
@@ -4341,8 +4544,10 @@ private fun FullWidthAbcRows(
                                 if (change.pressed) {
                                     val sub = latestSubByChar[ptrState.ch].orEmpty()
                                     if (!ptrState.altFired && latestEnableFlick && sub.isNotEmpty()) {
-                                        val upDist = ptrState.downY - change.position.y
-                                        val dx = abs(change.position.x - ptrState.downX)
+                                        val curRootX = change.position.x + gridOriginInRoot.x
+                                        val curRootY = change.position.y + gridOriginInRoot.y
+                                        val upDist = ptrState.downY - curRootY
+                                        val dx = abs(curRootX - ptrState.downX)
                                         if (upDist >= flickUpPx && upDist > dx * 1.45f) {
                                             ptrState.altFired = true
                                             ptrState.longJob?.cancel()
@@ -5302,6 +5507,11 @@ private fun RowScope.SoftKeyCap(
                 awaitPointerEventScope {
                     while (true) {
                         val down = awaitFirstDown(requireUnconsumed = true)
+                        if (latestPressedChanged != null) {
+                            // Consume in Main pass so parent letter grid (FullWidthAbcRows) never hijacks Shift/Space;
+                            // root Shift+2D selection observes PointerEventPass.Initial so this never blocks it.
+                            down.consume()
+                        }
                         val downX = down.position.x
                         val downY = down.position.y
                         pressed = true
@@ -5458,6 +5668,8 @@ private fun RowScope.SoftBackspaceKey(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val hapticEnabled by rememberUpdatedState(LocalSoftHapticEnabled.current)
+    val shiftHeld by rememberUpdatedState(LocalSoftShiftHeld.current)
+    val selecting2D by rememberUpdatedState(LocalSoftSelecting2D.current)
     var pressed by remember { mutableStateOf(false) }
 
     val latestOnBackspace by rememberUpdatedState(onBackspace)
@@ -5483,6 +5695,9 @@ private fun RowScope.SoftBackspaceKey(
                 awaitPointerEventScope {
                     while (true) {
                         val down = awaitFirstDown(requireUnconsumed = true)
+                        val startedWithShift = shiftHeld
+                        // Always consume DOWN in Main pass so FullWidthAbcRows never hijacks Backspace in portrait;
+                        // parent Shift+2D selection runs in PointerEventPass.Initial so this never blocks it.
                         down.consume()
                         val downX = down.position.x
                         val downY = down.position.y
@@ -5493,13 +5708,14 @@ private fun RowScope.SoftBackspaceKey(
                         var swipingDelete = false
                         var currentSteps = 0
                         var repeatFired = false
+                        var consumedByShiftSelect = false
 
-                        val repeatJob = scope.launch {
+                        val repeatJob = if (startedWithShift) null else scope.launch {
                             delay(350L)
-                            if (!swipingDelete && pressed) {
+                            if (!swipingDelete && pressed && !shiftHeld && !selecting2D) {
                                 repeatFired = true
                                 var ticks = 0
-                                while (pressed && !swipingDelete) {
+                                while (pressed && !swipingDelete && !shiftHeld && !selecting2D) {
                                     latestOnBackspace()
                                     ticks++
                                     delay(if (ticks > 18) 32L else 55L)
@@ -5511,16 +5727,31 @@ private fun RowScope.SoftBackspaceKey(
                             val ev = awaitPointerEvent(PointerEventPass.Main)
                             val ch = ev.changes.firstOrNull { it.id == down.id }
                             if (ch == null || !ch.pressed) {
-                                ch?.consume()
+                                if (!startedWithShift && !consumedByShiftSelect) ch?.consume()
                                 break
                             }
+
+                            if (ch.isConsumed || selecting2D || (startedWithShift && shiftHeld)) {
+                                if (ch.isConsumed || selecting2D) {
+                                    consumedByShiftSelect = true
+                                    repeatJob?.cancel()
+                                    if (swipingDelete) {
+                                        swipingDelete = false
+                                        currentSteps = 0
+                                        latestOnSwipeSteps(0)
+                                    }
+                                }
+                                // Yield completely to Shift + 2D cross-line select-and-delete
+                                continue
+                            }
+
                             ch.consume()
 
                             val leftDist = downX - ch.position.x
                             val vertDist = abs(ch.position.y - downY)
                             if (!swipingDelete && !repeatFired && leftDist >= swipeSlopPx && leftDist > vertDist * 1.25f) {
                                 swipingDelete = true
-                                repeatJob.cancel()
+                                repeatJob?.cancel()
                             }
                             if (swipingDelete) {
                                 val steps = if (leftDist < swipeSlopPx * 0.65f) {
@@ -5536,11 +5767,13 @@ private fun RowScope.SoftBackspaceKey(
                             }
                         }
 
-                        repeatJob.cancel()
+                        repeatJob?.cancel()
                         pressed = false
                         latestOnActiveChange(false)
 
-                        if (swipingDelete) {
+                        if (consumedByShiftSelect) {
+                            // Parent Shift+2D selection handler already finalized & deleted the selection
+                        } else if (swipingDelete) {
                             latestOnSwipeCommit(currentSteps)
                         } else if (!repeatFired) {
                             latestOnBackspace()

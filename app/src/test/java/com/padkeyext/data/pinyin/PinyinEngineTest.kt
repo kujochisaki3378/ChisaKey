@@ -188,4 +188,50 @@ class PinyinEngineTest {
         val triangle = PinyinEngine.queryCandidates("sanjiao", emptyMap(), settings).map { it.text }
         assertTrue("Expected △ in sanjiao candidates: $triangle", "△" in triangle)
     }
+
+    @Test
+    fun missingNBeforeG_recoversZhongshanGongyuanAndShangban() {
+        val settings = PadKeySettings()
+        val info = PinyinEngine.formatComposingDisplay("zhogshangongyuanma")
+        assertEquals("zhong'shan'gong'yuan'ma", info.correctedHint)
+        val cands = PinyinEngine.queryCandidates("zhogshangongyuanma", emptyMap(), settings).map { it.text }
+        assertEquals("Expected 中山公园吗 #1 for zhogshangongyuanma, got ${cands.take(5)}", "中山公园吗", cands.firstOrNull())
+
+        val shagban = PinyinEngine.queryCandidates("shagban", emptyMap(), settings).map { it.text }
+        assertTrue("Expected 上班 in top 3 for shagban, got ${shagban.take(5)}", "上班" in shagban.take(3))
+    }
+
+    @Test
+    fun multiFuzzyPinyin_worksForDoubleAndTripleFuzzyWhilePreservingExact() {
+        val allFuzzy = PadKeySettings(
+            fuzzyRetroflex = true,
+            fuzzyNasal = true,
+            fuzzyInitialNLFR = true
+        )
+        // Double retroflex fuzzy (previously killed by -3.85 threshold!): exact 自私 stays #1, 2-fuzzy 只是/知识 surface on page 1
+        val zisi = PinyinEngine.queryCandidates("zisi", emptyMap(), allFuzzy).map { it.text }
+        assertEquals("自私", zisi.firstOrNull())
+        assertTrue("Expected 知识 in top 10 for fuzzy zisi, got ${zisi.take(10)}", "知识" in zisi.take(10))
+
+        val zongsan = PinyinEngine.queryCandidates("zongsan", emptyMap(), allFuzzy).map { it.text }
+        assertTrue("Expected 中山 in top 6 for fuzzy zongsan, got ${zongsan.take(8)}", "中山" in zongsan.take(6))
+
+        // Combined single-syllable retroflex + nasal (previously truncated by .take(3) and -3.85!)
+        val sen = PinyinEngine.queryCandidates("sen", emptyMap(), allFuzzy).map { it.text }
+        assertTrue("Expected 生 or 省 in fuzzy sen candidates, got ${sen.take(25)}", sen.any { it == "生" || it == "省" })
+
+        // Double southern initial fuzzy (`n<->l`, `f<->h`)
+        val lanhang = PinyinEngine.queryCandidates("lanhang", emptyMap(), allFuzzy).map { it.text }
+        assertTrue("Expected 南方 in top 8 for fuzzy lanhang, got ${lanhang.take(10)}", "南方" in lanhang.take(8))
+        val fulan = PinyinEngine.queryCandidates("fulan", emptyMap(), allFuzzy).map { it.text }
+        assertTrue("Expected 湖南 in top 8 for fuzzy fulan, got ${fulan.take(10)}", "湖南" in fulan.take(8))
+
+        // Triple fuzzy (`ch->c`, `eng->en`, `sh->s`)
+        val censi = PinyinEngine.queryCandidates("censi", emptyMap(), allFuzzy).map { it.text }
+        assertTrue("Expected 城市 in top 8 for fuzzy censi, got ${censi.take(10)}", "城市" in censi.take(8))
+
+        // Exact matches MUST still rank #1 when all fuzzy switches are enabled
+        assertEquals("真的", PinyinEngine.queryCandidates("zhende", emptyMap(), allFuzzy).firstOrNull()?.text)
+        assertEquals("正的", PinyinEngine.queryCandidates("zhengde", emptyMap(), allFuzzy).firstOrNull()?.text)
+    }
 }

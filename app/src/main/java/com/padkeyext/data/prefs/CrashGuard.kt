@@ -28,6 +28,38 @@ object CrashGuard {
     private const val KEY_CRASH_STREAK = "crash_streak"
     private const val KEY_SAFE_MODE_NOTICE = "safe_mode_notice"
     private const val RAPID_CRASH_WINDOW_MS = 15_000L
+    private const val MAX_EVENT_RING_SIZE = 80
+
+    private val eventLock = Any()
+    private val eventRing = ArrayDeque<String>(MAX_EVENT_RING_SIZE)
+    private val eventTimeFmt = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    }
+
+    /**
+     * Records a privacy-safe internal state event into the in-memory ring buffer (last 80 events).
+     * NEVER pass user input text, composing pinyin, candidates, or clipboard contents here.
+     */
+    fun logEvent(tag: String, detail: String = "") {
+        val ts = eventTimeFmt.get()?.format(Date()) ?: "00:00:00.000"
+        val entry = if (detail.isEmpty()) "$ts [$tag]" else "$ts [$tag] $detail"
+        synchronized(eventLock) {
+            if (eventRing.size >= MAX_EVENT_RING_SIZE) {
+                eventRing.removeFirst()
+            }
+            eventRing.addLast(entry)
+        }
+    }
+
+    fun getRecentEvents(): List<String> = synchronized(eventLock) {
+        eventRing.toList()
+    }
+
+    fun clearEvents() {
+        synchronized(eventLock) {
+            eventRing.clear()
+        }
+    }
 
     @Volatile
     private var installed = false
@@ -101,6 +133,7 @@ object CrashGuard {
         val sw = StringWriter()
         throwable.printStackTrace(PrintWriter(sw))
 
+        val recentEvents = getRecentEvents()
         val report = buildString {
             appendLine("=== ChisaKey Crash Report ===")
             appendLine("Time: $ts")
@@ -108,6 +141,11 @@ object CrashGuard {
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (SDK ${Build.VERSION.SDK_INT}, ${Build.DISPLAY})")
             appendLine("Thread: ${thread.name}")
             appendLine("Streak: $nextStreak")
+            if (recentEvents.isNotEmpty()) {
+                appendLine()
+                appendLine("--- Recent Events (last ${recentEvents.size}, privacy-safe) ---")
+                recentEvents.forEach { appendLine(it) }
+            }
             appendLine()
             append(sw.toString().take(8000))
         }
@@ -153,11 +191,59 @@ object CrashGuard {
      */
     fun buildDiagnosticReport(context: Context): String {
         val appCtx = context.applicationContext
-        val verName = runCatching {
-            appCtx.packageManager.getPackageInfo(appCtx.packageName, 0).versionName ?: "?"
-        }.getOrDefault("?")
+        val pkgInfo = runCatching {
+            appCtx.packageManager.getPackageInfo(appCtx.packageName, 0)
+        }.getOrNull()
+        val verName = pkgInfo?.versionName ?: "?"
+        val verCode = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkgInfo?.longVersionCode ?: -1L
+            else @Suppress("DEPRECATION") (pkgInfo?.versionCode?.toLong() ?: -1L)
+        }.getOrDefault(-1L)
         val s = AppPrefs.settings.value
         val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+
+        val cfg = runCatching { appCtx.resources.configuration }.getOrNull()
+        val dm = runCatching { appCtx.resources.displayMetrics }.getOrNull()
+        val orient = when (cfg?.orientation) {
+            android.content.res.Configuration.ORIENTATION_LANDSCAPE -> "landscape"
+            android.content.res.Configuration.ORIENTATION_PORTRAIT -> "portrait"
+            else -> "unknown"
+        }
+        val displaySummary = if (cfg != null && dm != null) {
+            "${cfg.screenWidthDp}x${cfg.screenHeightDp}dp (density=${"%.2f".format(Locale.US, dm.density)}, orient=$orient)"
+        } else "unknown"
+
+        val rt = Runtime.getRuntime()
+        val usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024)
+        val maxMb = rt.maxMemory() / (1024 * 1024)
+
+        val canDrawOverlays = runCatching { android.provider.Settings.canDrawOverlays(appCtx) }.getOrDefault(false)
+        val isDefaultIme = runCatching {
+            val cur = android.provider.Settings.Secure.getString(
+                appCtx.contentResolver,
+                android.provider.Settings.Secure.DEFAULT_INPUT_METHOD
+            ).orEmpty()
+            cur.startsWith(appCtx.packageName)
+        }.getOrDefault(false)
+        val sysHapticEnabled = runCatching {
+            @Suppress("DEPRECATION")
+            android.provider.Settings.System.getInt(
+                appCtx.contentResolver,
+                android.provider.Settings.System.HAPTIC_FEEDBACK_ENABLED,
+                -1
+            )
+        }.getOrDefault(-1)
+        val vibSummary = runCatching {
+            val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                appCtx.getSystemService(android.os.VibratorManager::class.java)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                appCtx.getSystemService(android.os.Vibrator::class.java)
+            }
+            if (vib == null) "none"
+            else "hasVib=${vib.hasVibrator()}, hasAmp=${if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) vib.hasAmplitudeControl() else false}"
+        }.getOrDefault("err")
+
         val devicesSummary = runCatching {
             val im = appCtx.getSystemService(android.hardware.input.InputManager::class.java)
             im?.inputDeviceIds?.toList()?.mapNotNull { id ->
@@ -168,16 +254,39 @@ object CrashGuard {
                 } else null
             }?.joinToString("; ").orEmpty()
         }.getOrDefault("err")
+
+        val isVivo = com.padkeyext.ime.SoftHapticFeedback.isVivoOriginOs
+        val compatEff = s.softHapticCompatChannel || isVivo
+        val dictsSummary = runCatching {
+            "pinyin=${com.padkeyext.data.pinyin.PinyinDictIndex.loadedCount.value}, " +
+                "radical=${com.padkeyext.data.symbol.RadicalDictIndex.loadedCount.value}, " +
+                "jp=${com.padkeyext.data.japanese.JapaneseDictIndex.loadedCount.value}, " +
+                "extPacks=${s.enabledExtDictPacks.size}"
+        }.getOrDefault("err")
+
         val lastCrash = readLastCrashLog(appCtx)
+        val recentEvents = getRecentEvents()
         return buildString {
-            appendLine("=== ChisaKey Diagnostic Report ===")
+            appendLine("=== ChisaKey Diagnostic Report (Privacy-Safe) ===")
             appendLine("Time: $ts")
-            appendLine("Version: v$verName")
-            appendLine("Device: ${Build.MANUFACTURER} ${Build.BRAND} ${Build.MODEL}")
+            appendLine("App: v$verName (code=$verCode), SafeMode=$safeModeActive")
+            appendLine("Device: ${Build.MANUFACTURER} ${Build.BRAND} ${Build.MODEL} (vivoOriginOs=$isVivo)")
             appendLine("OS: Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) / ${Build.DISPLAY}")
-            appendLine("Settings: layout=${s.effectiveChineseKeyLayout().id}, haptic=${s.enableSoftHapticFeedback}/${s.softHapticStrength.name}, hwPolicy=${s.hwSoftKeyboardPolicy.name}, ignoreHw=${s.forceSoftKeyboardIgnoreHw}, extPacks=${s.enabledExtDictPacks.size}")
+            appendLine("Display: $displaySummary")
+            appendLine("Memory: heap=${usedMb}MB / max=${maxMb}MB")
+            appendLine("System: overlay=$canDrawOverlays, isDefaultIme=$isDefaultIme, sysHaptic=$sysHapticEnabled, vibrator=($vibSummary)")
+            appendLine("InputSettings: layout=${s.effectiveChineseKeyLayout().id}, shuangpin=${s.shuangpinScheme.id}, fuzzy=${s.fuzzyRetroflex}/${s.fuzzyNasal}/${s.fuzzyInitialNLFR}, pred(s/h)=${s.effectiveNextWordPrediction(true)}/${s.effectiveNextWordPrediction(false)}, del(s/h)=${s.effectivePostDeleteMode(true).name}/${s.effectivePostDeleteMode(false).name}")
+            appendLine("SoftKbSettings: theme=${s.kbThemeId}, haptic=${s.enableSoftHapticFeedback}/${s.softHapticStrength.name}/compat=${s.softHapticCompatChannel}(eff=$compatEff), cursorGlide=${s.cursorGlideMode.name}(${s.cursorGlideTriggerDp}dp), chin=${s.softKeyboardBottomChinEnabled}(${s.softKeyboardBottomChinHeightDp}dp,pad=${s.softBottomChinHorizontalPaddingDp}dp), landSplit=${s.landscapeSoftProfile.splitEnabled}(${s.landscapeSoftProfile.splitHalfPercent}%), portSplit=${s.portraitSoftProfile.splitEnabled}(${s.portraitSoftProfile.splitHalfPercent}%)")
+            appendLine("HwSettings: policy=${s.hwSoftKeyboardPolicy.name}, ignoreHw=${s.forceSoftKeyboardIgnoreHw}, barScale=${s.hwCandidateBarScalePercent}%")
+            appendLine("Dicts: $dictsSummary")
             appendLine("AlphaInputDevices: ${devicesSummary.ifEmpty { "none" }}")
-            appendLine("SafeMode: $safeModeActive")
+            if (recentEvents.isNotEmpty()) {
+                appendLine()
+                appendLine("--- Recent Events (last ${recentEvents.size}, privacy-safe) ---")
+                recentEvents.forEach { appendLine(it) }
+            } else {
+                appendLine("RecentEvents: none")
+            }
             if (lastCrash != null) {
                 appendLine()
                 appendLine("--- Last Crash ---")

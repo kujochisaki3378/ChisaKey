@@ -632,6 +632,10 @@ class PadKeyImeService : InputMethodService() {
             manualSoftSummoned = false
         }
         val showSoft = computeShouldShowSoftKeyboard(hasHwKb, settings)
+        com.padkeyext.data.prefs.CrashGuard.logEvent(
+            "IME",
+            "onStartInput restart=$restarting editable=$isEditableFieldActive hasHw=$hasHwKb showSoft=$showSoft"
+        )
         val autoEnglish = isEnglishPreferredField(attribute)
         val isNumeric = isNumericOnlyField(attribute)
         val isPassword = isPasswordField(attribute)
@@ -675,6 +679,10 @@ class PadKeyImeService : InputMethodService() {
         super.onStartInputView(info, restarting)
         isEditableFieldActive = info != null && info.inputType != InputType.TYPE_NULL
         refreshHardwareKeyboardState()
+        com.padkeyext.data.prefs.CrashGuard.logEvent(
+            "IME",
+            "onStartInputView restart=$restarting editable=$isEditableFieldActive showSoft=${_uiState.value.showSoftKeyboard}"
+        )
         if (isEditableFieldActive) {
             requestCursorTracking(true)
             syncFloatingImeBar()
@@ -684,10 +692,15 @@ class PadKeyImeService : InputMethodService() {
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
-        if (manualSoftSummoned && hasPhysicalKeyboard()) {
+        val hasHw = hasPhysicalKeyboard()
+        com.padkeyext.data.prefs.CrashGuard.logEvent(
+            "IME",
+            "onFinishInputView finishing=$finishingInput editable=$isEditableFieldActive hasHw=$hasHw"
+        )
+        if (manualSoftSummoned && hasHw) {
             manualSoftSummoned = false
         }
-        if (finishingInput || !isEditableFieldActive || !hasPhysicalKeyboard()) {
+        if (finishingInput || !isEditableFieldActive || !hasHw) {
             requestCursorTracking(false)
             hideFloatingImeBar()
         } else {
@@ -900,8 +913,16 @@ class PadKeyImeService : InputMethodService() {
                     // If SYSTEM_ALERT_WINDOW is not granted, the inline candidate bar lives INSIDE
                     // the IME window — calling requestHideSelf(0) would hide the candidate bar!
                     if (Settings.canDrawOverlays(this) && _uiState.value.useFloatingImeBar) {
+                        com.padkeyext.data.prefs.CrashGuard.logEvent(
+                            "HW",
+                            "onKeyDown hideSoft overlay=true policy=${settings.hwSoftKeyboardPolicy.name}"
+                        )
                         requestHideSelf(0)
                     } else {
+                        com.padkeyext.data.prefs.CrashGuard.logEvent(
+                            "HW",
+                            "onKeyDown inlineBar overlay=${Settings.canDrawOverlays(this)} policy=${settings.hwSoftKeyboardPolicy.name}"
+                        )
                         updateInputViewShown()
                     }
                 }
@@ -2751,6 +2772,10 @@ class PadKeyImeService : InputMethodService() {
         }
         val showSoft = computeShouldShowSoftKeyboard(hasHwKb, settings)
         if (_uiState.value.showSoftKeyboard != showSoft) {
+            com.padkeyext.data.prefs.CrashGuard.logEvent(
+                "HW",
+                "refreshHw hasHw=$hasHwKb showSoft=$showSoft policy=${settings.hwSoftKeyboardPolicy.name}"
+            )
             _uiState.update { it.copy(showSoftKeyboard = showSoft) }
             updateInputViewShown()
             syncFloatingImeBar()
@@ -2890,6 +2915,20 @@ class PadKeyImeService : InputMethodService() {
                 val next = state.composingRaw.removeRange(cursor - 1, cursor)
                 if (next.isEmpty()) resetComposingOnly() else updateComposing(next, cursor - 1)
             }
+            return
+        }
+        val ic = currentInputConnection
+        val selected = try {
+            ic?.getSelectedText(0)?.toString().orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        if (selected.isNotEmpty() && ic != null) {
+            if (!state.isPasswordField) rememberSoftUndo(selected)
+            editSelectionAnchor = -1
+            ic.commitText("", 1)
+            clearIdleSuggestions()
+            _uiState.update { it.copy(hasActiveSoftSelection = false) }
             return
         }
         prepareIdleBackspaceCorrection(sendSoftDel = true)

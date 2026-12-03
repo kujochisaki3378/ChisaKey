@@ -159,7 +159,7 @@ object PinyinEngine {
     fun formatComposingDisplay(rawInput: String): ComposingDisplayInfo {
         if (rawInput.isEmpty()) return ComposingDisplayInfo("")
         if (rawInput.startsWith("u") && rawInput.length >= 2) {
-            return ComposingDisplayInfo(rawInput)
+            return formatRadicalComposingDisplay(rawInput)
         }
         val clean = rawInput.lowercase().replace("'", "")
         if (clean.isEmpty() || PinyinFuzzyCorrector.hasTripleRepeat(clean)) {
@@ -176,7 +176,7 @@ object PinyinEngine {
     ): ComposingDisplayInfo {
         if (rawInput.isEmpty()) return ComposingDisplayInfo("")
         if (rawInput.startsWith("u") && rawInput.length >= 2) {
-            return ComposingDisplayInfo(rawInput)
+            return formatRadicalComposingDisplay(rawInput)
         }
         if (clean.isEmpty() || PinyinFuzzyCorrector.hasTripleRepeat(clean)) {
             return ComposingDisplayInfo(displayText = rawInput, correctedHint = "")
@@ -211,6 +211,37 @@ object PinyinEngine {
             PinyinSegmenter.countInvalidFragments(rawSeg) == 1 &&
             !PinyinSegmenter.isValidSyllable(rawSeg.last()) &&
             PinyinSegmenter.isValidPrefix(rawSeg.last())
+    }
+
+    private fun expandFuzzyAbbrs(
+        spanSyllables: List<String>,
+        settings: PadKeySettings,
+        maxKeys: Int = 4
+    ): List<String> {
+        val base = buildString(spanSyllables.size) { spanSyllables.forEach { append(it[0]) } }
+        if (!settings.fuzzyInitialNLFR) return listOf(base)
+        var acc = listOf("")
+        for (syl in spanSyllables) {
+            val c = syl[0]
+            val alts: String = when (c) {
+                'n' -> "nl"
+                'l' -> "lnr"
+                'r' -> "rl"
+                'f' -> "fh"
+                'h' -> "hf"
+                else -> c.toString()
+            }
+            val next = ArrayList<String>(minOf(maxKeys, acc.size * alts.length))
+            for (prefix in acc) {
+                for (a in alts) {
+                    next.add(prefix + a)
+                    if (next.size >= maxKeys) break
+                }
+                if (next.size >= maxKeys) break
+            }
+            acc = next
+        }
+        return acc
     }
 
     private fun matchMixedSyllables(
@@ -436,8 +467,8 @@ object PinyinEngine {
             return PinyinQueryResult(listOf(cand), ComposingDisplayInfo(rawInput), "")
         }
         if (!isShuangpin && rawInput.startsWith("u") && rawInput.length >= 2) {
-            val candidates = queryRadicalCandidates(rawInput, symbolUsage, now)
-            return PinyinQueryResult(candidates, ComposingDisplayInfo(rawInput), "")
+            val candidates = queryRadicalCandidates(rawInput, symbolUsage, now, settings)
+            return PinyinQueryResult(candidates, formatRadicalComposingDisplay(rawInput), "")
         }
         // Double Pinyin (双拼) transparent expansion into canonical full pinyin
         if (isShuangpin) {
@@ -516,7 +547,7 @@ object PinyinEngine {
             return listOf(ImeCandidate(text = rawInput, annotation = "直出", consumedLength = rawInput.length))
         }
         if (rawInput.startsWith("u") && rawInput.length >= 2) {
-            return queryRadicalCandidates(rawInput, symbolUsage, now)
+            return queryRadicalCandidates(rawInput, symbolUsage, now, settings)
         }
         val clean = rawInput.lowercase().replace("'", "")
         if (clean.isEmpty()) return emptyList()
@@ -679,13 +710,35 @@ object PinyinEngine {
         }
     }
 
+    private fun formatRadicalComposingDisplay(rawInput: String): ComposingDisplayInfo {
+        val q = rawInput.substring(1)
+        val combined = RadicalDictIndex.parseCombinedQuery(q)
+        val hint = if (combined != null) {
+            if (combined.pinyinPart.isNotEmpty()) {
+                "部件 ${combined.radicalPart} · 音 ${combined.pinyinPart}"
+            } else {
+                "部件 ${combined.radicalPart} · 输读音"
+            }
+        } else {
+            ""
+        }
+        return ComposingDisplayInfo(displayText = rawInput, correctedHint = hint)
+    }
+
     private fun queryRadicalCandidates(
         rawInput: String,
         symbolUsage: Map<String, SymbolUsageEntity>,
-        now: Long
+        now: Long,
+        settings: PadKeySettings = AppPrefs.settings.value
     ): List<ImeCandidate> {
         val radicalQuery = rawInput.substring(1)
-        val entries = RadicalDictIndex.search(radicalQuery, symbolUsage, now, maxResults = 36)
+        val entries = RadicalDictIndex.search(
+            query = radicalQuery,
+            usageMap = symbolUsage,
+            now = now,
+            maxResults = 36,
+            settings = settings
+        )
         return entries.map { entry ->
             val ann = if (entry.pinyin.isNotEmpty()) "${entry.pinyin}·${entry.name}" else entry.name
             ImeCandidate(
@@ -881,19 +934,20 @@ object PinyinEngine {
             }
 
             if (syllables.size in 2..4 && syllables.any { !PinyinSegmenter.isValidSyllable(it) && PinyinSegmenter.isValidInitial(it) }) {
-                val spanAbbr = buildString(syllables.size) { syllables.forEach { append(it[0]) } }
-                PinyinDictIndex.lookupAbbr(spanAbbr).forEach { dw ->
-                    val mixPenalty = matchMixedSyllables(dw.pyField, syllables, settings)
-                    if (mixPenalty != null) {
-                        val ctxBg = if (contextWord.isNotEmpty()) PinyinBigramIndex.bigramBonus(contextWord, dw.word) * 1.25 else 0.0
-                        val demote = demotionPenalty(clean, dw.word, now)
-                        val sc = dictChunkScore(dw.weight, typoPenalty + mixPenalty + ctxBg + demote, exactMultiSyllableBonus = true)
-                        scoredFull.add(
-                            ImeCandidate(
-                                text = dw.word,
-                                consumedLength = rawInput.length
-                            ) to sc
-                        )
+                for (spanAbbr in expandFuzzyAbbrs(syllables, settings)) {
+                    PinyinDictIndex.lookupAbbr(spanAbbr).forEach { dw ->
+                        val mixPenalty = matchMixedSyllables(dw.pyField, syllables, settings)
+                        if (mixPenalty != null) {
+                            val ctxBg = if (contextWord.isNotEmpty()) PinyinBigramIndex.bigramBonus(contextWord, dw.word) * 1.25 else 0.0
+                            val demote = demotionPenalty(clean, dw.word, now)
+                            val sc = dictChunkScore(dw.weight, typoPenalty + mixPenalty + ctxBg + demote, exactMultiSyllableBonus = true)
+                            scoredFull.add(
+                                ImeCandidate(
+                                    text = dw.word,
+                                    consumedLength = rawInput.length
+                                ) to sc
+                            )
+                        }
                     }
                 }
                 // Exhaustive zero-GC mmap expansion for 2-syllable mixed `[initial, full]` & `[full, initial]`
@@ -937,7 +991,11 @@ object PinyinEngine {
                 }
             }
 
-            if (variantCode.length >= 2 && !((trailingIncomplete || isValidMixed) && isMutated)) {
+            val suppressMutatedLattice = isMutated && (
+                trailingIncomplete ||
+                    (isValidMixed && (inv > 0 || variantCode.length <= clean.length))
+                )
+            if (variantCode.length >= 2 && !suppressMutatedLattice) {
                 val latticeInput = if (!isMutated && rawHasApostrophe) rawInput else variantCode
                 val latticeResults = composeLatticeSentences(
                     rawInput = latticeInput,
@@ -1197,6 +1255,12 @@ object PinyinEngine {
                                 recordSpanWord(end, uw.word, userChunkScore(uw, now, fuzzyPenalty))
                             }
                         }
+                        ExtensionDictManager.lookup(code).take(4).forEach { (extWord, extWeight) ->
+                            if (extWord.length == len) {
+                                val exactPhrase = allowPhraseCalibration && fuzzyPenalty == 0.0 && len >= 2
+                                recordSpanWord(end, extWord, dictChunkScore(extWeight, fuzzyPenalty + 0.35, exactMultiSyllableBonus = exactPhrase))
+                            }
+                        }
                         val dictLimit = if (len == 1) 6 else 5
                         PinyinDictIndex.lookupFull(code)
                             .asSequence()
@@ -1208,18 +1272,20 @@ object PinyinEngine {
                             }
                     }
                 } else if (len in 2..4 && !hasPrefix && hasInit) {
-                    val spanAbbr = buildString(len) { spanSyllables.forEach { append(it[0]) } }
-                    val abbrMatches = PinyinDictIndex.lookupAbbr(spanAbbr)
                     var taken = 0
-                    for (dw in abbrMatches) {
-                        val mixPenalty = matchMixedSyllables(dw.pyField, spanSyllables, settings)
-                        if (mixPenalty != null) {
-                            // Slightly extra penalty when ALL edges are 1-letter initials so full parses always win ties
-                            val allAbbrExtra = if (path.all { it.isInitialAbbr }) -0.9 else -0.35
-                            recordSpanWord(end, dw.word, dictChunkScore(dw.weight, mixPenalty + allAbbrExtra))
-                            taken++
-                            if (taken >= 4) break
+                    for (spanAbbr in expandFuzzyAbbrs(spanSyllables, settings)) {
+                        val abbrMatches = PinyinDictIndex.lookupAbbr(spanAbbr)
+                        for (dw in abbrMatches) {
+                            val mixPenalty = matchMixedSyllables(dw.pyField, spanSyllables, settings)
+                            if (mixPenalty != null) {
+                                // Slightly extra penalty when ALL edges are 1-letter initials so full parses always win ties
+                                val allAbbrExtra = if (path.all { it.isInitialAbbr }) -0.9 else -0.35
+                                recordSpanWord(end, dw.word, dictChunkScore(dw.weight, mixPenalty + allAbbrExtra))
+                                taken++
+                                if (taken >= 4) break
+                            }
                         }
+                        if (taken >= 4) break
                     }
                 } else if (len == 1 && path[0].isInitialAbbr && path[0].text.length == 1) {
                     PinyinDictIndex.lookupInitialSingleChars(path[0].text[0], limit = 3).forEach { dw ->

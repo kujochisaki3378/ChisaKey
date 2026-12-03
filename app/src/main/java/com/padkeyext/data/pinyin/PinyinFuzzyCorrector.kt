@@ -97,7 +97,43 @@ object PinyinFuzzyCorrector {
         val baseIsValidMixed = PinyinSegmenter.isValidMixedSegmentation(baseSeg)
         val basePenalty = candidates[cumulative] ?: 0.0
 
-        if (baseInvalid in 1..4 && cumulative.length in 3..24) {
+        if (baseInvalid in 1..4 && cumulative.length in 3..30) {
+            // 2a-bis. High-precision missing-'n' before 'g' recovery in nasal finals:
+            // og->ong, ag->ang, eg->eng, ig->ing (e.g. `zhogshangongyuanma` -> `zhongshangongyuanma`, `shagban` -> `shangban`)
+            run {
+                var nasalCur = cumulative
+                var nasalInv = baseInvalid
+                for (pass in 1..2) {
+                    val nasalSeg = PinyinSegmenter.segment(nasalCur)
+                    val nasalRegions = invalidRegionIndices(nasalCur, nasalSeg)
+                    var bestFix: String? = null
+                    var bestInv = nasalInv
+                    for (i in nasalRegions) {
+                        if (i >= 1 && i < nasalCur.length && nasalCur[i] == 'g' && nasalCur[i - 1] in "aeio") {
+                            val inserted = buildString(nasalCur.length + 1) {
+                                append(nasalCur, 0, i)
+                                append('n')
+                                append(nasalCur, i, nasalCur.length)
+                            }
+                            val inv = PinyinSegmenter.countInvalidFragments(PinyinSegmenter.segment(inserted))
+                            if (inv < bestInv) {
+                                bestInv = inv
+                                bestFix = inserted
+                                if (inv == 0) break
+                            }
+                        }
+                    }
+                    if (bestFix != null) {
+                        nasalCur = bestFix
+                        nasalInv = bestInv
+                        addCandidate(bestFix, basePenalty - 1.35 * pass)
+                        if (nasalInv == 0) break
+                    } else {
+                        break
+                    }
+                }
+            }
+
             // 2a. Up to 2 greedy adjacent-swap passes
             var swapCur = cumulative
             var curInv = baseInvalid
@@ -317,14 +353,18 @@ object PinyinFuzzyCorrector {
         maxCombos: Int = 20
     ): List<Pair<String, Double>> {
         if (syllables.isEmpty()) return emptyList()
+        val maxPenaltyCutoff = when (syllables.size) {
+            1 -> -4.60
+            else -> -6.80
+        }
         var acc = listOf("" to 0.0)
         for (syl in syllables) {
-            val variants = expandSyllable(syl, settings).take(3)
+            val variants = expandSyllable(syl, settings).take(4)
             val next = ArrayList<Pair<String, Double>>(acc.size * variants.size)
             for ((prefix, p1) in acc) {
                 for ((v, p2) in variants) {
                     val totalP = p1 + p2
-                    if (totalP >= -3.85) {
+                    if (totalP >= maxPenaltyCutoff) {
                         next.add((prefix + v) to totalP)
                     }
                 }

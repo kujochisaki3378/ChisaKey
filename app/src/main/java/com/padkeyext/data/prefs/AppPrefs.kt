@@ -100,6 +100,7 @@ enum class PostDeleteMode(val code: Int, val label: String) {
 enum class CursorGlideMode(val code: Int, val label: String) {
     SPACE_ONLY(0, "仅空格键"),
     FULL_KEYBOARD(1, "全键盘"),
+    BOTTOM_BAR(3, "底部长条"),
     OFF(2, "关闭");
 
     companion object {
@@ -289,7 +290,9 @@ data class PadKeySettings(
     val pinnedSymbols: List<String> = emptyList(),
     // v1.6.4: Force soft keyboard (ignore OEM ghost HW keyboard detection) & customizable bottom chin inset
     val forceSoftKeyboardIgnoreHw: Boolean = false,
-    val softBottomChinHorizontalPaddingDp: Int = AppPrefs.DEFAULT_BOTTOM_CHIN_HORIZ_PADDING_DP
+    val softBottomChinHorizontalPaddingDp: Int = AppPrefs.DEFAULT_BOTTOM_CHIN_HORIZ_PADDING_DP,
+    // v1.7.0: Compatible haptic channel (CONTEXT_CLICK / LONG_PRESS for OriginOS 7 / custom ROMs)
+    val softHapticCompatChannel: Boolean = false
 ) {
     fun effectiveNextWordPrediction(isSoft: Boolean): Boolean =
         if (syncSoftHwInputSettings || isSoft) enableNextWordPrediction else hwNextWordPrediction
@@ -507,6 +510,7 @@ object AppPrefs {
     private const val KEY_PINNED_SYMBOLS = "pinned_symbols_tsv"
     private const val KEY_FORCE_SOFT_IGNORE_HW = "force_soft_keyboard_ignore_hw"
     private const val KEY_SOFT_BOTTOM_CHIN_HORIZ_PADDING_DP = "soft_bottom_chin_horiz_padding_dp"
+    private const val KEY_SOFT_HAPTIC_COMPAT_CHANNEL = "soft_haptic_compat_channel"
 
     val DEFAULT_IGNORED_PACKAGES = setOf(
         "com.x8bit.bitwarden",
@@ -733,7 +737,8 @@ object AppPrefs {
                 softBottomChinHorizontalPaddingDp = sp.getInt(
                     KEY_SOFT_BOTTOM_CHIN_HORIZ_PADDING_DP,
                     DEFAULT_BOTTOM_CHIN_HORIZ_PADDING_DP
-                ).coerceIn(MIN_BOTTOM_CHIN_HORIZ_PADDING_DP, MAX_BOTTOM_CHIN_HORIZ_PADDING_DP)
+                ).coerceIn(MIN_BOTTOM_CHIN_HORIZ_PADDING_DP, MAX_BOTTOM_CHIN_HORIZ_PADDING_DP),
+                softHapticCompatChannel = sp.getBoolean(KEY_SOFT_HAPTIC_COMPAT_CHANNEL, false)
             )
         }
     }
@@ -1295,6 +1300,7 @@ object AppPrefs {
             put("enableLongPressSubLabel", s.enableLongPressSubLabel)
             put("enableSoftHapticFeedback", s.enableSoftHapticFeedback)
             put("softHapticStrength", s.softHapticStrength.code)
+            put("softHapticCompatChannel", s.softHapticCompatChannel)
             put("enableSoftKeyPopup", s.enableSoftKeyPopup)
         }
         if (selection.includeSoftLayout) {
@@ -1476,6 +1482,7 @@ object AppPrefs {
             softHapticStrength = SoftHapticStrength.fromCode(
                 obj.optInt("softHapticStrength", cur.softHapticStrength.code)
             ),
+            softHapticCompatChannel = obj.optBoolean("softHapticCompatChannel", cur.softHapticCompatChannel),
             softSpacebarGraphic = obj.optBoolean("softSpacebarGraphic", cur.softSpacebarGraphic),
             enableChemPinyinSuggest = obj.optBoolean("enableChemPinyinSuggest", cur.enableChemPinyinSuggest),
             forceSoftKeyboardIgnoreHw = obj.optBoolean("forceSoftKeyboardIgnoreHw", cur.forceSoftKeyboardIgnoreHw),
@@ -1588,6 +1595,7 @@ object AppPrefs {
             putInt(KEY_HW_BAR_SCALE_PERCENT, updated.hwCandidateBarScalePercent)
             putInt(KEY_HW_SOFT_KB_POLICY, updated.hwSoftKeyboardPolicy.code)
             putInt(KEY_SOFT_HAPTIC_STRENGTH, updated.softHapticStrength.code)
+            putBoolean(KEY_SOFT_HAPTIC_COMPAT_CHANNEL, updated.softHapticCompatChannel)
             putBoolean(KEY_SOFT_SPACEBAR_GRAPHIC, updated.softSpacebarGraphic)
             putBoolean(KEY_ENABLE_CHEM_PINYIN_SUGGEST, updated.enableChemPinyinSuggest)
             putBoolean(KEY_FORCE_SOFT_IGNORE_HW, updated.forceSoftKeyboardIgnoreHw)
@@ -1778,6 +1786,11 @@ object AppPrefs {
     fun setSoftHapticStrength(strength: SoftHapticStrength) {
         prefs?.edit()?.putInt(KEY_SOFT_HAPTIC_STRENGTH, strength.code)?.apply()
         _settings.value = _settings.value.copy(softHapticStrength = strength)
+    }
+
+    fun setSoftHapticCompatChannel(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_SOFT_HAPTIC_COMPAT_CHANNEL, enabled)?.apply()
+        _settings.value = _settings.value.copy(softHapticCompatChannel = enabled)
     }
 
     fun setOnboardingPlaygroundCompleted(completed: Boolean) {

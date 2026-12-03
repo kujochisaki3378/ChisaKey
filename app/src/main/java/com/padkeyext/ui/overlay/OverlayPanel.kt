@@ -82,6 +82,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.IntSize
 import com.padkeyext.R
+import com.padkeyext.ime.SoftHapticFeedback
+import com.padkeyext.ime.SoftHapticKind
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -927,11 +929,20 @@ private fun ClipboardSplitContent(
     val swipeOpenPx = with(density) { 30.dp.toPx() }
     val latestCallbacks by rememberUpdatedState(callbacks)
 
+    val isTokenizingAny = tokenizeClipId != null
+    val leftPaneWeight = when {
+        !useSplit -> 1f
+        isDockedSoft && isTokenizingAny -> 0.62f
+        isDockedSoft -> 0.58f
+        else -> 0.57f
+    }
+    val rightPaneWeight = (1f - leftPaneWeight).coerceAtLeast(0.36f)
+
     Row(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             modifier = Modifier
-                .weight(if (useSplit) (if (isDockedSoft) 0.52f else 0.57f) else 1f)
+                .weight(leftPaneWeight)
                 .fillMaxHeight()
                 .padding(horizontal = if (isDockedSoft) 8.dp else 6.dp, vertical = if (isDockedSoft) 6.dp else 4.dp),
             verticalArrangement = Arrangement.spacedBy(if (isDockedSoft) 5.dp else 2.dp)
@@ -955,14 +966,10 @@ private fun ClipboardSplitContent(
                                 Modifier.clickable {
                                     if (isDockedSoft && useSplit) {
                                         if (index == dockedSelectedIdx) {
-                                            if (AppPrefs.settings.value.enableSoftHapticFeedback) {
-                                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                            }
+                                            SoftHapticFeedback.perform(view, SoftHapticKind.CANDIDATE_COMMIT)
                                             callbacks.onSelectClip(index, false)
                                         } else {
-                                            if (AppPrefs.settings.value.enableSoftHapticFeedback) {
-                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                            }
+                                            SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
                                             dockedSelectedIdx = index
                                         }
                                     } else {
@@ -1008,21 +1015,15 @@ private fun ClipboardSplitContent(
                                                     }
                                                 }
                                                 if (horizSwiped) {
-                                                    if (AppPrefs.settings.value.enableSoftHapticFeedback) {
-                                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                                    }
+                                                    SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
                                                     dockedSelectedIdx = index
                                                     phoneExpandedId = if (phoneExpandedId == item.id) null else item.id
                                                 } else if (!moved && !consumedExternally) {
                                                     if (index == dockedSelectedIdx) {
-                                                        if (AppPrefs.settings.value.enableSoftHapticFeedback) {
-                                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                                        }
+                                                        SoftHapticFeedback.perform(view, SoftHapticKind.CANDIDATE_COMMIT)
                                                         latestCallbacks.onSelectClip(index, false)
                                                     } else {
-                                                        if (AppPrefs.settings.value.enableSoftHapticFeedback) {
-                                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                                        }
+                                                        SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
                                                         dockedSelectedIdx = index
                                                         if (phonePreviewExpandedDefault) phoneExpandedId = item.id
                                                     }
@@ -1124,13 +1125,12 @@ private fun ClipboardSplitContent(
                                         selectedTokenIndices + idx
                                     }
                                 },
+                                onSetSelection = { selectedTokenIndices = it },
                                 onSelectAll = { count -> selectedTokenIndices = (0 until count).toSet() },
                                 onClearSelection = { selectedTokenIndices = emptySet() },
                                 onCommitSelected = { joined ->
                                     if (joined.isNotEmpty()) {
-                                        if (AppPrefs.settings.value.enableSoftHapticFeedback) {
-                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                        }
+                                        SoftHapticFeedback.perform(view, SoftHapticKind.CANDIDATE_COMMIT)
                                         callbacks.onCommitCustomText(joined)
                                         tokenizeClipId = null
                                         selectedTokenIndices = emptySet()
@@ -1238,7 +1238,7 @@ private fun ClipboardSplitContent(
             }
             Column(
                 modifier = Modifier
-                    .weight(if (isDockedSoft) 0.48f else 0.43f)
+                    .weight(rightPaneWeight)
                     .fillMaxHeight()
                     .background(
                         palette?.fnBg?.copy(alpha = 0.48f)
@@ -1260,13 +1260,12 @@ private fun ClipboardSplitContent(
                                     selectedTokenIndices + idx
                                 }
                             },
+                            onSetSelection = { selectedTokenIndices = it },
                             onSelectAll = { count -> selectedTokenIndices = (0 until count).toSet() },
                             onClearSelection = { selectedTokenIndices = emptySet() },
                             onCommitSelected = { joined ->
                                 if (joined.isNotEmpty()) {
-                                    if (AppPrefs.settings.value.enableSoftHapticFeedback) {
-                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    }
+                                    SoftHapticFeedback.perform(view, SoftHapticKind.CANDIDATE_COMMIT)
                                     callbacks.onCommitCustomText(joined)
                                     tokenizeClipId = null
                                     selectedTokenIndices = emptySet()
@@ -1340,7 +1339,7 @@ private fun ClipboardSplitContent(
                                     bold = true,
                                     modifier = Modifier.weight(1.1f)
                                 ) {
-                                    if (AppPrefs.settings.value.enableSoftHapticFeedback) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    SoftHapticFeedback.perform(view, SoftHapticKind.CANDIDATE_COMMIT)
                                     callbacks.onSelectClip(activeIdx, false)
                                 }
                                 DockedClipActionChip(
@@ -1350,7 +1349,7 @@ private fun ClipboardSplitContent(
                                     bold = false,
                                     modifier = Modifier.weight(1.05f)
                                 ) {
-                                    if (AppPrefs.settings.value.enableSoftHapticFeedback) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    SoftHapticFeedback.perform(view, SoftHapticKind.CANDIDATE_COMMIT)
                                     callbacks.onSelectClip(activeIdx, true)
                                 }
                                 DockedClipActionChip(
@@ -1406,6 +1405,7 @@ private fun ClipboardTokenizerSection(
     text: String,
     selectedIndices: Set<Int>,
     onToggleIndex: (Int) -> Unit,
+    onSetSelection: (Set<Int>) -> Unit,
     onSelectAll: (Int) -> Unit,
     onClearSelection: () -> Unit,
     onCommitSelected: (String) -> Unit,
@@ -1419,6 +1419,13 @@ private fun ClipboardTokenizerSection(
         SmartInputHelper.tokenizeForClipboard(text, PinyinDictIndex::containsWord)
     }
     val scrollState = rememberScrollState()
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val verticalLockSlopPx = with(density) { 10.dp.toPx() }
+    val horizSelectSlopPx = with(density) { 22.dp.toPx() }
+    var swipeSelectEnabled by remember { mutableStateOf(true) }
+    var isDragSelecting by remember { mutableStateOf(false) }
+
     val accentBg = palette?.accentBg ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
     val accentText = palette?.accentText ?: MaterialTheme.colorScheme.primary
     val enterBg = palette?.enterBg ?: MaterialTheme.colorScheme.primary
@@ -1446,6 +1453,18 @@ private fun ClipboardTokenizerSection(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
+                    text = if (swipeSelectEnabled) "横滑连选" else "仅点选",
+                    fontSize = if (isDockedSoft) 10.5.sp else 9.5.sp,
+                    fontWeight = if (swipeSelectEnabled) FontWeight.Medium else FontWeight.Normal,
+                    color = if (swipeSelectEnabled) accentText else subText,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (swipeSelectEnabled) accentBg else chipBg)
+                        .clickable { swipeSelectEnabled = !swipeSelectEnabled }
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                )
+                Text(
                     text = "全选",
                     fontSize = if (isDockedSoft) 10.5.sp else 9.5.sp,
                     color = subText,
@@ -1472,51 +1491,130 @@ private fun ClipboardTokenizerSection(
 
         val chipBounds = remember(tokens) { mutableStateMapOf<Int, Rect>() }
         val latestSelected by rememberUpdatedState(selectedIndices)
-        val latestToggle by rememberUpdatedState(onToggleIndex)
+        val latestSetSelection by rememberUpdatedState(onSetSelection)
+        val latestSwipeEnabled by rememberUpdatedState(swipeSelectEnabled)
+
+        fun findTokenIndexAt(pos: Offset): Int? {
+            chipBounds.entries.firstOrNull { it.value.contains(pos) }?.let { return it.key }
+            if (chipBounds.isEmpty()) return null
+            // Same-row nearest match (handles gaps between chips & empty right margin of a line)
+            var bestRowIdx: Int? = null
+            var bestRowDist = Float.MAX_VALUE
+            for ((idx, r) in chipBounds) {
+                if (pos.y >= r.top - 10f && pos.y <= r.bottom + 10f) {
+                    val dx = when {
+                        pos.x < r.left -> r.left - pos.x
+                        pos.x > r.right -> pos.x - r.right
+                        else -> 0f
+                    }
+                    if (dx < bestRowDist) {
+                        bestRowDist = dx
+                        bestRowIdx = idx
+                    }
+                }
+            }
+            if (bestRowIdx != null) return bestRowIdx
+            // Nearest overall chip when finger sits in vertical spacing between lines
+            var bestIdx: Int? = null
+            var bestDist = Float.MAX_VALUE
+            for ((idx, r) in chipBounds) {
+                val dx = when {
+                    pos.x < r.left -> r.left - pos.x
+                    pos.x > r.right -> pos.x - r.right
+                    else -> 0f
+                }
+                val dy = when {
+                    pos.y < r.top -> r.top - pos.y
+                    pos.y > r.bottom -> pos.y - r.bottom
+                    else -> 0f
+                }
+                val d = hypot(dx, dy)
+                if (d < bestDist) {
+                    bestDist = d
+                    bestIdx = idx
+                }
+            }
+            return bestIdx
+        }
 
         Box(
             modifier = Modifier
-                .then(if (fillAvailableHeight) Modifier.weight(1f) else Modifier.height(108.dp))
+                .then(if (fillAvailableHeight) Modifier.weight(1f) else Modifier.height(148.dp))
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
                 .background(palette?.panelBg?.copy(alpha = 0.65f) ?: MaterialTheme.colorScheme.surface.copy(alpha = 0.7f))
                 .padding(6.dp)
-                .verticalScroll(scrollState)
+                .verticalScroll(scrollState, enabled = !isDragSelecting)
         ) {
             FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .pointerInput(tokens) {
+                    .pointerInput(tokens, verticalLockSlopPx, horizSelectSlopPx) {
                         awaitPointerEventScope {
                             while (true) {
-                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val down = awaitFirstDown(
+                                    requireUnconsumed = false,
+                                    pass = PointerEventPass.Initial
+                                )
+                                if (!latestSwipeEnabled) continue
                                 val downPos = down.position
-                                val startIdx = chipBounds.entries.firstOrNull { it.value.contains(downPos) }?.key
+                                val startIdx = findTokenIndexAt(downPos)
                                 var dragging = false
+                                var lockedVertical = false
+                                var anchorIdx: Int? = startIdx
+                                var baseSelection: Set<Int> = emptySet()
                                 var targetSelectState = true
-                                val touchedInDrag = HashSet<Int>()
+                                var lastHitIdx: Int? = null
+
                                 while (true) {
-                                    val ev = awaitPointerEvent(PointerEventPass.Main)
+                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
                                     val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (!ch.pressed) break
+                                    if (!ch.pressed) {
+                                        if (dragging) {
+                                            // Consume UP so child `.clickable` never double-toggles the chip on lift
+                                            ch.consume()
+                                        }
+                                        break
+                                    }
+                                    if (lockedVertical) continue
+
                                     val dx = ch.position.x - downPos.x
                                     val dy = ch.position.y - downPos.y
-                                    if (!dragging && abs(dx) > 18f && abs(dx) > abs(dy) * 1.15f) {
-                                        dragging = true
-                                        targetSelectState = startIdx == null || startIdx !in latestSelected
-                                        if (startIdx != null && touchedInDrag.add(startIdx)) {
-                                            val isSel = startIdx in latestSelected
-                                            if (isSel != targetSelectState) latestToggle(startIdx)
+                                    if (!dragging) {
+                                        // Vertical scroll / paging wins immediately when user swipes vertically
+                                        if (abs(dy) >= verticalLockSlopPx && abs(dy) >= abs(dx) * 0.8f) {
+                                            lockedVertical = true
+                                            continue
+                                        }
+                                        // Horizontal drag-select locks in range selection (cross-line continuous!)
+                                        if (abs(dx) >= horizSelectSlopPx && abs(dx) > abs(dy) * 1.85f) {
+                                            dragging = true
+                                            isDragSelecting = true
+                                            baseSelection = latestSelected
+                                            anchorIdx = startIdx ?: findTokenIndexAt(ch.position)
+                                            targetSelectState = anchorIdx == null || anchorIdx !in baseSelection
+                                            lastHitIdx = null
                                         }
                                     }
                                     if (dragging) {
                                         ch.consume()
-                                        val hitIdx = chipBounds.entries.firstOrNull { it.value.contains(ch.position) }?.key
-                                        if (hitIdx != null && touchedInDrag.add(hitIdx)) {
-                                            val isSel = hitIdx in latestSelected
-                                            if (isSel != targetSelectState) latestToggle(hitIdx)
+                                        val hitIdx = findTokenIndexAt(ch.position)
+                                        val a = anchorIdx ?: hitIdx?.also { anchorIdx = it }
+                                        if (a != null && hitIdx != null && hitIdx != lastHitIdx) {
+                                            lastHitIdx = hitIdx
+                                            val range = minOf(a, hitIdx)..maxOf(a, hitIdx)
+                                            val next = if (targetSelectState) {
+                                                baseSelection + range
+                                            } else {
+                                                baseSelection - range
+                                            }
+                                            latestSetSelection(next)
+                                            SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
                                         }
                                     }
+                                }
+                                if (isDragSelecting) {
+                                    isDragSelecting = false
                                 }
                             }
                         }
@@ -2171,7 +2269,7 @@ private fun ThumbSymbolTrackpad(
                     .clip(RoundedCornerShape(8.dp))
                     .background(palette.enterBg)
                     .clickable(enabled = currentSymbol.isNotEmpty()) {
-                        if (AppPrefs.settings.value.enableSoftHapticFeedback) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        SoftHapticFeedback.perform(view, SoftHapticKind.CANDIDATE_COMMIT)
                         onCommitSymbol(currentSymbol)
                     },
                 contentAlignment = Alignment.Center
@@ -2237,7 +2335,7 @@ private fun ThumbSymbolTrackpad(
                                 if (latestRelease && y < -quickStripHeightPx) {
                                     if (!isInCancelZone) {
                                         isInCancelZone = true
-                                        if (AppPrefs.settings.value.enableSoftHapticFeedback) view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                        SoftHapticFeedback.perform(view, SoftHapticKind.LONG_PRESS_OR_FLICK)
                                     }
                                     scrollVelocityPx = 0f
                                     return
@@ -2256,7 +2354,7 @@ private fun ThumbSymbolTrackpad(
                                 val nextIdx = mapNormalizedToGridIndex(nx, ny)
                                 if (nextIdx != latestHighlighted) {
                                     latestOnHighlight(nextIdx)
-                                    if (AppPrefs.settings.value.enableSoftHapticFeedback) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
                                 }
                             }
 
@@ -2286,12 +2384,12 @@ private fun ThumbSymbolTrackpad(
                             if (!targetSym.isNullOrEmpty()) {
                                 if (latestRelease) {
                                     if (!cancelled) {
-                                        if (AppPrefs.settings.value.enableSoftHapticFeedback) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        SoftHapticFeedback.perform(view, SoftHapticKind.CANDIDATE_COMMIT)
                                         latestOnCommit(targetSym)
                                     }
                                 } else if (!moved) {
                                     // Mode B: quick tap inside trackpad commits current highlighted symbol
-                                    if (AppPrefs.settings.value.enableSoftHapticFeedback) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    SoftHapticFeedback.perform(view, SoftHapticKind.CANDIDATE_COMMIT)
                                     latestOnCommit(targetSym)
                                 }
                             }
@@ -2371,7 +2469,7 @@ private fun FastScrollStrip(
                     while (true) {
                         val down = awaitFirstDown(requireUnconsumed = true)
                         pressed = true
-                        if (AppPrefs.settings.value.enableSoftHapticFeedback) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
                         var held = false
                         val job = scope.launch {
                             delay(220L)
