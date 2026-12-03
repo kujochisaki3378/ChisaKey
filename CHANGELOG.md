@@ -2,6 +2,16 @@
 
 All notable changes to **ChisaKey** will be documented in this file.
 
+## [1.6.5] - 2026-12-03
+
+### Fixed
+- **彻底修复 v1.6.4 在 Android 13+（HyperOS / OriginOS / MagicOS）完全无震动的问题，同时根治 vivo OriginOS 7 字母不震动**：
+  - 根因：Android 13+ 会静默丢弃 `InputMethodService` 未携带 `VibrationAttributes.USAGE_TOUCH` 的直接 `Vibrator.vibrate()` 调用（归类为 `USAGE_UNKNOWN` 后台拦截）。
+  - 修复：默认「轻柔 / 标准」走受系统 IME 窗口信任的 `View.performHapticFeedback`（自动打上 `USAGE_IME` 标签绝不被拦截），并将被 vivo OriginOS 7 静默屏蔽的 `KEYBOARD_TAP` 统一替换为全机型通行的 `VIRTUAL_KEY`；「强劲」档使用显式携带 `VibrationAttributes.USAGE_TOUCH`（API 33+）/ `AudioAttributes.USAGE_ASSISTANCE_SONIFICATION` 的线性马达脉冲，全系机型字母与退格均恢复清脆震动。
+
+### Added
+- **手动一键导出诊断与崩溃日志**：在「通用设置」底部新增「复制诊断与崩溃日志」按钮，可随时一键复制机型、系统版本、外接键盘设备节点列表与最近崩溃堆栈（纯本地生成、不含输入隐私），方便快速定位任何机型兼容问题。
+
 ## [1.6.4] - 2026-12-03
 
 ### Fixed

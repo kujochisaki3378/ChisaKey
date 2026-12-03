@@ -1815,6 +1815,30 @@ fun SettingsGeneralSection(
                 }
             }
         }
+
+        // 5. Manual Diagnostic & Crash Log Export Card (1-tap copy for troubleshooting)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+        ) {
+            val diagContext = LocalContext.current
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("问题排查与诊断日志", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "遇到闪退、震动或外接键盘异常时，可一键复制机型环境与最近崩溃日志发给开发者（纯本地生成，不含输入内容）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = {
+                        val report = com.padkeyext.data.prefs.CrashGuard.buildDiagnosticReport(diagContext)
+                        val cm = diagContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("ChisaKeyDiagnostic", report))
+                        Toast.makeText(diagContext, "诊断日志已复制到剪贴板", Toast.LENGTH_SHORT).show()
+                    }) { Text("复制诊断与崩溃日志") }
+                }
+            }
+        }
     }
 }
 

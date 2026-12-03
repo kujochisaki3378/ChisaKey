@@ -6,7 +6,7 @@
 
 **为安卓平板与手机而生的双形态轻量离线输入法：手持时「拇指不离舒适区」，接键盘时「智能按需不触屏」**
 
-[![Version](https://img.shields.io/badge/version-v1.6.4-F29BB3?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.6.5-F29BB3?style=flat-square)](CHANGELOG.md)
 [![APK Size](https://img.shields.io/badge/APK-~10%20MB-3E313B?style=flat-square)](../../releases)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026--34)-E26D8A?style=flat-square)](#安装与上手)
 [![Offline First](https://img.shields.io/badge/Engine-零%20GC%20mmap%20离线引擎%20·%20无广告-281F26?style=flat-square)](#隐私与权限说明)

@@ -1,7 +1,9 @@
 package com.padkeyext.ime
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.os.Build
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -19,14 +21,23 @@ enum class SoftHapticKind {
 }
 
 /**
- * Cross-OEM graded linear-motor haptic feedback:
+ * Cross-OEM graded linear-motor haptic feedback for IME windows:
  *
- * Uses `VibrationEffect.createOneShot` via `VibratorManager`/`Vibrator` (normal `VIBRATE` permission,
- * zero runtime prompt) so character taps vibrate reliably on ALL OEMs — including vivo OriginOS 7
- * (which silently suppresses `HapticFeedbackConstants.KEYBOARD_TAP` while vibrating `VIRTUAL_KEY`),
- * Xiaomi HyperOS, and Honor MagicOS — with millisecond-level differentiation across key types.
+ * - Primary path (`LIGHT` / `STANDARD`) routes through `View.performHapticFeedback(...)` inside the
+ *   trusted IME window (automatically tagged `USAGE_IME` by Android 13–16 so it is NEVER dropped as
+ *   background vibration!), while deliberately replacing `KEYBOARD_TAP` (constant=3, silently muted
+ *   by vivo OriginOS 7) with `VIRTUAL_KEY` (constant=1, proven across OriginOS / HyperOS / MagicOS).
+ * - `STRONG` uses `Vibrator` with explicit `VibrationAttributes.USAGE_TOUCH` (API 33+) /
+ *   `AudioAttributes.USAGE_ASSISTANCE_SONIFICATION` (API 26–32) so Android 13+ never drops it as
+ *   `USAGE_UNKNOWN`, falling back cleanly to `performHapticFeedback(LONG_PRESS)`.
  */
 object SoftHapticFeedback {
+
+    private val isVivoOriginOs: Boolean by lazy {
+        val m = (Build.MANUFACTURER ?: "").lowercase()
+        val b = (Build.BRAND ?: "").lowercase()
+        m.contains("vivo") || b.contains("vivo") || b.contains("iqoo")
+    }
 
     @Volatile
     private var cachedVibrator: Vibrator? = null
@@ -57,53 +68,82 @@ object SoftHapticFeedback {
         if (!settings.enableSoftHapticFeedback) return
         val strength = settings.softHapticStrength
 
-        val vib = resolveVibrator(view.context)
-        if (vib != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val (durationMs, amp) = when (kind) {
-                SoftHapticKind.CHAR_TAP -> when (strength) {
-                    SoftHapticStrength.LIGHT -> 6L to 75
-                    SoftHapticStrength.STANDARD -> 10L to 125
-                    SoftHapticStrength.STRONG -> 16L to 195
+        // STRONG mode: explicit USAGE_TOUCH vibration effect (never USAGE_UNKNOWN!)
+        if (strength == SoftHapticStrength.STRONG && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val vib = resolveVibrator(view.context)
+            if (vib != null) {
+                val (durationMs, amp) = when (kind) {
+                    SoftHapticKind.CHAR_TAP -> 14L to 195
+                    SoftHapticKind.BACKSPACE_OR_FN -> 19L to 235
+                    SoftHapticKind.LONG_PRESS_OR_FLICK -> 24L to 255
+                    SoftHapticKind.GLIDE_STEP -> 8L to 120
+                    SoftHapticKind.CANDIDATE_COMMIT -> 12L to 175
                 }
-                SoftHapticKind.BACKSPACE_OR_FN -> when (strength) {
-                    SoftHapticStrength.LIGHT -> 9L to 105
-                    SoftHapticStrength.STANDARD -> 14L to 165
-                    SoftHapticStrength.STRONG -> 21L to 235
-                }
-                SoftHapticKind.LONG_PRESS_OR_FLICK -> when (strength) {
-                    SoftHapticStrength.LIGHT -> 12L to 130
-                    SoftHapticStrength.STANDARD -> 18L to 195
-                    SoftHapticStrength.STRONG -> 26L to 255
-                }
-                SoftHapticKind.GLIDE_STEP -> when (strength) {
-                    SoftHapticStrength.LIGHT -> 4L to 55
-                    SoftHapticStrength.STANDARD -> 6L to 85
-                    SoftHapticStrength.STRONG -> 10L to 135
-                }
-                SoftHapticKind.CANDIDATE_COMMIT -> when (strength) {
-                    SoftHapticStrength.LIGHT -> 5L to 65
-                    SoftHapticStrength.STANDARD -> 9L to 110
-                    SoftHapticStrength.STRONG -> 14L to 175
-                }
+                val ok = runCatching {
+                    val effectiveAmp = if (vib.hasAmplitudeControl()) amp else VibrationEffect.DEFAULT_AMPLITUDE
+                    val effect = VibrationEffect.createOneShot(durationMs, effectiveAmp)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val attrs = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH)
+                        vib.vibrate(effect, attrs)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        val audioAttrs = AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                        @Suppress("DEPRECATION")
+                        vib.vibrate(effect, audioAttrs)
+                    }
+                    true
+                }.getOrDefault(false)
+                if (ok) return
             }
-            val vibrated = runCatching {
-                val effectiveAmp = if (vib.hasAmplitudeControl()) amp else VibrationEffect.DEFAULT_AMPLITUDE
-                vib.vibrate(VibrationEffect.createOneShot(durationMs, effectiveAmp))
-                true
-            }.getOrDefault(false)
-            if (vibrated) return
         }
 
-        // Fallback if vibrator is unavailable: use VIRTUAL_KEY (honored on OriginOS/MagicOS/HyperOS)
+        // Window-level IME haptic feedback: NEVER use KEYBOARD_TAP (muted on vivo OriginOS 7)!
         val constant = when (kind) {
-            SoftHapticKind.LONG_PRESS_OR_FLICK -> HapticFeedbackConstants.LONG_PRESS
-            SoftHapticKind.GLIDE_STEP -> HapticFeedbackConstants.CLOCK_TICK
-            else -> HapticFeedbackConstants.VIRTUAL_KEY
+            SoftHapticKind.CHAR_TAP -> when (strength) {
+                SoftHapticStrength.LIGHT -> if (isVivoOriginOs) HapticFeedbackConstants.VIRTUAL_KEY else HapticFeedbackConstants.CLOCK_TICK
+                SoftHapticStrength.STANDARD -> HapticFeedbackConstants.VIRTUAL_KEY
+                SoftHapticStrength.STRONG -> HapticFeedbackConstants.VIRTUAL_KEY
+            }
+            SoftHapticKind.BACKSPACE_OR_FN -> when (strength) {
+                SoftHapticStrength.LIGHT -> HapticFeedbackConstants.VIRTUAL_KEY
+                SoftHapticStrength.STANDARD -> if (isVivoOriginOs) HapticFeedbackConstants.VIRTUAL_KEY else HapticFeedbackConstants.CONTEXT_CLICK
+                SoftHapticStrength.STRONG -> HapticFeedbackConstants.LONG_PRESS
+            }
+            SoftHapticKind.LONG_PRESS_OR_FLICK -> when (strength) {
+                SoftHapticStrength.LIGHT -> HapticFeedbackConstants.VIRTUAL_KEY
+                SoftHapticStrength.STANDARD -> HapticFeedbackConstants.LONG_PRESS
+                SoftHapticStrength.STRONG -> HapticFeedbackConstants.LONG_PRESS
+            }
+            SoftHapticKind.GLIDE_STEP -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && !isVivoOriginOs) {
+                    when (strength) {
+                        SoftHapticStrength.LIGHT -> HapticFeedbackConstants.CLOCK_TICK
+                        SoftHapticStrength.STANDARD -> HapticFeedbackConstants.TEXT_HANDLE_MOVE
+                        SoftHapticStrength.STRONG -> HapticFeedbackConstants.VIRTUAL_KEY
+                    }
+                } else {
+                    HapticFeedbackConstants.CLOCK_TICK
+                }
+            }
+            SoftHapticKind.CANDIDATE_COMMIT -> when (strength) {
+                SoftHapticStrength.LIGHT -> if (isVivoOriginOs) HapticFeedbackConstants.VIRTUAL_KEY else HapticFeedbackConstants.CLOCK_TICK
+                SoftHapticStrength.STANDARD -> HapticFeedbackConstants.VIRTUAL_KEY
+                SoftHapticStrength.STRONG -> HapticFeedbackConstants.VIRTUAL_KEY
+            }
         }
-        @Suppress("DEPRECATION")
-        view.performHapticFeedback(
+
+        val performed = view.performHapticFeedback(
             constant,
-            HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING or HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
+            HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
         )
+        if (!performed && constant != HapticFeedbackConstants.VIRTUAL_KEY) {
+            view.performHapticFeedback(
+                HapticFeedbackConstants.VIRTUAL_KEY,
+                HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
+            )
+        }
     }
 }

@@ -145,4 +145,46 @@ object CrashGuard {
         }
         return pending
     }
+
+    /**
+     * Builds a complete, privacy-safe manual diagnostic report (device, Android/ROM info,
+     * active IME settings, attached InputDevice summary, and last crash stack trace if any)
+     * so users can copy & share it manually anytime in 1 tap.
+     */
+    fun buildDiagnosticReport(context: Context): String {
+        val appCtx = context.applicationContext
+        val verName = runCatching {
+            appCtx.packageManager.getPackageInfo(appCtx.packageName, 0).versionName ?: "?"
+        }.getOrDefault("?")
+        val s = AppPrefs.settings.value
+        val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+        val devicesSummary = runCatching {
+            val im = appCtx.getSystemService(android.hardware.input.InputManager::class.java)
+            im?.inputDeviceIds?.toList()?.mapNotNull { id ->
+                val d = android.view.InputDevice.getDevice(id) ?: return@mapNotNull null
+                if (d.keyboardType == android.view.InputDevice.KEYBOARD_TYPE_ALPHABETIC) {
+                    val ext = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) d.isExternal else null
+                    "${d.name} (virtual=${d.isVirtual}, ext=$ext, src=0x${d.sources.toString(16)})"
+                } else null
+            }?.joinToString("; ").orEmpty()
+        }.getOrDefault("err")
+        val lastCrash = readLastCrashLog(appCtx)
+        return buildString {
+            appendLine("=== ChisaKey Diagnostic Report ===")
+            appendLine("Time: $ts")
+            appendLine("Version: v$verName")
+            appendLine("Device: ${Build.MANUFACTURER} ${Build.BRAND} ${Build.MODEL}")
+            appendLine("OS: Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) / ${Build.DISPLAY}")
+            appendLine("Settings: layout=${s.effectiveChineseKeyLayout().id}, haptic=${s.enableSoftHapticFeedback}/${s.softHapticStrength.name}, hwPolicy=${s.hwSoftKeyboardPolicy.name}, ignoreHw=${s.forceSoftKeyboardIgnoreHw}, extPacks=${s.enabledExtDictPacks.size}")
+            appendLine("AlphaInputDevices: ${devicesSummary.ifEmpty { "none" }}")
+            appendLine("SafeMode: $safeModeActive")
+            if (lastCrash != null) {
+                appendLine()
+                appendLine("--- Last Crash ---")
+                append(lastCrash)
+            } else {
+                appendLine("LastCrash: none")
+            }
+        }
+    }
 }
