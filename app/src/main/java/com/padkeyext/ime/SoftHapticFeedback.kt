@@ -70,34 +70,36 @@ object SoftHapticFeedback {
             }
         }
 
+        // Regular Android / HyperOS monotonic intensity ordering:
+        // TEXT_HANDLE_MOVE / CLOCK_TICK (lightest) < CONTEXT_CLICK (crisp light) < VIRTUAL_KEY (medium) < LONG_PRESS (strong)
         return when (kind) {
             SoftHapticKind.CHAR_TAP -> when (strength) {
                 SoftHapticStrength.LIGHT -> HapticFeedbackConstants.CLOCK_TICK
                 SoftHapticStrength.STANDARD -> HapticFeedbackConstants.VIRTUAL_KEY
-                SoftHapticStrength.STRONG -> HapticFeedbackConstants.CONTEXT_CLICK
+                SoftHapticStrength.STRONG -> HapticFeedbackConstants.LONG_PRESS
             }
             SoftHapticKind.BACKSPACE_OR_FN -> when (strength) {
-                SoftHapticStrength.LIGHT -> HapticFeedbackConstants.VIRTUAL_KEY
-                SoftHapticStrength.STANDARD -> HapticFeedbackConstants.CONTEXT_CLICK
+                SoftHapticStrength.LIGHT -> HapticFeedbackConstants.CONTEXT_CLICK
+                SoftHapticStrength.STANDARD -> HapticFeedbackConstants.VIRTUAL_KEY
                 SoftHapticStrength.STRONG -> HapticFeedbackConstants.LONG_PRESS
             }
             SoftHapticKind.LONG_PRESS_OR_FLICK -> when (strength) {
-                SoftHapticStrength.LIGHT -> HapticFeedbackConstants.VIRTUAL_KEY
+                SoftHapticStrength.LIGHT -> HapticFeedbackConstants.CONTEXT_CLICK
                 SoftHapticStrength.STANDARD -> HapticFeedbackConstants.LONG_PRESS
                 SoftHapticStrength.STRONG -> HapticFeedbackConstants.LONG_PRESS
             }
             SoftHapticKind.GLIDE_STEP -> when (strength) {
-                SoftHapticStrength.LIGHT -> HapticFeedbackConstants.CLOCK_TICK
-                SoftHapticStrength.STANDARD -> {
+                SoftHapticStrength.LIGHT -> {
                     if (sdkInt >= Build.VERSION_CODES.O_MR1) HapticFeedbackConstants.TEXT_HANDLE_MOVE
                     else HapticFeedbackConstants.CLOCK_TICK
                 }
-                SoftHapticStrength.STRONG -> HapticFeedbackConstants.CONTEXT_CLICK
+                SoftHapticStrength.STANDARD -> HapticFeedbackConstants.CLOCK_TICK
+                SoftHapticStrength.STRONG -> HapticFeedbackConstants.VIRTUAL_KEY
             }
             SoftHapticKind.CANDIDATE_COMMIT -> when (strength) {
                 SoftHapticStrength.LIGHT -> HapticFeedbackConstants.CLOCK_TICK
                 SoftHapticStrength.STANDARD -> HapticFeedbackConstants.VIRTUAL_KEY
-                SoftHapticStrength.STRONG -> HapticFeedbackConstants.CONTEXT_CLICK
+                SoftHapticStrength.STRONG -> HapticFeedbackConstants.LONG_PRESS
             }
         }
     }

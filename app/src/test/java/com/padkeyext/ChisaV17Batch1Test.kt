@@ -90,8 +90,20 @@ class ChisaV17Batch1Test {
             SoftHapticFeedback.resolveConstant(SoftHapticKind.CHAR_TAP, SoftHapticStrength.STANDARD, false, 35)
         )
         assertEquals(
-            HapticFeedbackConstants.CONTEXT_CLICK,
+            HapticFeedbackConstants.LONG_PRESS,
             SoftHapticFeedback.resolveConstant(SoftHapticKind.CHAR_TAP, SoftHapticStrength.STRONG, false, 35)
+        )
+        assertEquals(
+            HapticFeedbackConstants.CONTEXT_CLICK,
+            SoftHapticFeedback.resolveConstant(SoftHapticKind.BACKSPACE_OR_FN, SoftHapticStrength.LIGHT, false, 35)
+        )
+        assertEquals(
+            HapticFeedbackConstants.VIRTUAL_KEY,
+            SoftHapticFeedback.resolveConstant(SoftHapticKind.BACKSPACE_OR_FN, SoftHapticStrength.STANDARD, false, 35)
+        )
+        assertEquals(
+            HapticFeedbackConstants.LONG_PRESS,
+            SoftHapticFeedback.resolveConstant(SoftHapticKind.BACKSPACE_OR_FN, SoftHapticStrength.STRONG, false, 35)
         )
     }
 
