@@ -55,7 +55,8 @@ object VModeEngine {
     fun query(
         rawInput: String,
         usageMap: Map<String, SymbolUsageEntity>,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        compactLayout: com.padkeyext.data.prefs.ChineseKeyLayout = com.padkeyext.data.prefs.ChineseKeyLayout.QWERTY_26
     ): PinyinQueryResult {
         val len = rawInput.length
         if (len == 0 || !rawInput.startsWith("v", ignoreCase = true)) {
@@ -89,7 +90,7 @@ object VModeEngine {
 
             low.startsWith("y") -> {
                 val q = sub.substring(1)
-                val entries = SymbolAssetsIndex.searchKaomoji(q, usageMap, nowMs, limit = 24)
+                val entries = SymbolAssetsIndex.searchKaomoji(q, usageMap, nowMs, limit = 24, compactLayout = compactLayout)
                 for (entry in entries) {
                     val isMulti = entry.symbol.contains('\n')
                     out.add(
@@ -106,7 +107,7 @@ object VModeEngine {
 
             low.startsWith("b") -> {
                 val q = sub.substring(1)
-                val entries = SymbolAssetsIndex.searchEmoji(q, usageMap, nowMs, limit = 24)
+                val entries = SymbolAssetsIndex.searchEmoji(q, usageMap, nowMs, limit = 24, compactLayout = compactLayout)
                 for (entry in entries) {
                     out.add(
                         ImeCandidate(

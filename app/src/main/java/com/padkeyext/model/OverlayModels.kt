@@ -33,7 +33,8 @@ data class OverlayUiState(
     val symbolHotkeyLabel: String = "Alt + S",
     val overlayWidthDp: Int = AppPrefs.DEFAULT_OVERLAY_WIDTH_DP,
     val overlayHeightDp: Int = AppPrefs.DEFAULT_OVERLAY_HEIGHT_DP,
-    val symbolPanelLocked: Boolean = false
+    val symbolPanelLocked: Boolean = false,
+    val pinnedSymbols: Set<String> = emptySet()
 )
 
 fun formatRelativeTime(timestampMs: Long, nowMs: Long = System.currentTimeMillis()): String {

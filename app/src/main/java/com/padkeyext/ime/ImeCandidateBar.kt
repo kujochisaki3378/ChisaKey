@@ -127,6 +127,7 @@ data class ImeUiState(
     val recentClipKind: Int = 0, // 0=normal, 1=OTP verification code, 2=cleanable tracking URL
     val t9SyllableOptions: List<String> = emptyList(),
     val t9LockedSyllable: String? = null,
+    val t9LockedSyllables: List<String> = emptyList(),
     val isCapsLockOn: Boolean = false,
     val softEnterLabel: String = "↵",
     val isNumericField: Boolean = false,
@@ -185,7 +186,8 @@ fun ImeRootView(
     onT9Digit: (Char) -> Unit = {},
     onT9SelectSyllable: (String) -> Unit = {},
     onT9Clear: () -> Unit = {},
-    onToggleT9: () -> Unit = {}
+    onToggleT9: () -> Unit = {},
+    onSetComposingRaw: (String) -> Unit = {}
 ) {
     val showOverlay = state.showInlineOverlay && state.overlayState.mode != PanelMode.NONE
     val showInlineBar = !state.useFloatingImeBar && !state.showSoftKeyboard
@@ -317,7 +319,8 @@ fun ImeRootView(
                         onT9Digit = onT9Digit,
                         onT9SelectSyllable = onT9SelectSyllable,
                         onT9Clear = onT9Clear,
-                        onToggleT9 = onToggleT9
+                        onToggleT9 = onToggleT9,
+                        onSetComposingRaw = onSetComposingRaw
                     )
                 }
             } else {

@@ -282,7 +282,9 @@ data class PadKeySettings(
     // v1.6.1: Minimalist spacebar graphic, chemical compound pinyin assist & on-demand domain dict packs
     val softSpacebarGraphic: Boolean = true,
     val enableChemPinyinSuggest: Boolean = true,
-    val enabledExtDictPacks: Set<String> = emptySet()
+    val enabledExtDictPacks: Set<String> = emptySet(),
+    // v1.6.3: Long-press pinned favorite symbols (ordered, newest pin first)
+    val pinnedSymbols: List<String> = emptyList()
 ) {
     fun effectiveNextWordPrediction(isSoft: Boolean): Boolean =
         if (syncSoftHwInputSettings || isSoft) enableNextWordPrediction else hwNextWordPrediction
@@ -494,6 +496,7 @@ object AppPrefs {
     private const val KEY_SOFT_SPACEBAR_GRAPHIC = "soft_spacebar_graphic"
     private const val KEY_ENABLE_CHEM_PINYIN_SUGGEST = "enable_chem_pinyin_suggest"
     private const val KEY_ENABLED_EXT_DICT_PACKS = "enabled_ext_dict_packs"
+    private const val KEY_PINNED_SYMBOLS = "pinned_symbols_tsv"
 
     val DEFAULT_IGNORED_PACKAGES = setOf(
         "com.x8bit.bitwarden",
@@ -711,7 +714,11 @@ object AppPrefs {
                 onboardingPlaygroundCompleted = sp.getBoolean(KEY_ONBOARDING_PLAYGROUND_DONE, false),
                 softSpacebarGraphic = sp.getBoolean(KEY_SOFT_SPACEBAR_GRAPHIC, true),
                 enableChemPinyinSuggest = sp.getBoolean(KEY_ENABLE_CHEM_PINYIN_SUGGEST, true),
-                enabledExtDictPacks = sp.getStringSet(KEY_ENABLED_EXT_DICT_PACKS, emptySet())?.toSet() ?: emptySet()
+                enabledExtDictPacks = sp.getStringSet(KEY_ENABLED_EXT_DICT_PACKS, emptySet())?.toSet() ?: emptySet(),
+                pinnedSymbols = sp.getString(KEY_PINNED_SYMBOLS, null)
+                    ?.split('\u001F')
+                    ?.filter { it.isNotEmpty() }
+                    ?: emptyList()
             )
         }
     }
@@ -1737,6 +1744,23 @@ object AppPrefs {
     fun setEnabledExtDictPacks(packIds: Set<String>) {
         prefs?.edit()?.putStringSet(KEY_ENABLED_EXT_DICT_PACKS, packIds)?.apply()
         _settings.value = _settings.value.copy(enabledExtDictPacks = packIds)
+    }
+
+    /** Toggles pin status for a symbol/kaomoji/emoji. Returns true if now pinned, false if unpinned. */
+    fun togglePinnedSymbol(symbol: String): Boolean {
+        if (symbol.isEmpty()) return false
+        val cur = _settings.value.pinnedSymbols
+        val nowPinned: Boolean
+        val next = if (symbol in cur) {
+            nowPinned = false
+            cur.filterNot { it == symbol }
+        } else {
+            nowPinned = true
+            (listOf(symbol) + cur).take(60)
+        }
+        prefs?.edit()?.putString(KEY_PINNED_SYMBOLS, next.joinToString("\u001F"))?.apply()
+        _settings.value = _settings.value.copy(pinnedSymbols = next)
+        return nowPinned
     }
 
     fun setSoftKeyFlickOutput(keyId: String, output: String?) {

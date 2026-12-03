@@ -429,7 +429,7 @@ object PinyinEngine {
             (!isShuangpin || (rawInput.length >= 2 && rawInput[1].isDigit()) ||
                 (ChemFormulaEngine.isChemModeRaw(rawInput) && rawInput.length >= 3 && rawInput.substring(2).any { !it.isLetter() }))
         if (isExplicitVMode) {
-            return VModeEngine.query(rawInput, symbolUsage, now)
+            return VModeEngine.query(rawInput, symbolUsage, now, compactLayout = settings.effectiveChineseKeyLayout())
         }
         if (isUrlOrEmailRaw(rawInput)) {
             val cand = ImeCandidate(text = rawInput, annotation = "直出", consumedLength = rawInput.length)

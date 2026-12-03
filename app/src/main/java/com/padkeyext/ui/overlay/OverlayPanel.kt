@@ -5,10 +5,12 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -158,6 +160,7 @@ data class OverlayCallbacks(
     val onSelectSymbolTab: (Int) -> Unit = {},
     val onToggleSymbolLock: () -> Unit = {},
     val onSelectSymbol: (String) -> Unit = {},
+    val onTogglePinSymbol: (String) -> Unit = {},
     val onQuickAddCustomSymbol: (text: String, isKaomoji: Boolean) -> Unit = { _, _ -> },
     val onOpenLexiconSettings: () -> Unit = {},
     val onDragMove: (dxPx: Int, dyPx: Int) -> Unit = { _, _ -> },
@@ -1633,6 +1636,7 @@ private fun MiniActionChip(label: String, primary: Boolean = false, onClick: () 
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SymbolGridContent(
     state: OverlayUiState,
@@ -1875,23 +1879,37 @@ private fun SymbolGridContent(
                 ) {
                     gridItemsIndexed(items) { index, entry ->
                         val isSelected = index == effectiveSelectedIdx
+                        val isPinned = entry.symbol in state.pinnedSymbols
                         val subLabel = entry.name.substringAfter('·', entry.name)
                         val tileMainColor = palette?.keyText ?: MaterialTheme.colorScheme.onSurface
                         val tileSubColor = palette?.subText ?: MaterialTheme.colorScheme.onSurfaceVariant
-                        Column(
+                        Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(if (isPhoneCompact) 8.dp else 6.dp))
                                 .background(
-                                    if (isSelected) (palette?.accentBg ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
-                                    else (palette?.keyBg ?: MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                    when {
+                                        isSelected -> palette?.accentBg ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                        isPinned -> (palette?.accentBg ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)).copy(alpha = 0.55f)
+                                        else -> palette?.keyBg ?: MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                    }
                                 )
                                 .border(
-                                    width = if (isSelected) 1.dp else 0.5.dp,
-                                    color = if (isSelected) (palette?.enterBg ?: MaterialTheme.colorScheme.primary)
-                                    else (palette?.borderColor ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                                    width = if (isSelected || isPinned) 1.dp else 0.5.dp,
+                                    color = when {
+                                        isSelected -> palette?.enterBg ?: MaterialTheme.colorScheme.primary
+                                        isPinned -> (palette?.enterBg ?: MaterialTheme.colorScheme.primary).copy(alpha = 0.55f)
+                                        else -> palette?.borderColor ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                    },
                                     shape = RoundedCornerShape(if (isPhoneCompact) 8.dp else 6.dp)
                                 )
-                                .clickable { callbacks.onSelectSymbol(entry.symbol) }
+                                .combinedClickable(
+                                    onClick = { callbacks.onSelectSymbol(entry.symbol) },
+                                    onLongClick = { callbacks.onTogglePinSymbol(entry.symbol) }
+                                )
+                        ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
                                 .padding(
                                     vertical = when {
                                         isPhoneCompact && entry.category == SymbolRepository.CAT_KAOMOJI -> 10.dp
@@ -1997,6 +2015,17 @@ private fun SymbolGridContent(
                                     }
                                 }
                             }
+                        }
+                        if (isPinned) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(3.dp)
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(palette?.enterBg ?: MaterialTheme.colorScheme.primary)
+                            )
+                        }
                         }
                     }
                 }

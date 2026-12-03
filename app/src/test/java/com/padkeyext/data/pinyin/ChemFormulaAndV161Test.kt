@@ -1,6 +1,10 @@
 package com.padkeyext.data.pinyin
 
 import com.padkeyext.data.prefs.AppUpdateChecker
+import com.padkeyext.data.prefs.ChineseKeyLayout
+import com.padkeyext.data.symbol.SymbolAssetsIndex
+import com.padkeyext.data.symbol.SymbolEntry
+import com.padkeyext.data.symbol.SymbolRepository
 import com.padkeyext.overlay.CandidatePositionCalculator
 import com.padkeyext.overlay.FloatingImeBarManager
 import org.junit.Assert.assertEquals
@@ -148,5 +152,63 @@ class ChemFormulaAndV161Test {
             "Drawer left edge (${drawerLeft.x}) overlapped pill right edge (${pillLeft.x + pillW})",
             drawerLeft.x > pillLeft.x + pillW
         )
+    }
+
+    @Test
+    fun `14-key 18-key and T9 support progressive multi-syllable locking and VB key fix`() {
+        // 18-key VB keyChar must be 'b' so ba/bu/bi never collide with V-mode
+        val vbSpec = T9PinyinEngine.layout18Rows.flatten().first { it.label == "VB" }
+        assertEquals('b', vbSpec.keyChar)
+        assertEquals("ba", T9PinyinEngine.pinyinToLayoutKeys("ba", ChineseKeyLayout.COMPACT_18))
+
+        // Progressive multi-syllable locking on 14-key ("ni hao ma")
+        val raw14 = T9PinyinEngine.pinyinToLayoutKeys("nihaoma", ChineseKeyLayout.COMPACT_14)
+        val step0 = T9PinyinEngine.queryForLayout(raw14, ChineseKeyLayout.COMPACT_14)
+        assertTrue("Expected 'ni' in initial 14-key options: ${step0.syllableOptions}", "ni" in step0.syllableOptions)
+
+        val step1 = T9PinyinEngine.queryForLayout(raw14, ChineseKeyLayout.COMPACT_14, lockedSyllables = listOf("ni"))
+        assertEquals(listOf("ni"), step1.lockedSyllables)
+        assertTrue("Expected 'hao' in next 14-key options after locking 'ni': ${step1.syllableOptions}", "hao" in step1.syllableOptions)
+
+        val step2 = T9PinyinEngine.queryForLayout(raw14, ChineseKeyLayout.COMPACT_14, lockedSyllables = listOf("ni", "hao"))
+        assertEquals(listOf("ni", "hao"), step2.lockedSyllables)
+        assertTrue("Expected 'ma' in next 14-key options after locking 'ni'+'hao': ${step2.syllableOptions}", "ma" in step2.syllableOptions)
+
+        // Progressive multi-syllable locking on 18-key ("zhong guo")
+        val raw18 = T9PinyinEngine.pinyinToLayoutKeys("zhongguo", ChineseKeyLayout.COMPACT_18)
+        val z1 = T9PinyinEngine.queryForLayout(raw18, ChineseKeyLayout.COMPACT_18, lockedSyllables = listOf("zhong"))
+        assertEquals(listOf("zhong"), z1.lockedSyllables)
+        assertTrue("Expected 'guo' in next 18-key options: ${z1.syllableOptions}", "guo" in z1.syllableOptions)
+
+        // Progressive multi-syllable locking on T9 ("ni hao" = 64426)
+        val t9Step1 = T9PinyinEngine.queryForLayout("64426", ChineseKeyLayout.T9_9, lockedSyllables = listOf("ni"))
+        assertEquals(listOf("ni"), t9Step1.lockedSyllables)
+        assertTrue("Expected 'hao' in next T9 options: ${t9Step1.syllableOptions}", "hao" in t9Step1.syllableOptions)
+    }
+
+    @Test
+    fun `v-mode kaomoji search matches compact 14-key 18-key and T9 key sequences`() {
+        val samplePool = listOf(
+            SymbolEntry("(｡･ω･｡)", "开心", SymbolRepository.CAT_KAOMOJI, listOf("kaixin", "kx")),
+            SymbolEntry("(╥_╥)", "难过", SymbolRepository.CAT_KAOMOJI, listOf("nanguo", "ng"))
+        )
+        val k14 = T9PinyinEngine.pinyinToLayoutKeys("kaixin", ChineseKeyLayout.COMPACT_14)
+        val k18 = T9PinyinEngine.pinyinToLayoutKeys("kaixin", ChineseKeyLayout.COMPACT_18)
+        val kT9 = T9PinyinEngine.pinyinToLayoutKeys("kaixin", ChineseKeyLayout.T9_9)
+
+        assertEquals("(｡･ω･｡)", SymbolAssetsIndex.searchEntries(samplePool, k14, emptyMap(), compactLayout = ChineseKeyLayout.COMPACT_14).first().symbol)
+        assertEquals("(｡･ω･｡)", SymbolAssetsIndex.searchEntries(samplePool, k18, emptyMap(), compactLayout = ChineseKeyLayout.COMPACT_18).first().symbol)
+        assertEquals("(｡･ω･｡)", SymbolAssetsIndex.searchEntries(samplePool, kT9, emptyMap(), compactLayout = ChineseKeyLayout.T9_9).first().symbol)
+    }
+
+    @Test
+    fun `pinned symbols always float to the top of frequent and category tabs`() {
+        val pinned = listOf("≈", "λ")
+        val freq = SymbolRepository.search("", SymbolRepository.CAT_FREQUENT, emptyMap(), pinnedSymbols = pinned)
+        assertEquals("≈", freq[0].symbol)
+        assertEquals("λ", freq[1].symbol)
+
+        val greek = SymbolRepository.search("", SymbolRepository.CAT_GREEK, emptyMap(), pinnedSymbols = pinned)
+        assertEquals("λ", greek[0].symbol)
     }
 }

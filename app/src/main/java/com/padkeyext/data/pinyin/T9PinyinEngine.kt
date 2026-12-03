@@ -9,7 +9,8 @@ data class T9QueryResult(
     val candidates: List<ImeCandidate>,
     val displayPinyin: String,
     val syllableOptions: List<String>,
-    val bestPinyin: String
+    val bestPinyin: String,
+    val lockedSyllables: List<String> = emptyList()
 )
 
 data class CompactKeySpec(
@@ -93,7 +94,7 @@ object T9PinyinEngine {
         listOf(
             CompactKeySpec('z', "ZX", "！", "zx"),
             CompactKeySpec('c', "C", "：", "c"),
-            CompactKeySpec('v', "VB", "；", "vb"),
+            CompactKeySpec('b', "VB", "；", "vb"),
             CompactKeySpec('n', "N", "、", "n"),
             CompactKeySpec('m', "M", "…", "m")
         )
@@ -255,10 +256,11 @@ object T9PinyinEngine {
         layout: ChineseKeyLayout,
         lockedLeadingSyllable: String? = null,
         settings: PadKeySettings = AppPrefs.settings.value,
-        contextBeforeCursor: CharSequence? = null
+        contextBeforeCursor: CharSequence? = null,
+        lockedSyllables: List<String> = emptyList()
     ): T9QueryResult {
         if (rawKeys.isEmpty()) {
-            return T9QueryResult(emptyList(), "", emptyList(), "")
+            return T9QueryResult(emptyList(), "", emptyList(), "", emptyList())
         }
         val profile = profileFor(layout)
 
@@ -284,31 +286,66 @@ object T9PinyinEngine {
         val seq = cleanSb.toString()
         val n = seq.length
         if (n == 0) {
-            return T9QueryResult(emptyList(), "", emptyList(), "")
+            return T9QueryResult(emptyList(), "", emptyList(), "", emptyList())
         }
         val hardBoundaries = BooleanArray(n + 1) { idx -> hardBoundariesList.getOrElse(idx) { false } }
 
-        // 1. Collect leading syllable filter options
-        val leadingOptions = ArrayList<Pair<String, Int>>(16)
-        val seenLeading = HashSet<String>(16)
-        val maxLead = minOf(6, n)
-        for (len in maxLead downTo 1) {
-            val crossesHard = (1 until len).any { hardBoundaries[it] }
-            if (crossesHard) continue
-            val sub = seq.substring(0, len)
-            val syls = profile.seqToSyllables[sub] ?: continue
-            for (syl in syls) {
-                if (seenLeading.add(syl)) {
-                    leadingOptions.add(syl to syllableBaseWeight(syl))
+        // 0. Validate progressive locked syllable prefix (supports continuous multi-syllable selection!)
+        val requestedLocks = when {
+            lockedSyllables.isNotEmpty() -> lockedSyllables
+            !lockedLeadingSyllable.isNullOrEmpty() -> listOf(lockedLeadingSyllable)
+            else -> emptyList()
+        }
+        val validLockedSpans = ArrayList<Triple<Int, Int, String>>(requestedLocks.size)
+        val validLockedNames = ArrayList<String>(requestedLocks.size)
+        var lockOffset = 0
+        for (syl in requestedLocks) {
+            val enc = profile.encodePinyin(syl)
+            if (enc.isEmpty() || lockOffset + enc.length > n) break
+            val end = lockOffset + enc.length
+            val crossesHard = (lockOffset + 1 until end).any { hardBoundaries[it] }
+            if (crossesHard || seq.substring(lockOffset, end) != enc) break
+            validLockedSpans.add(Triple(lockOffset, end, syl))
+            validLockedNames.add(syl)
+            lockOffset = end
+        }
+        val lockedSpanByStart = HashMap<Int, Triple<Int, Int, String>>(validLockedSpans.size)
+        for (sp in validLockedSpans) lockedSpanByStart[sp.first] = sp
+
+        // 1. Collect selectable syllable filter options starting at the NEXT unlocked offset (`lockOffset`)
+        val nextOptions = ArrayList<Pair<String, Int>>(16)
+        val seenNext = HashSet<String>(16)
+        if (lockOffset < n) {
+            val maxLead = minOf(6, n - lockOffset)
+            for (len in maxLead downTo 1) {
+                val end = lockOffset + len
+                val crossesHard = (lockOffset + 1 until end).any { hardBoundaries[it] }
+                if (crossesHard) continue
+                val sub = seq.substring(lockOffset, end)
+                val syls = profile.seqToSyllables[sub] ?: continue
+                for (syl in syls) {
+                    if (seenNext.add(syl)) {
+                        nextOptions.add(syl to syllableBaseWeight(syl))
+                    }
                 }
             }
+            nextOptions.sortWith(
+                compareByDescending<Pair<String, Int>> { it.first.length == (n - lockOffset) }
+                    .thenByDescending { it.second }
+            )
         }
-        leadingOptions.sortWith(compareByDescending<Pair<String, Int>> { it.first.length == n }.thenByDescending { it.second })
-        val syllableChips = leadingOptions.map { it.first }.take(12)
+        val syllableChips = nextOptions.map { it.first }.take(12)
 
-        // 2. Build Syllable Lattice over 0..n
+        // 2. Build Syllable Lattice over 0..n (locked prefix spans are pinned deterministically!)
         val edgesFrom = Array<MutableList<T9Edge>>(n) { ArrayList(6) }
         for (i in 0 until n) {
+            if (i < lockOffset) {
+                val locked = lockedSpanByStart[i]
+                if (locked != null) {
+                    edgesFrom[i].add(T9Edge(locked.first, locked.second, locked.third, isFull = true, isInitial = false))
+                }
+                continue
+            }
             val maxSpan = minOf(6, n - i)
             for (len in maxSpan downTo 1) {
                 val end = i + len
@@ -319,14 +356,12 @@ object T9PinyinEngine {
                 if (syls != null) {
                     val ordered = syls.sortedByDescending { syllableBaseWeight(it) }.take(5)
                     for (syl in ordered) {
-                        if (i == 0 && lockedLeadingSyllable != null && syl != lockedLeadingSyllable) continue
                         edgesFrom[i].add(T9Edge(i, end, syl, isFull = true, isInitial = false))
                     }
                 }
             }
             val inits = profile.keyToInitials[seq[i]].orEmpty()
             for (initCh in inits) {
-                if (i == 0 && lockedLeadingSyllable != null && !lockedLeadingSyllable.startsWith(initCh)) continue
                 edgesFrom[i].add(T9Edge(i, i + 1, initCh.toString(), isFull = false, isInitial = true))
             }
         }
@@ -487,8 +522,9 @@ object T9PinyinEngine {
 
         val finalBeam = beams[n]
         finalBeam.sortByDescending { it.score }
+        val lockedPrefixJoined = validLockedNames.joinToString("'")
         val bestPinyin = finalBeam.firstOrNull()?.pinyinPath
-            ?: lockedLeadingSyllable
+            ?: lockedPrefixJoined.ifEmpty { null }
             ?: syllableChips.firstOrNull()
             ?: seq
 
@@ -496,9 +532,18 @@ object T9PinyinEngine {
             if (st.text.isNotEmpty()) addCand(st.text, rawKeys.length)
         }
 
+        // Enrich with locked multi-syllable prefix words (e.g. user locked `ni` + `hao` out of `nihaoma`)
+        if (validLockedNames.size >= 2 && lockOffset in 2 until n) {
+            val lockedCode = validLockedNames.joinToString("")
+            val lockedRawLen = rawLenForCleanTokens(rawKeys, lockOffset, profile)
+            PinyinDictIndex.lookupFull(lockedCode).take(12).forEach { dw ->
+                addCand(dw.word, lockedRawLen)
+            }
+        }
+
         // Enrich with leading-syllable single-char candidates so user can pick partial chars/words
-        val leadSylsToExpand = if (lockedLeadingSyllable != null) {
-            listOf(lockedLeadingSyllable)
+        val leadSylsToExpand = if (validLockedNames.isNotEmpty()) {
+            listOf(validLockedNames.first())
         } else {
             syllableChips.take(4)
         }
@@ -529,7 +574,8 @@ object T9PinyinEngine {
             candidates = out,
             displayPinyin = bestPinyin,
             syllableOptions = syllableChips,
-            bestPinyin = bestPinyin
+            bestPinyin = bestPinyin,
+            lockedSyllables = validLockedNames
         )
     }
 

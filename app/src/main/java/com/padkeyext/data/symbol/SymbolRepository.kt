@@ -611,10 +611,22 @@ object SymbolRepository {
 
     fun getFrequentSymbols(
         usageMap: Map<String, SymbolUsageEntity>,
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        pinnedSymbols: List<String> = com.padkeyext.data.prefs.AppPrefs.settings.value.pinnedSymbols
     ): List<SymbolEntry> {
+        val pinnedEntries = pinnedSymbols.map { sym ->
+            bySymbolMap[sym]
+                ?: SymbolAssetsIndex.lookupBySymbol(sym)
+                ?: SymbolEntry(
+                    symbol = sym,
+                    name = "置顶",
+                    category = CAT_FREQUENT,
+                    aliases = emptyList()
+                )
+        }
+        val pinnedSet = pinnedSymbols.toHashSet()
         val usedEntries = usageMap.values
-            .filter { it.useCount > 0 }
+            .filter { it.useCount > 0 && it.symbol !in pinnedSet }
             .sortedByDescending { frecencyScore(it.useCount, it.lastUsedAt, now) }
             .map { usage ->
                 bySymbolMap[usage.symbol]
@@ -628,13 +640,14 @@ object SymbolRepository {
             }
             .take(24)
 
-        if (usedEntries.size >= 18) return usedEntries.map { it.withPinyin() }
+        val base = (pinnedEntries + usedEntries)
+        if (base.size >= 18) return base.take(36).map { it.withPinyin() }
 
-        val existing = usedEntries.mapTo(HashSet()) { it.symbol }
+        val existing = base.mapTo(HashSet()) { it.symbol }
         val starters = starterFrequentSymbols
             .mapNotNull { bySymbolMap[it] }
             .filter { it.symbol !in existing }
-        return (usedEntries + starters).take(24).map { it.withPinyin() }
+        return (base + starters).take(36).map { it.withPinyin() }
     }
 
     private fun SymbolEntry.withPinyin(): SymbolEntry {
@@ -715,21 +728,37 @@ object SymbolRepository {
         return 0.0
     }
 
+    private fun prioritizePinned(items: List<SymbolEntry>, pinnedSymbols: List<String>): List<SymbolEntry> {
+        if (pinnedSymbols.isEmpty() || items.isEmpty()) return items
+        val pinOrder = HashMap<String, Int>(pinnedSymbols.size)
+        pinnedSymbols.forEachIndexed { idx, s -> pinOrder[s] = idx }
+        val pinned = ArrayList<SymbolEntry>()
+        val rest = ArrayList<SymbolEntry>(items.size)
+        for (it in items) {
+            if (it.symbol in pinOrder) pinned.add(it) else rest.add(it)
+        }
+        if (pinned.isEmpty()) return items
+        pinned.sortBy { pinOrder[it.symbol] ?: Int.MAX_VALUE }
+        return pinned + rest
+    }
+
     fun search(
         query: String,
         activeTabIndex: Int,
         usageMap: Map<String, SymbolUsageEntity>,
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        pinnedSymbols: List<String> = com.padkeyext.data.prefs.AppPrefs.settings.value.pinnedSymbols
     ): List<SymbolEntry> {
         val trimmed = query.trim().lowercase()
         if (trimmed.isEmpty()) {
-            return when (activeTabIndex) {
-                CAT_FREQUENT -> getFrequentSymbols(usageMap, now)
+            val base = when (activeTabIndex) {
+                CAT_FREQUENT -> return getFrequentSymbols(usageMap, now, pinnedSymbols)
                 CAT_EMOJI -> SymbolAssetsIndex.emojiEntries
                 CAT_KAOMOJI -> CustomLexiconStore.mergeKaomojiEntries(SymbolAssetsIndex.kaomojiEntries)
                 CAT_MATH -> CustomLexiconStore.mergeCuratedSymbols(allSymbols.filter { it.category == activeTabIndex }).map { it.withPinyin() }
                 else -> allSymbols.filter { it.category == activeTabIndex }.map { it.withPinyin() }
             }
+            return prioritizePinned(base, pinnedSymbols)
         }
 
         val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }

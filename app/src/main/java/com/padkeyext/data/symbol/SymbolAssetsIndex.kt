@@ -232,19 +232,21 @@ object SymbolAssetsIndex {
         query: String,
         usageMap: Map<String, SymbolUsageEntity>,
         now: Long = System.currentTimeMillis(),
-        limit: Int = 24
+        limit: Int = 24,
+        compactLayout: com.padkeyext.data.prefs.ChineseKeyLayout = com.padkeyext.data.prefs.ChineseKeyLayout.QWERTY_26
     ): List<SymbolEntry> {
-        return searchEntries(emojiEntries, query, usageMap, now, limit)
+        return searchEntries(emojiEntries, query, usageMap, now, limit, compactLayout)
     }
 
     fun searchKaomoji(
         query: String,
         usageMap: Map<String, SymbolUsageEntity>,
         now: Long = System.currentTimeMillis(),
-        limit: Int = 24
+        limit: Int = 24,
+        compactLayout: com.padkeyext.data.prefs.ChineseKeyLayout = com.padkeyext.data.prefs.ChineseKeyLayout.QWERTY_26
     ): List<SymbolEntry> {
         val merged = CustomLexiconStore.mergeKaomojiEntries(kaomojiEntries)
-        return searchEntries(merged, query, usageMap, now, limit)
+        return searchEntries(merged, query, usageMap, now, limit, compactLayout)
     }
 
     fun searchEntries(
@@ -252,11 +254,15 @@ object SymbolAssetsIndex {
         query: String,
         usageMap: Map<String, SymbolUsageEntity>,
         now: Long = System.currentTimeMillis(),
-        limit: Int = 32
+        limit: Int = 32,
+        compactLayout: com.padkeyext.data.prefs.ChineseKeyLayout = com.padkeyext.data.prefs.ChineseKeyLayout.QWERTY_26
     ): List<SymbolEntry> {
         if (source.isEmpty()) return emptyList()
         val trimmed = query.trim().lowercase()
         val noSpaces = trimmed.replace(" ", "")
+        val compactQuery = if (compactLayout != com.padkeyext.data.prefs.ChineseKeyLayout.QWERTY_26 && noSpaces.isNotEmpty()) {
+            com.padkeyext.data.pinyin.T9PinyinEngine.pinyinToLayoutKeys(noSpaces, compactLayout)
+        } else ""
 
         if (trimmed.isEmpty()) {
             return source.sortedWith(
@@ -268,7 +274,7 @@ object SymbolAssetsIndex {
         }
 
         return source.mapNotNull { entry ->
-            val matchScore = scoreEntry(entry, trimmed, noSpaces)
+            val matchScore = scoreEntry(entry, trimmed, noSpaces, compactQuery, compactLayout)
             if (matchScore <= 0.0) return@mapNotNull null
             val u = usageMap[entry.symbol]
             val frecency = if (u != null) SymbolRepository.frecencyScore(u.useCount, u.lastUsedAt, now) else 0.0
@@ -278,7 +284,13 @@ object SymbolAssetsIndex {
             .map { it.first }
     }
 
-    private fun scoreEntry(entry: SymbolEntry, rawLower: String, noSpaces: String): Double {
+    private fun scoreEntry(
+        entry: SymbolEntry,
+        rawLower: String,
+        noSpaces: String,
+        compactQuery: String = "",
+        compactLayout: com.padkeyext.data.prefs.ChineseKeyLayout = com.padkeyext.data.prefs.ChineseKeyLayout.QWERTY_26
+    ): Double {
         val primaryAlias = entry.aliases.getOrNull(0)
         val primaryInitials = entry.aliases.getOrNull(1)
         if (entry.symbol.equals(rawLower, ignoreCase = true) ||
@@ -304,6 +316,19 @@ object SymbolAssetsIndex {
             entry.aliases.any { it.contains(noSpaces, ignoreCase = true) }
         ) {
             return 250.0
+        }
+        // Compact 14-key / 18-key / T9 multi-letter alias matching so `vy` / `vb` work seamlessly!
+        if (compactQuery.isNotEmpty() && compactLayout != com.padkeyext.data.prefs.ChineseKeyLayout.QWERTY_26) {
+            var bestCompact = 0.0
+            for (alias in entry.aliases) {
+                val enc = com.padkeyext.data.pinyin.T9PinyinEngine.pinyinToLayoutKeys(alias, compactLayout)
+                if (enc.isEmpty()) continue
+                when {
+                    enc == compactQuery -> bestCompact = maxOf(bestCompact, 900.0)
+                    enc.startsWith(compactQuery) -> bestCompact = maxOf(bestCompact, 520.0)
+                }
+            }
+            if (bestCompact > 0.0) return bestCompact
         }
         return 0.0
     }

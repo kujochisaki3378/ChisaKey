@@ -217,6 +217,15 @@ class PadKeyImeService : InputMethodService() {
                 closePanel()
             }
         },
+        onTogglePinSymbol = { symbol ->
+            val nowPinned = AppPrefs.togglePinnedSymbol(symbol)
+            val ov = _uiState.value.overlayState
+            if (ov.mode == PanelMode.SYMBOL) {
+                updateSymbolFilter(ov.query, ov.activeTabIndex)
+            }
+            val label = symbol.replace('\n', ' ').take(10)
+            Toast.makeText(this, if (nowPinned) "已置顶「$label」" else "已取消置顶「$label」", Toast.LENGTH_SHORT).show()
+        },
         onQuickAddCustomSymbol = { rawText, isKaomoji ->
             val clean = rawText.trim()
             if (clean.isNotEmpty()) {
@@ -589,6 +598,9 @@ class PadKeyImeService : InputMethodService() {
                         onToggleT9 = {
                             resetComposingOnly()
                             AppPrefs.cycleChineseKeyLayout()
+                        },
+                        onSetComposingRaw = { nextRaw ->
+                            if (nextRaw.isEmpty()) resetComposingOnly() else updateComposing(nextRaw, nextRaw.length)
                         }
                     )
                 }
@@ -671,8 +683,18 @@ class PadKeyImeService : InputMethodService() {
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
-        requestCursorTracking(false)
-        hideFloatingImeBar()
+        if (manualSoftSummoned && hasPhysicalKeyboard()) {
+            manualSoftSummoned = false
+        }
+        if (finishingInput || !isEditableFieldActive || !hasPhysicalKeyboard()) {
+            requestCursorTracking(false)
+            hideFloatingImeBar()
+        } else {
+            // Soft keyboard was hidden while mechanical/BT keyboard is still connected to an active input box:
+            // immediately switch back to hardware floating bar mode so mechanical keyboard never goes dead!
+            refreshHardwareKeyboardState()
+            syncFloatingImeBar()
+        }
         super.onFinishInputView(finishingInput)
     }
 
@@ -857,20 +879,22 @@ class PadKeyImeService : InputMethodService() {
         val settings = AppPrefs.settings.value
 
         // Real physical keyboard keystroke detected: auto-collapse soft keyboard into sleek HW bar
-        // under SMART_ON_DEMAND policy (CyIME-inspired lazy hardware keyboard mode).
+        // under SMART_ON_DEMAND or AUTO_HIDE policy (never leave mechanical keyboard stranded!).
         if (event.device != null && !event.device.isVirtual &&
             keyCode != KeyEvent.KEYCODE_BACK &&
             keyCode != KeyEvent.KEYCODE_VOLUME_UP &&
             keyCode != KeyEvent.KEYCODE_VOLUME_DOWN
         ) {
             lastHwKeyTimeMs = System.currentTimeMillis()
-            if (!hwKeyboardActivelyTyping || manualSoftSummoned) {
+            if (!hwKeyboardActivelyTyping || manualSoftSummoned || currentState.showSoftKeyboard) {
                 hwKeyboardActivelyTyping = true
                 manualSoftSummoned = false
-                if (settings.hwSoftKeyboardPolicy == HwSoftKeyboardPolicy.SMART_ON_DEMAND &&
+                if (settings.hwSoftKeyboardPolicy != HwSoftKeyboardPolicy.ALWAYS_ALLOW &&
                     currentState.showSoftKeyboard
                 ) {
                     refreshHardwareKeyboardState()
+                    requestHideSelf(0)
+                    syncFloatingImeBar()
                 }
             }
         }
@@ -1455,12 +1479,13 @@ class PadKeyImeService : InputMethodService() {
     private fun updateComposing(
         raw: String,
         cursorPos: Int = raw.length,
-        lockedT9Syllable: String? = null
+        lockedT9Syllables: List<String>? = null
     ) {
         val currentState = _uiState.value
         val wasIdle = currentState.composingRaw.isEmpty()
         val settings = AppPrefs.settings.value
         val lang = currentState.inputLanguage
+        val incomingLocks = lockedT9Syllables ?: currentState.t9LockedSyllables
 
         val candidates: List<ImeCandidate>
         val displayText: String
@@ -1468,7 +1493,7 @@ class PadKeyImeService : InputMethodService() {
         var zhCloudQuery = ""
         var jaCloudQuery = ""
         var t9Options: List<String> = emptyList()
-        var effectiveLockedT9: String? = null
+        var effectiveLockedT9List: List<String> = emptyList()
 
         when (lang) {
             InputLanguage.CHINESE -> {
@@ -1486,7 +1511,7 @@ class PadKeyImeService : InputMethodService() {
                     val t9Res = T9PinyinEngine.queryForLayout(
                         rawKeys = raw,
                         layout = targetLayout,
-                        lockedLeadingSyllable = lockedT9Syllable,
+                        lockedSyllables = incomingLocks,
                         settings = settings,
                         contextBeforeCursor = ctxBefore
                     )
@@ -1494,7 +1519,7 @@ class PadKeyImeService : InputMethodService() {
                     displayText = t9Res.displayPinyin
                     correctedHint = ""
                     t9Options = t9Res.syllableOptions
-                    effectiveLockedT9 = lockedT9Syllable
+                    effectiveLockedT9List = t9Res.lockedSyllables
                     zhCloudQuery = t9Res.bestPinyin.replace("'", "")
                 } else {
                     val res = PinyinEngine.queryAll(
@@ -1582,7 +1607,8 @@ class PadKeyImeService : InputMethodService() {
                 candidates = candidates,
                 candidateStripMode = CandidateStripMode.COMPOSING,
                 t9SyllableOptions = t9Options,
-                t9LockedSyllable = effectiveLockedT9,
+                t9LockedSyllable = effectiveLockedT9List.firstOrNull(),
+                t9LockedSyllables = effectiveLockedT9List,
                 selectedCandidateIndex = 0,
                 pageIndex = 0,
                 isIdleExpanded = false
@@ -1654,6 +1680,7 @@ class PadKeyImeService : InputMethodService() {
                 candidateStripMode = CandidateStripMode.COMPOSING,
                 t9SyllableOptions = emptyList(),
                 t9LockedSyllable = null,
+                t9LockedSyllables = emptyList(),
                 selectedCandidateIndex = 0,
                 pageIndex = 0
             )
@@ -1667,14 +1694,19 @@ class PadKeyImeService : InputMethodService() {
         if (ch == '\'' && state.composingRaw.isEmpty()) return
         val cur = state.composingCursor.coerceIn(0, state.composingRaw.length)
         val next = StringBuilder(state.composingRaw).insert(cur, ch).toString()
-        updateComposing(next, cur + 1, lockedT9Syllable = null)
+        updateComposing(next, cur + 1)
     }
 
     private fun handleT9SelectSyllable(syl: String) {
         val state = _uiState.value
         if (state.composingRaw.isEmpty()) return
-        val nextLocked = if (state.t9LockedSyllable == syl) null else syl
-        updateComposing(state.composingRaw, state.composingCursor, lockedT9Syllable = nextLocked)
+        val nextLocks = if (syl.startsWith("__unlock__:")) {
+            val idx = syl.removePrefix("__unlock__:").toIntOrNull() ?: 0
+            state.t9LockedSyllables.take(idx.coerceAtLeast(0))
+        } else {
+            state.t9LockedSyllables + syl
+        }
+        updateComposing(state.composingRaw, state.composingCursor, lockedT9Syllables = nextLocks)
     }
 
     private fun readContextBeforeCursor(maxChars: Int = 16): CharSequence? {
@@ -1907,7 +1939,7 @@ class PadKeyImeService : InputMethodService() {
                     (state.showSoftKeyboard &&
                         AppPrefs.settings.value.effectiveChineseKeyLayout() in setOf(ChineseKeyLayout.COMPACT_14, ChineseKeyLayout.COMPACT_18)))
             ) {
-                updateComposing(remaining, remaining.length, lockedT9Syllable = null)
+                updateComposing(remaining, remaining.length, lockedT9Syllables = emptyList())
             } else {
                 val (nextCands, nextDisplay, nextHint) = when (state.inputLanguage) {
                     InputLanguage.CHINESE -> {
@@ -2059,7 +2091,8 @@ class PadKeyImeService : InputMethodService() {
                     clipboardHotkeyLabel = settings.clipboardHotkey.label,
                     symbolHotkeyLabel = settings.symbolHotkey.label,
                     overlayWidthDp = settings.overlayWidthDp,
-                    overlayHeightDp = settings.overlayHeightDp
+                    overlayHeightDp = settings.overlayHeightDp,
+                    pinnedSymbols = settings.pinnedSymbols.toSet()
                 )
             }
             PanelMode.NONE -> OverlayUiState()
@@ -2146,7 +2179,8 @@ class PadKeyImeService : InputMethodService() {
                     query = query,
                     activeTabIndex = activeTabIndex,
                     selectedIndex = 0,
-                    symbolItems = SymbolRepository.search(query, activeTabIndex, cachedSymbolUsage)
+                    symbolItems = SymbolRepository.search(query, activeTabIndex, cachedSymbolUsage),
+                    pinnedSymbols = AppPrefs.settings.value.pinnedSymbols.toSet()
                 )
             )
         }
@@ -2653,7 +2687,19 @@ class PadKeyImeService : InputMethodService() {
         hwKeyboardActivelyTyping = false
         _uiState.update { it.copy(isIdleExpanded = false) }
         refreshHardwareKeyboardState()
-        requestShowSelf(0)
+        @Suppress("DEPRECATION")
+        requestShowSelf(InputMethodManager.SHOW_FORCED)
+        // Safety fallback: if OEM Android refuses to display IME window while a mechanical keyboard is attached
+        // (e.g. system "Show virtual keyboard" toggle is off), gracefully restore the HW floating pill instead of
+        // leaving both soft keyboard and mechanical keyboard stuck in limbo!
+        mainHandler.postDelayed({
+            if (manualSoftSummoned && !isInputViewShown && isEditableFieldActive && hasPhysicalKeyboard()) {
+                manualSoftSummoned = false
+                refreshHardwareKeyboardState()
+                syncFloatingImeBar()
+                Toast.makeText(this, "系统已禁用外接键盘时弹出软键盘，已切回物理键盘浮标", Toast.LENGTH_SHORT).show()
+            }
+        }, 280L)
     }
 
     private fun refreshHardwareKeyboardState() {
@@ -3385,7 +3431,14 @@ class PadKeyImeService : InputMethodService() {
     private fun handleSoftDismiss() {
         manualSoftSummoned = false
         closePanel()
-        requestHideSelf(0)
+        if (hasPhysicalKeyboard() && isEditableFieldActive) {
+            hwKeyboardActivelyTyping = true
+            refreshHardwareKeyboardState()
+            requestHideSelf(0)
+            syncFloatingImeBar()
+        } else {
+            requestHideSelf(0)
+        }
     }
 
     override fun onDestroy() {

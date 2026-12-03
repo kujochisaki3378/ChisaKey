@@ -90,6 +90,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import com.padkeyext.data.input.SmartInputHelper
+import com.padkeyext.data.pinyin.ChemFormulaEngine
 import com.padkeyext.data.pinyin.CompactKeySpec
 import com.padkeyext.data.pinyin.ImeCandidate
 import com.padkeyext.data.pinyin.PinyinEngine
@@ -178,6 +179,7 @@ fun ImeSoftKeyboard(
     onEnter: () -> Unit,
     onCursorMove: (Int, Int) -> Unit,
     onSetComposingCursor: (Int) -> Unit = {},
+    onSetComposingRaw: (String) -> Unit = {},
     onSet123Page: (Boolean) -> Unit = {},
     onSelectionDrag: (Int, Int) -> Unit = { _, _ -> },
     onSelectionDragEnd: () -> Unit = {},
@@ -894,7 +896,31 @@ fun ImeSoftKeyboard(
                     }
                 }
         ) {
-            if (isSplit) {
+            val isChemModeActive = ChemFormulaEngine.isChemModeRaw(state.composingRaw)
+            val isVModeStripActive = !isChemModeActive &&
+                state.inputLanguage == InputLanguage.CHINESE &&
+                state.composingRaw.startsWith("v", ignoreCase = true)
+            val enterVModeAction: () -> Unit = { onSetComposingRaw("v") }
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (isChemModeActive) {
+                    ChemQuickOpsStrip(
+                        palette = palette,
+                        onInsert = onText,
+                        onExit = { onSetComposingRaw("") }
+                    )
+                } else if (isVModeStripActive) {
+                    VModeQuickStrip(
+                        composingRaw = state.composingRaw,
+                        palette = palette,
+                        onSelectPrefix = onSetComposingRaw
+                    )
+                }
+
+                if (isSplit) {
                 val activeSplitCnLayout = themeSettings.effectiveChineseKeyLayout()
                 val splitIsCompactAlpha = !is123Page && state.inputLanguage == InputLanguage.CHINESE &&
                     (activeSplitCnLayout == ChineseKeyLayout.COMPACT_14 || activeSplitCnLayout == ChineseKeyLayout.COMPACT_18)
@@ -904,7 +930,9 @@ fun ImeSoftKeyboard(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    if (splitIsCompactAlpha && state.composingRaw.isNotEmpty() && state.t9SyllableOptions.size > 1) {
+                    if (splitIsCompactAlpha && state.composingRaw.isNotEmpty() &&
+                        (state.t9LockedSyllables.isNotEmpty() || state.t9SyllableOptions.size > 1)
+                    ) {
                         LazyRow(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -912,17 +940,30 @@ fun ImeSoftKeyboard(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            items(state.t9SyllableOptions) { syl ->
-                                val active = syl == state.t9LockedSyllable
+                            itemsIndexed(state.t9LockedSyllables) { idx, syl ->
                                 Text(
-                                    text = syl,
+                                    text = "✓ $syl",
                                     fontSize = 12.sp,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (active) palette.enterText else palette.accentText,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.enterText,
                                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(if (active) palette.enterBg else palette.accentBg)
+                                        .background(palette.enterBg)
+                                        .clickable { onT9SelectSyllable("__unlock__:$idx") }
+                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                            items(state.t9SyllableOptions) { syl ->
+                                Text(
+                                    text = syl,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.accentText,
+                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(palette.accentBg)
                                         .clickable { onT9SelectSyllable(syl) }
                                         .padding(horizontal = 9.dp, vertical = 4.dp)
                                 )
@@ -950,7 +991,7 @@ fun ImeSoftKeyboard(
                                     customFlickMap = themeSettings.softKeyFlickMap,
                                     composingRaw = state.composingRaw,
                                     syllableOptions = state.t9SyllableOptions,
-                                    lockedSyllable = state.t9LockedSyllable,
+                                    lockedSyllables = state.t9LockedSyllables,
                                     langLabel = langLabel,
                                     spaceIsSelectRole = themeSettings.enableSplitSpaceSelect && !themeSettings.splitSpaceSelectOnRight,
                                     onT9Digit = onT9Digit,
@@ -958,6 +999,7 @@ fun ImeSoftKeyboard(
                                     onText = onText,
                                     onSubSymbol = onSubSymbolInput,
                                     onOpenSymbol = onOpenSymbol,
+                                    onEnterVMode = enterVModeAction,
                                     onTo123 = { onSet123Page(true) },
                                     onSpace = onSpace,
                                     onSpaceLongPress = { onSpaceLongPressForSide(0) },
@@ -984,6 +1026,7 @@ fun ImeSoftKeyboard(
                                     onSubSymbol = onSubSymbolInput,
                                     onText = onText,
                                     onOpenSymbol = onOpenSymbol,
+                                    onEnterVMode = enterVModeAction,
                                     onTo123 = { onSet123Page(true) },
                                     onSpace = onSpace,
                                     onSpaceLongPress = { onSpaceLongPressForSide(0) },
@@ -1012,6 +1055,7 @@ fun ImeSoftKeyboard(
                                     onShiftLongPress = onShiftLongPress,
                                     onShiftPressedChanged = onShiftPressedChanged,
                                     onOpenSymbol = onOpenSymbol,
+                                    onEnterVMode = enterVModeAction,
                                     onTo123 = { onSet123Page(true) },
                                     onSpace = onSpace,
                                     onSpaceLongPress = { onSpaceLongPressForSide(0) },
@@ -1266,7 +1310,7 @@ fun ImeSoftKeyboard(
                             customFlickMap = themeSettings.softKeyFlickMap,
                             composingRaw = state.composingRaw,
                             syllableOptions = state.t9SyllableOptions,
-                            lockedSyllable = state.t9LockedSyllable,
+                            lockedSyllables = state.t9LockedSyllables,
                             langLabel = langLabel,
                             enterLabel = enterLabel,
                             onT9Digit = onT9Digit,
@@ -1285,6 +1329,7 @@ fun ImeSoftKeyboard(
                                 onBackspaceSwipeCommit(steps)
                             },
                             onOpenSymbol = onOpenSymbol,
+                            onEnterVMode = enterVModeAction,
                             onTo123 = { onSet123Page(true) },
                             onSpace = onSpace,
                             onSpaceLongPress = onSpaceLongPress,
@@ -1313,7 +1358,7 @@ fun ImeSoftKeyboard(
                             enableLongPress = enableLongPressSub,
                             composingRaw = state.composingRaw,
                             syllableOptions = state.t9SyllableOptions,
-                            lockedSyllable = state.t9LockedSyllable,
+                            lockedSyllables = state.t9LockedSyllables,
                             langLabel = langLabel,
                             enterLabel = enterLabel,
                             onKeyTap = { ch -> onChar(ch) },
@@ -1331,6 +1376,7 @@ fun ImeSoftKeyboard(
                                 onBackspaceSwipeCommit(steps)
                             },
                             onOpenSymbol = onOpenSymbol,
+                            onEnterVMode = enterVModeAction,
                             onTo123 = { onSet123Page(true) },
                             onSpace = onSpace,
                             onSpaceLongPress = onSpaceLongPress,
@@ -1384,6 +1430,7 @@ fun ImeSoftKeyboard(
                                 onBackspaceSwipeCommit(steps)
                             },
                             onOpenSymbol = onOpenSymbol,
+                            onEnterVMode = enterVModeAction,
                             onTo123 = { onSet123Page(true) },
                             onSpace = onSpace,
                             onSpaceLongPress = onSpaceLongPress,
@@ -1454,6 +1501,7 @@ fun ImeSoftKeyboard(
                     }
                 }
             }
+            }
         }
         }
 
@@ -1478,6 +1526,128 @@ fun ImeSoftKeyboard(
 }
 
 @Composable
+private fun ChemQuickOpsStrip(
+    palette: SoftKbPalette,
+    onInsert: (String) -> Unit,
+    onExit: () -> Unit
+) {
+    val ops = remember {
+        listOf(
+            "+" to "+",
+            "-" to "-",
+            "^" to "^",
+            "(" to "(",
+            ")" to ")",
+            "⟶" to "->",
+            "⇌" to "==",
+            "·" to ".",
+            "2" to "2",
+            "3" to "3",
+            "4" to "4",
+            "5" to "5",
+            "6" to "6",
+            "7" to "7",
+            "8" to "8",
+            "9" to "9",
+            "0" to "0",
+            "1" to "1"
+        )
+    }
+    LazyRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(32.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        item {
+            Text(
+                text = "化学",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = palette.enterText,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(palette.enterBg)
+                    .clickable(onClick = onExit)
+                    .padding(horizontal = 8.dp, vertical = 5.dp)
+            )
+        }
+        items(ops) { (label, token) ->
+            val isPrimaryOp = token in setOf("+", "-", "^", "->", "==")
+            Text(
+                text = label,
+                fontSize = 13.sp,
+                fontWeight = if (isPrimaryOp) FontWeight.Bold else FontWeight.Medium,
+                color = if (isPrimaryOp) palette.accentText else palette.keyText,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (isPrimaryOp) palette.accentBg else palette.keyBg)
+                    .clickable { onInsert(token) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun VModeQuickStrip(
+    composingRaw: String,
+    palette: SoftKbPalette,
+    onSelectPrefix: (String) -> Unit
+) {
+    val modes = remember {
+        listOf(
+            "颜文字" to "vy",
+            "表情" to "vb",
+            "化学式" to "vc",
+            "符号" to "vf",
+            "日期" to "vrq",
+            "时间" to "vsj"
+        )
+    }
+    LazyRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(30.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        items(modes) { (label, prefix) ->
+            val active = composingRaw.startsWith(prefix, ignoreCase = true)
+            Text(
+                text = label,
+                fontSize = 11.5.sp,
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                color = if (active) palette.enterText else palette.accentText,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (active) palette.enterBg else palette.accentBg)
+                    .clickable { onSelectPrefix(prefix) }
+                    .padding(horizontal = 9.dp, vertical = 4.dp)
+            )
+        }
+        item {
+            Text(
+                text = "退出",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.fnText,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(palette.fnBg)
+                    .clickable { onSelectPrefix("") }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun SoftBottomChinBar(
     heightDp: Int,
     rightActionId: String,
@@ -1493,7 +1663,8 @@ private fun SoftBottomChinBar(
         modifier = Modifier
             .fillMaxWidth()
             .height(heightDp.coerceIn(AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP, AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP).dp)
-            .padding(horizontal = 6.dp),
+            // Keep clear of Android's edge-to-edge bottom-left 🌐 IME switcher & bottom-right ⌄ dismiss chevron
+            .padding(horizontal = 56.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -2710,6 +2881,7 @@ private fun SplitAbcLeftHalf(
     onShiftLongPress: () -> Unit,
     onShiftPressedChanged: (Boolean) -> Unit = {},
     onOpenSymbol: () -> Unit,
+    onEnterVMode: () -> Unit = {},
     onTo123: () -> Unit,
     onSpace: () -> Unit,
     onSpaceLongPress: () -> Unit,
@@ -2795,7 +2967,17 @@ private fun SplitAbcLeftHalf(
 
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
         val commaSub = resolveSoftSub(",", punct.commaSub, customFlickMap)
-        SoftKeyCap("符", height = keyHeight, weight = 1f, kind = SoftKeyKind.FN, palette = palette, onTap = onOpenSymbol)
+        SoftKeyCap(
+            label = "符",
+            subTop = if (inputLanguage == InputLanguage.CHINESE) "V" else "",
+            height = keyHeight,
+            weight = 1f,
+            kind = SoftKeyKind.FN,
+            palette = palette,
+            onTap = onOpenSymbol,
+            onLongPress = if (inputLanguage == InputLanguage.CHINESE) onEnterVMode else null,
+            onLongPressStateChange = onLongPressStateChange
+        )
         SoftKeyCap("123", height = keyHeight, weight = 1.15f, kind = SoftKeyKind.FN, palette = palette, onTap = onTo123)
         SoftKeyCap(
             label = punct.comma,
@@ -2985,6 +3167,7 @@ private fun SplitCompactAlphaLeftHalf(
     onSubSymbol: (String, Boolean) -> Unit,
     onText: (String) -> Unit,
     onOpenSymbol: () -> Unit,
+    onEnterVMode: () -> Unit = {},
     onTo123: () -> Unit,
     onSpace: () -> Unit,
     onSpaceLongPress: () -> Unit,
@@ -3060,7 +3243,17 @@ private fun SplitCompactAlphaLeftHalf(
 
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
         val commaSub = resolveSoftSub(",", punct.commaSub, customFlickMap)
-        SoftKeyCap("符", height = keyHeight, weight = 1f, kind = SoftKeyKind.FN, palette = palette, onTap = onOpenSymbol)
+        SoftKeyCap(
+            label = "符",
+            subTop = "V",
+            height = keyHeight,
+            weight = 1f,
+            kind = SoftKeyKind.FN,
+            palette = palette,
+            onTap = onOpenSymbol,
+            onLongPress = onEnterVMode,
+            onLongPressStateChange = onLongPressStateChange
+        )
         SoftKeyCap("123", height = keyHeight, weight = 1.15f, kind = SoftKeyKind.FN, palette = palette, onTap = onTo123)
         SoftKeyCap(
             label = punct.comma,
@@ -3247,7 +3440,7 @@ private fun SplitT9LeftHalf(
     customFlickMap: Map<String, String> = emptyMap(),
     composingRaw: String,
     syllableOptions: List<String>,
-    lockedSyllable: String?,
+    lockedSyllables: List<String> = emptyList(),
     langLabel: String,
     spaceIsSelectRole: Boolean = false,
     onT9Digit: (Char) -> Unit,
@@ -3255,6 +3448,7 @@ private fun SplitT9LeftHalf(
     onText: (String) -> Unit,
     onSubSymbol: (String, Boolean) -> Unit,
     onOpenSymbol: () -> Unit,
+    onEnterVMode: () -> Unit = {},
     onTo123: () -> Unit,
     onSpace: () -> Unit,
     onSpaceLongPress: () -> Unit,
@@ -3289,23 +3483,42 @@ private fun SplitT9LeftHalf(
                 .padding(3.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            if (composingRaw.isNotEmpty() && syllableOptions.isNotEmpty()) {
-                items(syllableOptions) { syl ->
-                    val active = syl == lockedSyllable
+            if (composingRaw.isNotEmpty() && (lockedSyllables.isNotEmpty() || syllableOptions.isNotEmpty())) {
+                itemsIndexed(lockedSyllables) { idx, syl ->
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(34.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (active) palette.enterBg else palette.keyBg.copy(alpha = 0.72f))
+                            .background(palette.enterBg)
+                            .clickable { onT9SelectSyllable("__unlock__:$idx") },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "✓ $syl",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.enterText,
+                            maxLines = 1,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                        )
+                    }
+                }
+                items(syllableOptions) { syl ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.keyBg.copy(alpha = 0.72f))
                             .clickable { onT9SelectSyllable(syl) },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = syl,
                             fontSize = 12.5.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = if (active) palette.enterText else palette.keyText,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.keyText,
                             maxLines = 1,
                             style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                         )
@@ -3370,7 +3583,17 @@ private fun SplitT9LeftHalf(
     }
 
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-        SoftKeyCap("符", height = keyHeight, weight = 1.0f, kind = SoftKeyKind.FN, palette = palette, onTap = onOpenSymbol)
+        SoftKeyCap(
+            label = "符",
+            subTop = "V",
+            height = keyHeight,
+            weight = 1.0f,
+            kind = SoftKeyKind.FN,
+            palette = palette,
+            onTap = onOpenSymbol,
+            onLongPress = onEnterVMode,
+            onLongPressStateChange = onLongPressStateChange
+        )
         SoftKeyCap("123", height = keyHeight, weight = 1.15f, kind = SoftKeyKind.FN, palette = palette, onTap = onTo123)
         SoftKeyCap(
             label = "空格",
@@ -3759,6 +3982,7 @@ private fun SoftCustomBottomRow(
     onText: (String) -> Unit,
     onSubSymbol: (String, Boolean) -> Unit,
     onOpenSymbol: () -> Unit,
+    onEnterVMode: () -> Unit = {},
     onTo123: () -> Unit,
     onSpace: () -> Unit,
     onSpaceLongPress: () -> Unit,
@@ -3783,11 +4007,14 @@ private fun SoftCustomBottomRow(
             when (keyId) {
                 SoftBottomKey.SYMBOL.id -> SoftKeyCap(
                     label = "符",
+                    subTop = if (inputLanguage == InputLanguage.CHINESE) "V" else "",
                     height = keyHeight,
                     weight = 1.20f,
                     kind = SoftKeyKind.FN,
                     palette = palette,
-                    onTap = onOpenSymbol
+                    onTap = onOpenSymbol,
+                    onLongPress = if (inputLanguage == InputLanguage.CHINESE) onEnterVMode else null,
+                    onLongPressStateChange = onLongPressStateChange
                 )
                 SoftBottomKey.NUM123.id -> SoftKeyCap(
                     label = "123",
@@ -3891,6 +4118,7 @@ private fun FullWidthAbcRows(
     onBackspaceSwipeSteps: (Int) -> Unit,
     onBackspaceSwipeCommit: (Int) -> Unit,
     onOpenSymbol: () -> Unit,
+    onEnterVMode: () -> Unit = {},
     onTo123: () -> Unit,
     onSpace: () -> Unit,
     onSpaceLongPress: () -> Unit,
@@ -4194,6 +4422,7 @@ private fun FullWidthAbcRows(
         onText = onText,
         onSubSymbol = onSubSymbol,
         onOpenSymbol = onOpenSymbol,
+        onEnterVMode = onEnterVMode,
         onTo123 = onTo123,
         onSpace = onSpace,
         onSpaceLongPress = onSpaceLongPress,
@@ -4371,7 +4600,7 @@ private fun ChineseCompactAlphaRows(
     enableLongPress: Boolean = true,
     composingRaw: String,
     syllableOptions: List<String>,
-    lockedSyllable: String?,
+    lockedSyllables: List<String> = emptyList(),
     langLabel: String,
     enterLabel: String,
     onKeyTap: (Char) -> Unit,
@@ -4383,6 +4612,7 @@ private fun ChineseCompactAlphaRows(
     onBackspaceSwipeSteps: (Int) -> Unit,
     onBackspaceSwipeCommit: (Int) -> Unit,
     onOpenSymbol: () -> Unit,
+    onEnterVMode: () -> Unit = {},
     onTo123: () -> Unit,
     onSpace: () -> Unit,
     onSpaceLongPress: () -> Unit,
@@ -4398,7 +4628,7 @@ private fun ChineseCompactAlphaRows(
         T9PinyinEngine.layout18Rows
     }
 
-    if (composingRaw.isNotEmpty() && syllableOptions.size > 1) {
+    if (composingRaw.isNotEmpty() && (lockedSyllables.isNotEmpty() || syllableOptions.size > 1)) {
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
@@ -4406,17 +4636,30 @@ private fun ChineseCompactAlphaRows(
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            items(syllableOptions) { syl ->
-                val active = syl == lockedSyllable
+            itemsIndexed(lockedSyllables) { idx, syl ->
                 Text(
-                    text = syl,
+                    text = "✓ $syl",
                     fontSize = 12.sp,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                    color = if (active) palette.enterText else palette.accentText,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.enterText,
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(if (active) palette.enterBg else palette.accentBg)
+                        .background(palette.enterBg)
+                        .clickable { onSelectSyllable("__unlock__:$idx") }
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                )
+            }
+            items(syllableOptions) { syl ->
+                Text(
+                    text = syl,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.accentText,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(palette.accentBg)
                         .clickable { onSelectSyllable(syl) }
                         .padding(horizontal = 9.dp, vertical = 4.dp)
                 )
@@ -4516,6 +4759,7 @@ private fun ChineseCompactAlphaRows(
         onText = onText,
         onSubSymbol = onSubSymbol,
         onOpenSymbol = onOpenSymbol,
+        onEnterVMode = onEnterVMode,
         onTo123 = onTo123,
         onSpace = onSpace,
         onSpaceLongPress = onSpaceLongPress,
@@ -4546,7 +4790,7 @@ private fun ChineseT9Rows(
     customFlickMap: Map<String, String> = emptyMap(),
     composingRaw: String,
     syllableOptions: List<String>,
-    lockedSyllable: String?,
+    lockedSyllables: List<String> = emptyList(),
     langLabel: String,
     enterLabel: String,
     onT9Digit: (Char) -> Unit,
@@ -4559,6 +4803,7 @@ private fun ChineseT9Rows(
     onBackspaceSwipeSteps: (Int) -> Unit,
     onBackspaceSwipeCommit: (Int) -> Unit,
     onOpenSymbol: () -> Unit,
+    onEnterVMode: () -> Unit = {},
     onTo123: () -> Unit,
     onSpace: () -> Unit,
     onSpaceLongPress: () -> Unit,
@@ -4588,23 +4833,42 @@ private fun ChineseT9Rows(
                 .padding(3.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            if (composingRaw.isNotEmpty() && syllableOptions.isNotEmpty()) {
-                items(syllableOptions) { syl ->
-                    val active = syl == lockedSyllable
+            if (composingRaw.isNotEmpty() && (lockedSyllables.isNotEmpty() || syllableOptions.isNotEmpty())) {
+                itemsIndexed(lockedSyllables) { idx, syl ->
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(34.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (active) palette.enterBg else palette.keyBg.copy(alpha = 0.72f))
+                            .background(palette.enterBg)
+                            .clickable { onT9SelectSyllable("__unlock__:$idx") },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "✓ $syl",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.enterText,
+                            maxLines = 1,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                        )
+                    }
+                }
+                items(syllableOptions) { syl ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.keyBg.copy(alpha = 0.72f))
                             .clickable { onT9SelectSyllable(syl) },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = syl,
                             fontSize = 13.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = if (active) palette.enterText else palette.keyText,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.keyText,
                             maxLines = 1,
                             style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                         )
@@ -4732,7 +4996,17 @@ private fun ChineseT9Rows(
 
     // Bottom row: exact 1.20f / 1.35f out of 10.0f matching 26-key & 123!
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-        SoftKeyCap("符", height = keyHeight, weight = 1.20f, kind = SoftKeyKind.FN, palette = palette, onTap = onOpenSymbol)
+        SoftKeyCap(
+            label = "符",
+            subTop = "V",
+            height = keyHeight,
+            weight = 1.20f,
+            kind = SoftKeyKind.FN,
+            palette = palette,
+            onTap = onOpenSymbol,
+            onLongPress = onEnterVMode,
+            onLongPressStateChange = onLongPressStateChange
+        )
         SoftKeyCap("123", height = keyHeight, weight = 1.35f, kind = SoftKeyKind.FN, palette = palette, onTap = onTo123)
         SoftKeyCap(
             label = "空格",
