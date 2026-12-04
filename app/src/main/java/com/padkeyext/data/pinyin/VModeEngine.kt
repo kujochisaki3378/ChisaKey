@@ -1,6 +1,7 @@
 package com.padkeyext.data.pinyin
 
 import com.padkeyext.data.db.SymbolUsageEntity
+import com.padkeyext.data.symbol.CustomLexiconStore
 import com.padkeyext.data.symbol.SymbolAssetsIndex
 import com.padkeyext.data.symbol.SymbolRepository
 import java.text.DecimalFormat
@@ -67,10 +68,44 @@ object VModeEngine {
         val low = sub.lowercase(Locale.ROOT)
         val out = ArrayList<ImeCandidate>(16)
 
+        // 0. User-defined custom V-mode prefix groups (e.g. `vm`, `vcy`, `vtex...`) take highest priority!
+        val customPrefixHits = if (sub.isNotEmpty()) CustomLexiconStore.searchCustomVByPrefix(sub, limit = 24) else emptyList()
+        if (customPrefixHits.isNotEmpty()) {
+            for (hit in customPrefixHits) {
+                val ann = if (hit.item.label.isNotEmpty()) "${hit.groupTitle}·${hit.item.label}" else hit.groupTitle
+                val displayText = if (hit.item.content.length > 18 && hit.item.label.isNotEmpty()) hit.item.label else hit.item.content
+                out.add(
+                    ImeCandidate(
+                        text = displayText,
+                        commitText = hit.item.content,
+                        annotation = ann,
+                        consumedLength = len,
+                        isSymbol = true
+                    )
+                )
+            }
+            return PinyinQueryResult(
+                candidates = out,
+                displayInfo = ComposingDisplayInfo(rawInput),
+                cloudQuery = ""
+            )
+        }
+
         when {
             sub.isEmpty() -> {
                 addDateCandidates(out, len, nowMs, limit = 2)
                 addTimeCandidates(out, len, nowMs, limit = 1)
+                for (hit in CustomLexiconStore.searchAllCustomVItems("", limit = 3)) {
+                    out.add(
+                        ImeCandidate(
+                            text = if (hit.item.content.length > 16 && hit.item.label.isNotEmpty()) hit.item.label else hit.item.content,
+                            commitText = hit.item.content,
+                            annotation = "v${hit.groupPrefix}",
+                            consumedLength = len,
+                            isSymbol = true
+                        )
+                    )
+                }
                 val shortcuts = SymbolAssetsIndex.searchKaomoji("", usageMap, nowMs, limit = 2) +
                     SymbolAssetsIndex.searchEmoji("", usageMap, nowMs, limit = 3)
                 for (entry in shortcuts) {
@@ -173,6 +208,23 @@ object VModeEngine {
                         }
                     }
                 }
+            }
+        }
+
+        // Cross-group fast retrieval fallback when built-in V-mode had no hits (e.g. typing `v<key>` directly)
+        if (out.isEmpty() && sub.isNotEmpty()) {
+            for (hit in CustomLexiconStore.searchAllCustomVItems(sub, limit = 20)) {
+                val ann = if (hit.item.label.isNotEmpty()) "${hit.groupTitle}·${hit.item.label}" else hit.groupTitle
+                val displayText = if (hit.item.content.length > 18 && hit.item.label.isNotEmpty()) hit.item.label else hit.item.content
+                out.add(
+                    ImeCandidate(
+                        text = displayText,
+                        commitText = hit.item.content,
+                        annotation = ann,
+                        consumedLength = len,
+                        isSymbol = true
+                    )
+                )
             }
         }
 

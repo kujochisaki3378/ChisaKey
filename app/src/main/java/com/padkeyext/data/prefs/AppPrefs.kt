@@ -292,7 +292,13 @@ data class PadKeySettings(
     val forceSoftKeyboardIgnoreHw: Boolean = false,
     val softBottomChinHorizontalPaddingDp: Int = AppPrefs.DEFAULT_BOTTOM_CHIN_HORIZ_PADDING_DP,
     // v1.7.0: Compatible haptic channel (CONTEXT_CLICK / LONG_PRESS for OriginOS 7 / custom ROMs)
-    val softHapticCompatChannel: Boolean = false
+    val softHapticCompatChannel: Boolean = false,
+    // v1.7.0 Phase 1: Equal-width 5-5-5 split with optional inward-growing Y/T/B, split vertical raise,
+    // 14/18-key left quick symbol rail, and 0.25-core spatial touch guard
+    val splitRepeatExtraMidlineKeys: Boolean = true,
+    val splitVerticalRaiseDp: Int = 0,
+    val compactLeftSymbolRail: Boolean = true,
+    val enableSpatialTouchGuard: Boolean = true
 ) {
     fun effectiveNextWordPrediction(isSoft: Boolean): Boolean =
         if (syncSoftHwInputSettings || isSoft) enableNextWordPrediction else hwNextWordPrediction
@@ -511,6 +517,10 @@ object AppPrefs {
     private const val KEY_FORCE_SOFT_IGNORE_HW = "force_soft_keyboard_ignore_hw"
     private const val KEY_SOFT_BOTTOM_CHIN_HORIZ_PADDING_DP = "soft_bottom_chin_horiz_padding_dp"
     private const val KEY_SOFT_HAPTIC_COMPAT_CHANNEL = "soft_haptic_compat_channel"
+    private const val KEY_SPLIT_REPEAT_EXTRA_MIDLINE = "split_repeat_extra_midline_keys"
+    private const val KEY_SPLIT_VERTICAL_RAISE_DP = "split_vertical_raise_dp"
+    private const val KEY_COMPACT_LEFT_SYMBOL_RAIL = "compact_left_symbol_rail"
+    private const val KEY_ENABLE_SPATIAL_TOUCH_GUARD = "enable_spatial_touch_guard"
 
     val DEFAULT_IGNORED_PACKAGES = setOf(
         "com.x8bit.bitwarden",
@@ -738,7 +748,11 @@ object AppPrefs {
                     KEY_SOFT_BOTTOM_CHIN_HORIZ_PADDING_DP,
                     DEFAULT_BOTTOM_CHIN_HORIZ_PADDING_DP
                 ).coerceIn(MIN_BOTTOM_CHIN_HORIZ_PADDING_DP, MAX_BOTTOM_CHIN_HORIZ_PADDING_DP),
-                softHapticCompatChannel = sp.getBoolean(KEY_SOFT_HAPTIC_COMPAT_CHANNEL, false)
+                softHapticCompatChannel = sp.getBoolean(KEY_SOFT_HAPTIC_COMPAT_CHANNEL, false),
+                splitRepeatExtraMidlineKeys = sp.getBoolean(KEY_SPLIT_REPEAT_EXTRA_MIDLINE, true),
+                splitVerticalRaiseDp = sp.getInt(KEY_SPLIT_VERTICAL_RAISE_DP, 0).coerceIn(0, 160),
+                compactLeftSymbolRail = sp.getBoolean(KEY_COMPACT_LEFT_SYMBOL_RAIL, true),
+                enableSpatialTouchGuard = sp.getBoolean(KEY_ENABLE_SPATIAL_TOUCH_GUARD, true)
             )
         }
     }
@@ -1301,6 +1315,10 @@ object AppPrefs {
             put("enableSoftHapticFeedback", s.enableSoftHapticFeedback)
             put("softHapticStrength", s.softHapticStrength.code)
             put("softHapticCompatChannel", s.softHapticCompatChannel)
+            put("splitRepeatExtraMidlineKeys", s.splitRepeatExtraMidlineKeys)
+            put("splitVerticalRaiseDp", s.splitVerticalRaiseDp)
+            put("compactLeftSymbolRail", s.compactLeftSymbolRail)
+            put("enableSpatialTouchGuard", s.enableSpatialTouchGuard)
             put("enableSoftKeyPopup", s.enableSoftKeyPopup)
         }
         if (selection.includeSoftLayout) {
@@ -1483,6 +1501,10 @@ object AppPrefs {
                 obj.optInt("softHapticStrength", cur.softHapticStrength.code)
             ),
             softHapticCompatChannel = obj.optBoolean("softHapticCompatChannel", cur.softHapticCompatChannel),
+            splitRepeatExtraMidlineKeys = obj.optBoolean("splitRepeatExtraMidlineKeys", cur.splitRepeatExtraMidlineKeys),
+            splitVerticalRaiseDp = obj.optInt("splitVerticalRaiseDp", cur.splitVerticalRaiseDp).coerceIn(0, 160),
+            compactLeftSymbolRail = obj.optBoolean("compactLeftSymbolRail", cur.compactLeftSymbolRail),
+            enableSpatialTouchGuard = obj.optBoolean("enableSpatialTouchGuard", cur.enableSpatialTouchGuard),
             softSpacebarGraphic = obj.optBoolean("softSpacebarGraphic", cur.softSpacebarGraphic),
             enableChemPinyinSuggest = obj.optBoolean("enableChemPinyinSuggest", cur.enableChemPinyinSuggest),
             forceSoftKeyboardIgnoreHw = obj.optBoolean("forceSoftKeyboardIgnoreHw", cur.forceSoftKeyboardIgnoreHw),
@@ -1596,6 +1618,10 @@ object AppPrefs {
             putInt(KEY_HW_SOFT_KB_POLICY, updated.hwSoftKeyboardPolicy.code)
             putInt(KEY_SOFT_HAPTIC_STRENGTH, updated.softHapticStrength.code)
             putBoolean(KEY_SOFT_HAPTIC_COMPAT_CHANNEL, updated.softHapticCompatChannel)
+            putBoolean(KEY_SPLIT_REPEAT_EXTRA_MIDLINE, updated.splitRepeatExtraMidlineKeys)
+            putInt(KEY_SPLIT_VERTICAL_RAISE_DP, updated.splitVerticalRaiseDp)
+            putBoolean(KEY_COMPACT_LEFT_SYMBOL_RAIL, updated.compactLeftSymbolRail)
+            putBoolean(KEY_ENABLE_SPATIAL_TOUCH_GUARD, updated.enableSpatialTouchGuard)
             putBoolean(KEY_SOFT_SPACEBAR_GRAPHIC, updated.softSpacebarGraphic)
             putBoolean(KEY_ENABLE_CHEM_PINYIN_SUGGEST, updated.enableChemPinyinSuggest)
             putBoolean(KEY_FORCE_SOFT_IGNORE_HW, updated.forceSoftKeyboardIgnoreHw)
@@ -1791,6 +1817,27 @@ object AppPrefs {
     fun setSoftHapticCompatChannel(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_SOFT_HAPTIC_COMPAT_CHANNEL, enabled)?.apply()
         _settings.value = _settings.value.copy(softHapticCompatChannel = enabled)
+    }
+
+    fun setSplitRepeatExtraMidlineKeys(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_SPLIT_REPEAT_EXTRA_MIDLINE, enabled)?.apply()
+        _settings.value = _settings.value.copy(splitRepeatExtraMidlineKeys = enabled)
+    }
+
+    fun setSplitVerticalRaiseDp(dp: Int) {
+        val clamped = dp.coerceIn(0, 160)
+        prefs?.edit()?.putInt(KEY_SPLIT_VERTICAL_RAISE_DP, clamped)?.apply()
+        _settings.value = _settings.value.copy(splitVerticalRaiseDp = clamped)
+    }
+
+    fun setCompactLeftSymbolRail(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_COMPACT_LEFT_SYMBOL_RAIL, enabled)?.apply()
+        _settings.value = _settings.value.copy(compactLeftSymbolRail = enabled)
+    }
+
+    fun setEnableSpatialTouchGuard(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_ENABLE_SPATIAL_TOUCH_GUARD, enabled)?.apply()
+        _settings.value = _settings.value.copy(enableSpatialTouchGuard = enabled)
     }
 
     fun setOnboardingPlaygroundCompleted(completed: Boolean) {

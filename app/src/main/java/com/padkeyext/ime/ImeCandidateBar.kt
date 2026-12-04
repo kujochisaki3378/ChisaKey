@@ -94,6 +94,128 @@ enum class CandidateStripMode {
     DELETE_CORRECTION
 }
 
+enum class InlineLexiconCategory(val label: String) {
+    KAOMOJI("颜文字"),
+    SYMBOL("符号"),
+    PHRASE("短语");
+
+    fun next(): InlineLexiconCategory = when (this) {
+        KAOMOJI -> SYMBOL
+        SYMBOL -> PHRASE
+        PHRASE -> KAOMOJI
+    }
+}
+
+enum class InlineLexiconField {
+    TRIGGER,
+    BODY,
+    NOTE
+}
+
+data class InlineLexiconDraft(
+    val category: InlineLexiconCategory = InlineLexiconCategory.KAOMOJI,
+    val trigger: String = "",
+    val body: String = "",
+    val note: String = "",
+    val activeField: InlineLexiconField = InlineLexiconField.BODY,
+    val cursor: Int = 0,
+    val originalSymbol: String? = null,
+    val originalCategory: InlineLexiconCategory? = null,
+    val isBuiltIn: Boolean = false
+) {
+    fun activeText(): String = when (activeField) {
+        InlineLexiconField.TRIGGER -> trigger
+        InlineLexiconField.BODY -> body
+        InlineLexiconField.NOTE -> note
+    }
+
+    fun focusField(field: InlineLexiconField, cursorPos: Int? = null): InlineLexiconDraft {
+        val targetLen = when (field) {
+            InlineLexiconField.TRIGGER -> trigger.length
+            InlineLexiconField.BODY -> body.length
+            InlineLexiconField.NOTE -> note.length
+        }
+        val clamped = (cursorPos ?: targetLen).coerceIn(0, targetLen)
+        return copy(activeField = field, cursor = clamped)
+    }
+
+    fun withActiveText(nextText: String, nextCursor: Int): InlineLexiconDraft {
+        val c = nextCursor.coerceIn(0, nextText.length)
+        return when (activeField) {
+            InlineLexiconField.TRIGGER -> copy(trigger = nextText, cursor = c)
+            InlineLexiconField.BODY -> copy(body = nextText, cursor = c)
+            InlineLexiconField.NOTE -> copy(note = nextText, cursor = c)
+        }
+    }
+
+    fun insertAtCursor(str: String): InlineLexiconDraft {
+        if (str.isEmpty()) return this
+        val curText = activeText()
+        val pos = cursor.coerceIn(0, curText.length)
+        val updated = curText.substring(0, pos) + str + curText.substring(pos)
+        return withActiveText(updated, pos + str.length)
+    }
+
+    fun backspaceAtCursor(): InlineLexiconDraft {
+        val curText = activeText()
+        val pos = cursor.coerceIn(0, curText.length)
+        if (pos > 0) {
+            var delStart = pos - 1
+            if (delStart > 0 && Character.isLowSurrogate(curText[delStart]) && Character.isHighSurrogate(curText[delStart - 1])) {
+                delStart--
+            }
+            val updated = curText.removeRange(delStart, pos)
+            return withActiveText(updated, delStart)
+        }
+        return when (activeField) {
+            InlineLexiconField.NOTE -> copy(activeField = InlineLexiconField.BODY, cursor = body.length)
+            InlineLexiconField.BODY -> copy(activeField = InlineLexiconField.TRIGGER, cursor = trigger.length)
+            InlineLexiconField.TRIGGER -> this
+        }
+    }
+
+    /** Continuous horizontal cursor glide that crosses seamlessly across 触发 <-> 本体 <-> 备注. */
+    fun moveCursorHorizontal(delta: Int): InlineLexiconDraft {
+        if (delta == 0) return this
+        var st = this
+        val step = if (delta > 0) 1 else -1
+        repeat(kotlin.math.abs(delta)) {
+            val curText = st.activeText()
+            val pos = st.cursor.coerceIn(0, curText.length)
+            if (step > 0) {
+                if (pos < curText.length) {
+                    var next = pos + 1
+                    if (next < curText.length && Character.isLowSurrogate(curText[next]) && Character.isHighSurrogate(curText[next - 1])) {
+                        next++
+                    }
+                    st = st.copy(cursor = next)
+                } else {
+                    st = when (st.activeField) {
+                        InlineLexiconField.TRIGGER -> st.copy(activeField = InlineLexiconField.BODY, cursor = 0)
+                        InlineLexiconField.BODY -> st.copy(activeField = InlineLexiconField.NOTE, cursor = 0)
+                        InlineLexiconField.NOTE -> st
+                    }
+                }
+            } else {
+                if (pos > 0) {
+                    var next = pos - 1
+                    if (next > 0 && Character.isLowSurrogate(curText[next]) && Character.isHighSurrogate(curText[next - 1])) {
+                        next--
+                    }
+                    st = st.copy(cursor = next)
+                } else {
+                    st = when (st.activeField) {
+                        InlineLexiconField.NOTE -> st.copy(activeField = InlineLexiconField.BODY, cursor = st.body.length)
+                        InlineLexiconField.BODY -> st.copy(activeField = InlineLexiconField.TRIGGER, cursor = st.trigger.length)
+                        InlineLexiconField.TRIGGER -> st
+                    }
+                }
+            }
+        }
+        return st
+    }
+}
+
 data class ImeUiState(
     val inputLanguage: InputLanguage = InputLanguage.CHINESE,
     val composingRaw: String = "",
@@ -133,7 +255,8 @@ data class ImeUiState(
     val isNumericField: Boolean = false,
     val isSoft123Page: Boolean = false,
     val isPasswordField: Boolean = false,
-    val inputSessionId: Int = 0
+    val inputSessionId: Int = 0,
+    val inlineLexiconDraft: InlineLexiconDraft? = null
 ) {
     val isChineseMode: Boolean get() = inputLanguage == InputLanguage.CHINESE
 }
@@ -187,7 +310,11 @@ fun ImeRootView(
     onT9SelectSyllable: (String) -> Unit = {},
     onT9Clear: () -> Unit = {},
     onToggleT9: () -> Unit = {},
-    onSetComposingRaw: (String) -> Unit = {}
+    onSetComposingRaw: (String) -> Unit = {},
+    onCycleInlineLexiconCategory: () -> Unit = {},
+    onSelectInlineLexiconField: (InlineLexiconField, Int?) -> Unit = { _, _ -> },
+    onSaveInlineLexiconDraft: () -> Unit = {},
+    onCancelInlineLexiconDraft: () -> Unit = {}
 ) {
     val showOverlay = state.showInlineOverlay && state.overlayState.mode != PanelMode.NONE
     val showInlineBar = !state.useFloatingImeBar && !state.showSoftKeyboard
@@ -320,7 +447,11 @@ fun ImeRootView(
                         onT9SelectSyllable = onT9SelectSyllable,
                         onT9Clear = onT9Clear,
                         onToggleT9 = onToggleT9,
-                        onSetComposingRaw = onSetComposingRaw
+                        onSetComposingRaw = onSetComposingRaw,
+                        onCycleInlineLexiconCategory = onCycleInlineLexiconCategory,
+                        onSelectInlineLexiconField = onSelectInlineLexiconField,
+                        onSaveInlineLexiconDraft = onSaveInlineLexiconDraft,
+                        onCancelInlineLexiconDraft = onCancelInlineLexiconDraft
                     )
                 }
             } else {

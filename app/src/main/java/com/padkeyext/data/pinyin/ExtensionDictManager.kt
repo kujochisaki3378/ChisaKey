@@ -13,6 +13,9 @@ import java.io.File
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.text.Normalizer
 import java.util.Locale
 
 data class ExtDictPackSpec(
@@ -33,91 +36,140 @@ data class ExtDictPackStatus(
 )
 
 /**
- * On-demand downloadable specialty dictionary pack manager (keeps base APK strictly <10 MB!).
+ * On-demand downloadable specialty dictionary pack manager (2026 active sources: Wanxiang, Rime-Frost,
+ * Rime-Ice, Moegirlpedia) + native local `.dict.yaml` / `.txt` / Sogou `.scel` binary import!
  *
  * Supports:
- * - 2/3-column Rime `.dict.yaml` (`word\tpinyin[\tweight]`)
- * - 1-column word-only Rime `.dict.yaml` / THUOCL `.txt` (auto-synthesizes pinyin via [PinyinDictIndex.lookupPinyinsForChar])
- * - Local storage in `filesDir/ext_dicts/<id>.tsv` + zero-allocation O(1) lookup for [PinyinEngine]
+ * - 2/3-column Rime `.dict.yaml` (including tone-marked Wanxiang pinyin & `;aux` codes)
+ * - 1-column word-only Rime `.dict.yaml` / THUOCL `.txt` (auto-synthesizes pinyin via [PinyinDictIndex])
+ * - Native Sogou `.scel` cell-dictionary binary format (zero desktop conversion required!)
+ * - Full-code (`lookup`) AND initial-abbreviation (`lookupAbbr`) O(1) indexing up to 450,000 words
  */
 object ExtensionDictManager {
 
     val catalog: List<ExtDictPackSpec> = listOf(
+        // ── 理工学科 ──
         ExtDictPackSpec(
-            id = "chemistry",
-            title = "化学与化工专业词库",
+            id = "frost_computer",
+            title = "白霜 · 计算机与编程词库",
             category = "理工学科",
-            description = "化合物、有机/无机化学、试剂与化工术语",
-            sizeHint = "~188 KB",
-            rawUrls = listOf("https://raw.githubusercontent.com/ziyunch/Rime/master/dict/c_chemistry.dict.yaml")
+            description = "来自 gaboolic/rime-frost 现役细胞库：AI、大模型、编程、算法与硬件术语",
+            sizeHint = "~420 KB",
+            rawUrls = listOf("https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/computer.dict.yaml")
         ),
         ExtDictPackSpec(
-            id = "geology",
-            title = "地质与地理专业词库",
+            id = "frost_shulihua",
+            title = "白霜 · 数理化综合词库",
             category = "理工学科",
-            description = "地质年代、岩石矿物、构造地貌与地理名词",
-            sizeHint = "~41 KB",
-            rawUrls = listOf("https://raw.githubusercontent.com/ziyunch/Rime/master/dict/c_geology.dict.yaml")
+            description = "数学、物理、化学高频学科名词（白霜现代语料重校）",
+            sizeHint = "~350 KB",
+            rawUrls = listOf("https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/shulihua.dict.yaml")
         ),
         ExtDictPackSpec(
-            id = "medicine",
-            title = "医学与药学专业词库",
+            id = "wanxiang_huaxue",
+            title = "万象 · 化学与化工全库",
+            category = "理工学科",
+            description = "来自 amzxyz/rime-wanxiang-data 日更表：化合物、试剂与有机/无机化学",
+            sizeHint = "~1.4 MB",
+            rawUrls = listOf("https://raw.githubusercontent.com/amzxyz/rime-wanxiang-data/main/dicts/huaxue.dict.yaml")
+        ),
+        ExtDictPackSpec(
+            id = "frost_geography",
+            title = "白霜 · 地理与地质词库",
+            category = "理工学科",
+            description = "地貌、地质、气候与地理专业名词（白霜现役细胞库）",
+            sizeHint = "~260 KB",
+            rawUrls = listOf("https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/geography.dict.yaml")
+        ),
+        // ── 医学健康 ──
+        ExtDictPackSpec(
+            id = "wanxiang_medicine",
+            title = "万象 · 医学与药品专业全库",
             category = "医学健康",
-            description = "中西医病症、解剖、药品与临床名词",
-            sizeHint = "~962 KB",
-            rawUrls = listOf("https://raw.githubusercontent.com/ziyunch/Rime/master/dict/c_medicine.dict.yaml")
+            description = "万象日更医学表 + 药品表：临床病症、解剖、西药/中成药名称",
+            sizeHint = "~1.9 MB",
+            rawUrls = listOf(
+                "https://raw.githubusercontent.com/amzxyz/rime-wanxiang-data/main/dicts/yixue.dict.yaml",
+                "https://raw.githubusercontent.com/amzxyz/rime-wanxiang-data/main/dicts/yaopin.dict.yaml"
+            )
         ),
         ExtDictPackSpec(
-            id = "computer",
-            title = "计算机与理工术语词库",
-            category = "理工学科",
-            description = "编程、算法、硬件、通信与工程术语",
-            sizeHint = "~135 KB",
-            rawUrls = listOf("https://raw.githubusercontent.com/ziyunch/Rime/master/dict/luna_pinyin.computer.dict.yaml")
+            id = "frost_medication",
+            title = "白霜 · 医药轻享细胞库",
+            category = "医学健康",
+            description = "白霜精校医药高频词（体积更轻、日常看病/查药够用）",
+            sizeHint = "~460 KB",
+            rawUrls = listOf("https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/medication.dict.yaml")
         ),
+        // ── 动漫游戏 ──
         ExtDictPackSpec(
             id = "moegirl",
-            title = "萌娘百科（动漫 · 新番 · 声优 · 热词）",
+            title = "萌娘百科（动漫 · 新番 · 声优 · 热梗）",
             category = "动漫游戏",
-            description = "自动拉取最新 Release，涵盖新番、角色、声优与 ACGN 梗",
-            sizeHint = "~4.1 MB",
+            description = "自动拉取 outloudvi/mw2fcitx 最新 Release，涵盖新番、角色与 ACGN 梗",
+            sizeHint = "~4.2 MB",
             githubReleaseApiUrl = "https://api.github.com/repos/outloudvi/mw2fcitx/releases/latest",
             releaseAssetName = "moegirl.dict.yaml"
         ),
         ExtDictPackSpec(
-            id = "anime_lite",
-            title = "动漫精选轻享词库",
+            id = "frost_game",
+            title = "白霜 · 游戏综合 + 二游词库（原神 · 星铁）",
             category = "动漫游戏",
-            description = "经典番剧、角色与二次元常用词（体积小、加载快）",
-            sizeHint = "~448 KB",
-            rawUrls = listOf("https://raw.githubusercontent.com/ziyunch/Rime/master/dict/luna_pinyin.anime.dict.yaml")
-        ),
-        ExtDictPackSpec(
-            id = "game_all",
-            title = "游戏综合 + 二游词库（原神 · 星铁）",
-            category = "动漫游戏",
-            description = "主机/网游术语 + 原神、崩坏：星穹铁道专有名词",
-            sizeHint = "~990 KB",
+            description = "白霜现役游戏细胞库 + 原神 / 崩坏：星穹铁道专有名词",
+            sizeHint = "~1.1 MB",
             rawUrls = listOf(
-                "https://raw.githubusercontent.com/ziyunch/Rime/master/dict/luna_pinyin.game.dict.yaml",
+                "https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/game.dict.yaml",
                 "https://raw.githubusercontent.com/akass-org/mict/master/genshin_impact.dict.yaml",
                 "https://raw.githubusercontent.com/akass-org/mict/master/honkai_star_rail.dict.yaml"
             )
         ),
+        // ── 热词百科 ──
         ExtDictPackSpec(
-            id = "net_hot",
-            title = "网络热词与流行语词库",
+            id = "frost_exthot",
+            title = "白霜 · 现代网络热词与影视传媒",
             category = "热词百科",
-            description = "贴吧/弹幕/社区流行语与搜狗网络新词",
-            sizeHint = "~550 KB",
+            description = "白霜持续维护的社区流行语、新梗、影视综艺与媒体词汇",
+            sizeHint = "~850 KB",
             rawUrls = listOf(
-                "https://raw.githubusercontent.com/ziyunch/Rime/master/dict/luna_pinyin.net.dict.yaml",
-                "https://raw.githubusercontent.com/fkxxyz/rime-cloverpinyin/master/src/sogou_new_words.dict.yaml"
+                "https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/exthot.dict.yaml",
+                "https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/media.dict.yaml"
             )
         ),
         ExtDictPackSpec(
+            id = "frost_life",
+            title = "白霜 · 美食 · 体育 · 音乐 · 历史文史",
+            category = "热词百科",
+            description = "涵盖日常美食、体育赛事、音乐、成语与文史精选细胞词库",
+            sizeHint = "~1.2 MB",
+            rawUrls = listOf(
+                "https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/food.dict.yaml",
+                "https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/sport.dict.yaml",
+                "https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/music.dict.yaml",
+                "https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/idiom.dict.yaml"
+            )
+        ),
+        ExtDictPackSpec(
+            id = "wanxiang_diming",
+            title = "万象 · 全国地名与古诗词词库",
+            category = "热词百科",
+            description = "万象日更全国省市县乡地名 + 生物物种 + 名人表",
+            sizeHint = "~6.2 MB",
+            rawUrls = listOf(
+                "https://raw.githubusercontent.com/amzxyz/rime-wanxiang-data/main/dicts/diming.dict.yaml",
+                "https://raw.githubusercontent.com/amzxyz/rime-wanxiang-data/main/dicts/mingren.dict.yaml"
+            )
+        ),
+        ExtDictPackSpec(
+            id = "frost_tencent",
+            title = "白霜 · 腾讯大模型语料大词库",
+            category = "热词百科",
+            description = "来自 gaboolic/rime-frost 的高质量现代互联网词频扩展大表",
+            sizeHint = "~12.5 MB",
+            rawUrls = listOf("https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts/tencent.dict.yaml")
+        ),
+        ExtDictPackSpec(
             id = "rime_ext",
-            title = "雾凇全学科大词库（物理/百科/专名）",
+            title = "雾凇 · 全学科长尾扩展大词库",
             category = "热词百科",
             description = "来自 iDvel/rime-ice 扩展表，覆盖物理、科技与长尾百科词",
             sizeHint = "~11.9 MB",
@@ -125,7 +177,7 @@ object ExtensionDictManager {
         )
     )
 
-    private const val MAX_ACTIVE_WORDS = 160_000
+    private const val MAX_ACTIVE_WORDS = 450_000
     private val reloadLock = Any()
 
     @Volatile
@@ -136,6 +188,9 @@ object ExtensionDictManager {
 
     @Volatile
     private var activeWordsByCode: Map<String, List<Pair<String, Int>>> = emptyMap()
+
+    @Volatile
+    private var activeWordsByAbbr: Map<String, List<Pair<String, Int>>> = emptyMap()
 
     private val _packStatuses = MutableStateFlow<Map<String, ExtDictPackStatus>>(emptyMap())
     val packStatuses: StateFlow<Map<String, ExtDictPackStatus>> = _packStatuses.asStateFlow()
@@ -159,8 +214,18 @@ object ExtensionDictManager {
         return map[cleanCode] ?: emptyList()
     }
 
-    internal fun setEntriesForTest(entries: Map<String, List<Pair<String, Int>>>) {
+    fun lookupAbbr(abbr: String): List<Pair<String, Int>> {
+        val map = activeWordsByAbbr
+        if (map.isEmpty() || abbr.length !in 2..6) return emptyList()
+        return map[abbr] ?: emptyList()
+    }
+
+    internal fun setEntriesForTest(
+        entries: Map<String, List<Pair<String, Int>>>,
+        abbrEntries: Map<String, List<Pair<String, Int>>> = emptyMap()
+    ) {
         activeWordsByCode = entries
+        activeWordsByAbbr = abbrEntries
         _totalActiveWords.value = entries.values.sumOf { it.size }
     }
 
@@ -168,8 +233,40 @@ object ExtensionDictManager {
         val dir = appDir ?: return@synchronized
         val enabledIds = AppPrefs.settings.value.enabledExtDictPacks
         val statusMap = LinkedHashMap<String, ExtDictPackStatus>()
-        val merged = HashMap<String, MutableList<Pair<String, Int>>>(8192)
+        val merged = HashMap<String, MutableList<Pair<String, Int>>>(16384)
+        val mergedAbbr = HashMap<String, MutableList<Pair<String, Int>>>(8192)
         var totalWords = 0
+
+        fun ingestTsvFile(file: File, defaultWeight: Int): Int {
+            var count = 0
+            runCatching {
+                file.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                    for (line in lines) {
+                        if (totalWords + count >= MAX_ACTIVE_WORDS) break
+                        val parts = line.split('\t')
+                        if (parts.size < 2) continue
+                        val code = parts[0]
+                        val word = parts[1]
+                        val weight = parts.getOrNull(2)?.toIntOrNull() ?: defaultWeight
+                        val abbr = parts.getOrNull(3).orEmpty()
+                        if (code.isNotEmpty() && word.isNotEmpty()) {
+                            val bucket = merged.getOrPut(code) { ArrayList(2) }
+                            if (bucket.none { it.first == word } && bucket.size < 16) {
+                                bucket.add(word to weight)
+                            }
+                            if (abbr.length in 2..6) {
+                                val aBucket = mergedAbbr.getOrPut(abbr) { ArrayList(4) }
+                                if (aBucket.none { it.first == word } && aBucket.size < 16) {
+                                    aBucket.add(word to weight)
+                                }
+                            }
+                            count++
+                        }
+                    }
+                }
+            }
+            return count
+        }
 
         for (spec in catalog) {
             val file = File(dir, "${spec.id}.tsv")
@@ -178,26 +275,7 @@ object ExtensionDictManager {
             var count = 0
             if (exists) {
                 if (isEnabled && totalWords < MAX_ACTIVE_WORDS) {
-                    runCatching {
-                        file.bufferedReader(Charsets.UTF_8).useLines { lines ->
-                            for (line in lines) {
-                                if (totalWords + count >= MAX_ACTIVE_WORDS) break
-                                val tab1 = line.indexOf('\t')
-                                if (tab1 <= 0) continue
-                                val code = line.substring(0, tab1)
-                                val tab2 = line.indexOf('\t', tab1 + 1)
-                                val word = if (tab2 > tab1) line.substring(tab1 + 1, tab2) else line.substring(tab1 + 1)
-                                val weight = if (tab2 > tab1) line.substring(tab2 + 1).toIntOrNull() ?: 5000 else 5000
-                                if (code.isNotEmpty() && word.isNotEmpty()) {
-                                    val bucket = merged.getOrPut(code) { ArrayList(2) }
-                                    if (bucket.none { it.first == word } && bucket.size < 12) {
-                                        bucket.add(word to weight)
-                                    }
-                                    count++
-                                }
-                            }
-                        }
-                    }
+                    count = ingestTsvFile(file, defaultWeight = 5000)
                     totalWords += count
                 } else {
                     count = countLinesFast(file)
@@ -206,32 +284,18 @@ object ExtensionDictManager {
             statusMap[spec.id] = ExtDictPackStatus(downloaded = exists, enabled = isEnabled, wordCount = count)
         }
 
-        // Also load any custom imported local .dict.yaml packs saved as `local_custom.tsv`
+        // Also load any custom imported local .dict.yaml / .scel packs saved as `local_custom.tsv`
         val customFile = File(dir, "local_custom.tsv")
         if (customFile.exists() && customFile.length() > 0L && totalWords < MAX_ACTIVE_WORDS) {
-            runCatching {
-                customFile.bufferedReader(Charsets.UTF_8).useLines { lines ->
-                    for (line in lines) {
-                        if (totalWords >= MAX_ACTIVE_WORDS) break
-                        val tab1 = line.indexOf('\t')
-                        if (tab1 <= 0) continue
-                        val code = line.substring(0, tab1)
-                        val tab2 = line.indexOf('\t', tab1 + 1)
-                        val word = if (tab2 > tab1) line.substring(tab1 + 1, tab2) else line.substring(tab1 + 1)
-                        val weight = if (tab2 > tab1) line.substring(tab2 + 1).toIntOrNull() ?: 8000 else 8000
-                        if (code.isNotEmpty() && word.isNotEmpty()) {
-                            val bucket = merged.getOrPut(code) { ArrayList(2) }
-                            if (bucket.none { it.first == word } && bucket.size < 12) {
-                                bucket.add(word to weight)
-                            }
-                            totalWords++
-                        }
-                    }
-                }
-            }
+            totalWords += ingestTsvFile(customFile, defaultWeight = 8000)
         }
 
+        // Sort buckets by weight DESC
+        merged.values.forEach { if (it.size > 1) it.sortByDescending { p -> p.second } }
+        mergedAbbr.values.forEach { if (it.size > 1) it.sortByDescending { p -> p.second } }
+
         activeWordsByCode = merged
+        activeWordsByAbbr = mergedAbbr
         _packStatuses.value = statusMap
         _totalActiveWords.value = totalWords
     }
@@ -267,20 +331,24 @@ object ExtensionDictManager {
                 }
                 if (urls.isEmpty()) error("未配置下载地址")
 
-                val parsedMap = LinkedHashMap<String, Int>(4096) // "code\tword" -> weight
+                val parsedMap = LinkedHashMap<String, Pair<Int, String>>(4096) // "code\tword" -> (weight, abbr)
                 for (u in urls) {
                     val rawText = downloadText(u)
-                    parseRimeOrWordListInto(rawText, parsedMap)
+                    parseRimeOrWordListIntoWithAbbr(rawText, parsedMap)
                 }
                 if (parsedMap.isEmpty()) error("下载成功但未解析到有效词条")
 
                 val outFile = File(dir, "${spec.id}.tsv")
                 val tmpFile = File(dir, "${spec.id}.tsv.tmp")
                 tmpFile.bufferedWriter(Charsets.UTF_8).use { bw ->
-                    for ((key, weight) in parsedMap) {
+                    for ((key, pair) in parsedMap) {
                         bw.write(key)
                         bw.write('\t'.code)
-                        bw.write(weight.toString())
+                        bw.write(pair.first.toString())
+                        if (pair.second.length in 2..6) {
+                            bw.write('\t'.code)
+                            bw.write(pair.second)
+                        }
                         bw.newLine()
                     }
                 }
@@ -294,53 +362,195 @@ object ExtensionDictManager {
             }
         }
 
+    /**
+     * Auto-detects Sogou `.scel` binary cell dictionary vs UTF-8 text (`.dict.yaml` / `.txt` / `.tsv`)
+     * and merges parsed entries directly into `local_custom.tsv`.
+     */
+    suspend fun importLocalDictBytes(context: Context, bytes: ByteArray): Result<Int> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                PinyinDictIndex.ensureLoaded(context)
+                if (isSogouScelBytes(bytes)) {
+                    val parsed = LinkedHashMap<String, Pair<Int, String>>(2048)
+                    parseScelBytesInto(bytes, parsed)
+                    if (parsed.isEmpty()) error("未从搜狗 .scel 中解析到有效词条")
+                    mergeIntoLocalCustom(context, parsed)
+                } else {
+                    val rawText = bytes.toString(Charsets.UTF_8)
+                    importLocalRimeDictText(context, rawText).getOrThrow()
+                }
+            }
+        }
+
     suspend fun importLocalRimeDictText(context: Context, rawText: String): Result<Int> =
         withContext(Dispatchers.IO) {
             runCatching {
                 PinyinDictIndex.ensureLoaded(context)
-                val dir = appDir ?: File(context.applicationContext.filesDir, "ext_dicts").apply {
-                    mkdirs()
-                    appDir = this
-                }
-                val parsed = LinkedHashMap<String, Int>(2048)
-                parseRimeOrWordListInto(rawText, parsed)
-                if (parsed.isEmpty()) error("未解析到有效 Rime 词条")
-
-                val outFile = File(dir, "local_custom.tsv")
-                // Merge with existing local_custom.tsv
-                if (outFile.exists()) {
-                    outFile.bufferedReader(Charsets.UTF_8).useLines { lines ->
-                        lines.forEach { line ->
-                            val lastTab = line.lastIndexOf('\t')
-                            if (lastTab > 0) {
-                                val k = line.substring(0, lastTab)
-                                val w = line.substring(lastTab + 1).toIntOrNull() ?: 8000
-                                parsed.putIfAbsent(k, w)
-                            }
-                        }
-                    }
-                }
-                outFile.bufferedWriter(Charsets.UTF_8).use { bw ->
-                    for ((key, weight) in parsed) {
-                        bw.write(key)
-                        bw.write('\t'.code)
-                        bw.write(weight.toString())
-                        bw.newLine()
-                    }
-                }
-                reloadEnabledPacksFromDisk()
-                parsed.size
+                val parsed = LinkedHashMap<String, Pair<Int, String>>(2048)
+                parseRimeOrWordListIntoWithAbbr(rawText, parsed)
+                if (parsed.isEmpty()) error("未解析到有效 Rime / 文本词条")
+                mergeIntoLocalCustom(context, parsed)
             }
         }
 
+    private fun mergeIntoLocalCustom(context: Context, parsed: LinkedHashMap<String, Pair<Int, String>>): Int {
+        val dir = appDir ?: File(context.applicationContext.filesDir, "ext_dicts").apply {
+            mkdirs()
+            appDir = this
+        }
+        val outFile = File(dir, "local_custom.tsv")
+        if (outFile.exists()) {
+            outFile.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                lines.forEach { line ->
+                    val parts = line.split('\t')
+                    if (parts.size >= 2) {
+                        val k = "${parts[0]}\t${parts[1]}"
+                        val w = parts.getOrNull(2)?.toIntOrNull() ?: 8000
+                        val ab = parts.getOrNull(3).orEmpty()
+                        parsed.putIfAbsent(k, w to ab)
+                    }
+                }
+            }
+        }
+        outFile.bufferedWriter(Charsets.UTF_8).use { bw ->
+            for ((key, pair) in parsed) {
+                bw.write(key)
+                bw.write('\t'.code)
+                bw.write(pair.first.toString())
+                if (pair.second.length in 2..6) {
+                    bw.write('\t'.code)
+                    bw.write(pair.second)
+                }
+                bw.newLine()
+            }
+        }
+        reloadEnabledPacksFromDisk()
+        return parsed.size
+    }
+
     /**
-     * Parses BOTH:
-     * 1. Rime `.dict.yaml` with explicit pinyin (`词条\tpin yin[\tweight]`)
-     * 2. Word-only Rime `.dict.yaml` or THUOCL `.txt` (`词条[\tweight]`) by auto-synthesizing pinyin from [PinyinDictIndex]
+     * Checks the standard Sogou `.scel` cell-dictionary binary header magic:
+     * `0x40 0x15 0x00 0x00 0x44/0x45 0x43 0x53 0x01`.
+     */
+    fun isSogouScelBytes(bytes: ByteArray): Boolean {
+        if (bytes.size < 0x2630) return false
+        return (bytes[0].toInt() and 0xFF) == 0x40 &&
+            (bytes[1].toInt() and 0xFF) == 0x15 &&
+            bytes[2].toInt() == 0 &&
+            bytes[3].toInt() == 0 &&
+            ((bytes[4].toInt() and 0xFF) == 0x44 || (bytes[4].toInt() and 0xFF) == 0x45) &&
+            (bytes[5].toInt() and 0xFF) == 0x43 &&
+            (bytes[6].toInt() and 0xFF) == 0x53 &&
+            (bytes[7].toInt() and 0xFF) == 0x01
+    }
+
+    /**
+     * Pure-Kotlin zero-dependency Sogou `.scel` binary parser.
+     * Reads the UTF-16LE pinyin table at `0x1540` and Chinese phrase table starting at `0x2628`.
+     */
+    internal fun parseScelBytesInto(
+        bytes: ByteArray,
+        out: MutableMap<String, Pair<Int, String>>
+    ) {
+        if (!isSogouScelBytes(bytes)) return
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+
+        // 1. Parse Pinyin index table at 0x1540 (4-byte magic 0x9D 0x01 0x00 0x00)
+        val pyTable = HashMap<Int, String>(512)
+        var pos = 0x1540
+        if (pos + 4 <= bytes.size &&
+            (bytes[pos].toInt() and 0xFF) == 0x9D &&
+            (bytes[pos + 1].toInt() and 0xFF) == 0x01
+        ) {
+            pos += 4
+        }
+        while (pos + 4 <= 0x2628 && pos + 4 <= bytes.size) {
+            val idx = buf.getShort(pos).toInt() and 0xFFFF
+            val byteLen = buf.getShort(pos + 2).toInt() and 0xFFFF
+            pos += 4
+            if (byteLen <= 0 || pos + byteLen > bytes.size) break
+            val pyRaw = String(bytes, pos, byteLen, Charsets.UTF_16LE)
+            pos += byteLen
+            val pyClean = normalizeSingleSyllable(pyRaw)
+            if (pyClean.isNotEmpty()) {
+                pyTable[idx] = pyClean
+            }
+            if (pyRaw == "zuo") break
+        }
+        if (pyTable.isEmpty()) return
+
+        // 2. Parse Chinese word groups starting at 0x2628
+        pos = 0x2628
+        while (pos + 4 <= bytes.size) {
+            val sameCount = buf.getShort(pos).toInt() and 0xFFFF
+            val pyIdxBytes = buf.getShort(pos + 2).toInt() and 0xFFFF
+            pos += 4
+            if (sameCount <= 0 || pyIdxBytes <= 0 || pyIdxBytes % 2 != 0 || pos + pyIdxBytes > bytes.size) break
+            val pyCount = pyIdxBytes / 2
+            val syls = ArrayList<String>(pyCount)
+            var validPy = true
+            for (k in 0 until pyCount) {
+                val pIdx = buf.getShort(pos + k * 2).toInt() and 0xFFFF
+                val syl = pyTable[pIdx]
+                if (syl.isNullOrEmpty()) {
+                    validPy = false
+                } else {
+                    syls.add(syl)
+                }
+            }
+            pos += pyIdxBytes
+
+            val fullCode = if (validPy) syls.joinToString("") else ""
+            val abbrCode = if (validPy && syls.size in 2..6) {
+                buildString(syls.size) { syls.forEach { append(it[0]) } }
+            } else ""
+
+            for (i in 0 until sameCount) {
+                if (pos + 2 > bytes.size) return
+                val wordByteLen = buf.getShort(pos).toInt() and 0xFFFF
+                pos += 2
+                if (wordByteLen <= 0 || pos + wordByteLen > bytes.size) return
+                val word = String(bytes, pos, wordByteLen, Charsets.UTF_16LE).trim()
+                pos += wordByteLen
+
+                if (pos + 2 > bytes.size) return
+                val extLen = buf.getShort(pos).toInt() and 0xFFFF
+                pos += 2
+                if (pos + extLen > bytes.size) return
+                val freq = if (extLen >= 2) (buf.getShort(pos).toInt() and 0xFFFF) else 100
+                pos += extLen
+
+                if (validPy && fullCode.length in 2..36 && word.length in 1..16 && word.any { it.code in 0x4E00..0x9FFF }) {
+                    val weight = (freq * 12 + 8000).coerceIn(1000, 300_000)
+                    val key = "$fullCode\t$word"
+                    val prev = out[key]
+                    if (prev == null || weight > prev.first) {
+                        out[key] = weight to abbrCode
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Backward-compatible overload used by unit tests.
      */
     internal fun parseRimeOrWordListInto(
         rawText: String,
         out: MutableMap<String, Int>,
+        charPinyinLookup: (Char) -> String? = { ch -> PinyinDictIndex.lookupPinyinsForChar(ch).firstOrNull() }
+    ) {
+        val withAbbr = LinkedHashMap<String, Pair<Int, String>>(256)
+        parseRimeOrWordListIntoWithAbbr(rawText, withAbbr, charPinyinLookup)
+        for ((k, v) in withAbbr) {
+            val prev = out[k]
+            if (prev == null || v.first > prev) out[k] = v.first
+        }
+    }
+
+    internal fun parseRimeOrWordListIntoWithAbbr(
+        rawText: String,
+        out: MutableMap<String, Pair<Int, String>>,
         charPinyinLookup: (Char) -> String? = { ch -> PinyinDictIndex.lookupPinyinsForChar(ch).firstOrNull() }
     ) {
         var inYamlHeader = false
@@ -365,23 +575,24 @@ object ExtensionDictManager {
             val parts = line.split('\t')
             val col0 = parts[0].trim()
             if (col0.isEmpty() || col0.length > 16) continue
-            // Skip non-Chinese metadata lines
             if (!col0.any { it.code in 0x4E00..0x9FFF }) continue
 
             var pinyinCode = ""
+            var abbrCode = ""
             var weight = 12_000
 
             if (parts.size >= 2) {
                 val col1 = parts[1].trim()
                 val col1Digits = col1.toIntOrNull()
                 if (col1Digits != null) {
-                    // THUOCL format: `词条\t频次`
                     weight = col1Digits.coerceIn(100, 500_000)
                 } else {
-                    // Standard Rime format: `词条\tpin yin[\tweight]`
-                    val cleaned = cleanRimePinyin(col1)
-                    if (cleaned.isNotEmpty()) {
-                        pinyinCode = cleaned
+                    val syls = parseNormalizedSyllables(col1)
+                    if (syls.isNotEmpty()) {
+                        pinyinCode = syls.joinToString("")
+                        if (syls.size in 2..6) {
+                            abbrCode = buildString(syls.size) { syls.forEach { append(it[0]) } }
+                        }
                     }
                     if (parts.size >= 3) {
                         weight = parts[2].trim().replace("%", "").toIntOrNull()?.coerceIn(100, 500_000) ?: 12_000
@@ -390,40 +601,66 @@ object ExtensionDictManager {
             }
 
             if (pinyinCode.isEmpty()) {
-                pinyinCode = synthesizePinyinForWord(col0, charPinyinLookup)
+                val synth = synthesizePinyinSyllables(col0, charPinyinLookup)
+                if (synth.isNotEmpty()) {
+                    pinyinCode = synth.joinToString("")
+                    if (synth.size in 2..6) {
+                        abbrCode = buildString(synth.size) { synth.forEach { append(it[0]) } }
+                    }
+                }
             }
             if (pinyinCode.length in 2..36) {
                 val key = "$pinyinCode\t$col0"
                 val prev = out[key]
-                if (prev == null || weight > prev) {
-                    out[key] = weight
+                if (prev == null || weight > prev.first) {
+                    out[key] = weight to abbrCode
                 }
             }
         }
     }
 
-    private fun cleanRimePinyin(raw: String): String {
-        val sb = StringBuilder(raw.length)
-        for (ch in raw.lowercase(Locale.ROOT)) {
+    private fun normalizeSingleSyllable(raw: String): String {
+        val base = raw.trim().lowercase(Locale.ROOT).substringBefore(';')
+        if (base.isEmpty()) return ""
+        val sb = StringBuilder(base.length)
+        for (ch in base) {
             when {
+                ch in "ǖǘǚǜü" -> sb.append('v')
                 ch in 'a'..'z' -> sb.append(ch)
-                ch == 'ü' -> sb.append('v')
+                else -> {
+                    val decomp = Normalizer.normalize(ch.toString(), Normalizer.Form.NFD)
+                    for (c in decomp) {
+                        if (c in 'a'..'z') sb.append(c)
+                    }
+                }
             }
         }
-        return sb.toString()
+        val res = sb.toString()
+        return if (res.isNotEmpty() && res[0] in "jqxy" && 'v' in res) res.replace('v', 'u') else res
     }
 
-    private fun synthesizePinyinForWord(word: String, lookup: (Char) -> String?): String {
-        val sb = StringBuilder(word.length * 4)
+    private fun parseNormalizedSyllables(raw: String): List<String> {
+        val tokens = raw.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return emptyList()
+        val out = ArrayList<String>(tokens.size)
+        for (t in tokens) {
+            val s = normalizeSingleSyllable(t)
+            if (s.isNotEmpty()) out.add(s)
+        }
+        return out
+    }
+
+    private fun synthesizePinyinSyllables(word: String, lookup: (Char) -> String?): List<String> {
+        val out = ArrayList<String>(word.length)
         for (ch in word) {
             if (ch.code in 0x4E00..0x9FFF) {
-                val py = lookup(ch) ?: return ""
-                sb.append(py)
+                val py = lookup(ch) ?: return emptyList()
+                out.add(py)
             } else if (ch in 'a'..'z' || ch in 'A'..'Z') {
-                sb.append(ch.lowercaseChar())
+                out.add(ch.lowercaseChar().toString())
             }
         }
-        return sb.toString()
+        return out
     }
 
     private fun resolveGithubReleaseAssetUrl(apiUrl: String, assetName: String): String? {
@@ -445,7 +682,7 @@ object ExtensionDictManager {
             connectTimeout = 12_000
             readTimeout = 25_000
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "ChisaKey-IME/1.6.1")
+            setRequestProperty("User-Agent", "ChisaKey-IME/1.7")
             setRequestProperty("Accept", "application/vnd.github+json, text/plain, */*")
         }
         try {

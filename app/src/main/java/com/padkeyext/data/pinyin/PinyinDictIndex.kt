@@ -47,6 +47,7 @@ object PinyinDictIndex {
 
     private class MappedDict(
         val buf: ByteBuffer,
+        val version: Int,
         val totalEntries: Int,
         val fullKeyCount: Int,
         val fullKeysOff: Int,
@@ -61,6 +62,93 @@ object PinyinDictIndex {
         val c2pCount: Int,
         val c2pOff: Int
     ) {
+        private val isV3: Boolean = version >= 3
+        private val fkStride: Int = if (isV3) 12 else 8
+        private val akStride: Int = if (isV3) 12 else 8
+
+        private fun fkCodeOff(idx: Int): Int {
+            val base = fullKeysOff + idx * fkStride
+            return if (isV3) {
+                buf.getInt(base) and 0x3FFFFFF
+            } else {
+                (buf.getLong(base) and 0x1FFFFFL).toInt()
+            }
+        }
+
+        private fun fkCodeLen(idx: Int): Int {
+            val base = fullKeysOff + idx * fkStride
+            return if (isV3) {
+                (buf.getInt(base) ushr 26) and 0x3F
+            } else {
+                ((buf.getLong(base) ushr 21) and 0x3FL).toInt()
+            }
+        }
+
+        private fun fkEntryStart(idx: Int): Int {
+            val base = fullKeysOff + idx * fkStride
+            return if (isV3) {
+                buf.getInt(base + 4)
+            } else {
+                ((buf.getLong(base) ushr 38) and 0x3FFFFL).toInt()
+            }
+        }
+
+        private fun fkEntryCount(idx: Int): Int {
+            val base = fullKeysOff + idx * fkStride
+            return if (isV3) {
+                buf.getInt(base + 8)
+            } else {
+                ((buf.getLong(base) ushr 27) and 0x7FFL).toInt()
+            }
+        }
+
+        private fun akCodeOff(idx: Int): Int {
+            val base = abbrKeysOff + idx * akStride
+            return if (isV3) {
+                buf.getInt(base) and 0x3FFFFFF
+            } else {
+                (buf.getLong(base) and 0x1FFFFFL).toInt()
+            }
+        }
+
+        private fun akCodeLen(idx: Int): Int {
+            val base = abbrKeysOff + idx * akStride
+            return if (isV3) {
+                (buf.getInt(base) ushr 26) and 0x3F
+            } else {
+                ((buf.getLong(base) ushr 21) and 0xFL).toInt()
+            }
+        }
+
+        private fun akPostingStart(idx: Int): Int {
+            val base = abbrKeysOff + idx * akStride
+            return if (isV3) {
+                buf.getInt(base + 4)
+            } else {
+                ((buf.getLong(base) ushr 31) and 0xFFFFFL).toInt()
+            }
+        }
+
+        private fun akPostingCount(idx: Int): Int {
+            val base = abbrKeysOff + idx * akStride
+            return if (isV3) {
+                buf.getInt(base + 8)
+            } else {
+                ((buf.getLong(base) ushr 25) and 0x3FL).toInt()
+            }
+        }
+
+        private fun entryWOff(packed: Long): Int =
+            if (isV3) (packed and 0x7FFFFFL).toInt() else (packed and 0xFFFFFL).toInt()
+
+        private fun entryWLen(packed: Long): Int =
+            if (isV3) ((packed ushr 23) and 0xFL).toInt() else ((packed ushr 20) and 0xFL).toInt()
+
+        private fun entryWF16(packed: Long): Int =
+            if (isV3) ((packed ushr 27) and 0xFFFFL).toInt() else ((packed ushr 24) and 0xFFFFL).toInt()
+
+        private fun entrySylPack(packed: Long): Int =
+            if (isV3) ((packed ushr 43) and 0x1FFFFFL).toInt() else ((packed ushr 40) and 0x1FFFFFL).toInt()
         private fun read5BitChar(byteBase: Int, charIdx: Int): Char {
             val bitPos = charIdx * 5
             val bOff = byteBase + (bitPos ushr 3)
@@ -122,10 +210,10 @@ object PinyinDictIndex {
 
         private fun unpackDictWord(entryIdx: Int, fullCode: String): DictWord {
             val packed = buf.getLong(entriesOff + entryIdx * 8)
-            val wOff = (packed and 0xFFFFFL).toInt()
-            val wLen = ((packed ushr 20) and 0xFL).toInt()
-            val wF16 = ((packed ushr 24) and 0xFFFFL).toInt()
-            val sylPack = ((packed ushr 40) and 0x1FFFFFL).toInt()
+            val wOff = entryWOff(packed)
+            val wLen = entryWLen(packed)
+            val wF16 = entryWF16(packed)
+            val sylPack = entrySylPack(packed)
             val sylCount = sylPack and 0x7
 
             val word = readWord(wOff, wLen)
@@ -171,9 +259,8 @@ object PinyinDictIndex {
             var hi = fullKeyCount - 1
             while (lo <= hi) {
                 val mid = (lo + hi) ushr 1
-                val fk = buf.getLong(fullKeysOff + mid * 8)
-                val cOff = (fk and 0x1FFFFFL).toInt()
-                val cLen = ((fk ushr 21) and 0x3FL).toInt()
+                val cOff = fkCodeOff(mid)
+                val cLen = fkCodeLen(mid)
                 val cmp = compare5BitCode(cOff, cLen, code)
                 when {
                     cmp < 0 -> lo = mid + 1
@@ -189,9 +276,8 @@ object PinyinDictIndex {
             var hi = fullKeyCount - 1
             while (lo <= hi) {
                 val mid = (lo + hi) ushr 1
-                val fk = buf.getLong(fullKeysOff + mid * 8)
-                val eCount = ((fk ushr 27) and 0x7FFL).toInt()
-                val eStart = ((fk ushr 38) and 0x3FFFFL).toInt()
+                val eCount = fkEntryCount(mid)
+                val eStart = fkEntryStart(mid)
                 when {
                     entryIdx < eStart -> hi = mid - 1
                     entryIdx >= eStart + eCount -> lo = mid + 1
@@ -203,18 +289,14 @@ object PinyinDictIndex {
 
         fun getFullCodeByKeyIdx(fkIdx: Int): String {
             if (fkIdx < 0 || fkIdx >= fullKeyCount) return ""
-            val fk = buf.getLong(fullKeysOff + fkIdx * 8)
-            val cOff = (fk and 0x1FFFFFL).toInt()
-            val cLen = ((fk ushr 21) and 0x3FL).toInt()
-            return decode5BitCode(cOff, cLen)
+            return decode5BitCode(fkCodeOff(fkIdx), fkCodeLen(fkIdx))
         }
 
         fun lookupFull(code: String): List<DictWord> {
             val fkIdx = findFullKeyIndex(code)
             if (fkIdx < 0) return emptyList()
-            val fk = buf.getLong(fullKeysOff + fkIdx * 8)
-            val eCount = ((fk ushr 27) and 0x7FFL).toInt()
-            val eStart = ((fk ushr 38) and 0x3FFFFL).toInt()
+            val eCount = fkEntryCount(fkIdx)
+            val eStart = fkEntryStart(fkIdx)
             val out = ArrayList<DictWord>(eCount)
             for (i in 0 until eCount) {
                 out.add(unpackDictWord(eStart + i, code))
@@ -228,10 +310,7 @@ object PinyinDictIndex {
             var akIdx = -1
             while (lo <= hi) {
                 val mid = (lo + hi) ushr 1
-                val ak = buf.getLong(abbrKeysOff + mid * 8)
-                val cOff = (ak and 0x1FFFFFL).toInt()
-                val cLen = ((ak ushr 21) and 0xFL).toInt()
-                val cmp = compare5BitCode(cOff, cLen, abbr)
+                val cmp = compare5BitCode(akCodeOff(mid), akCodeLen(mid), abbr)
                 when {
                     cmp < 0 -> lo = mid + 1
                     cmp > 0 -> hi = mid - 1
@@ -242,9 +321,8 @@ object PinyinDictIndex {
                 }
             }
             if (akIdx < 0) return emptyList()
-            val ak = buf.getLong(abbrKeysOff + akIdx * 8)
-            val pCount = ((ak ushr 25) and 0x3FL).toInt()
-            val pStart = ((ak ushr 31) and 0xFFFFFL).toInt()
+            val pCount = akPostingCount(akIdx)
+            val pStart = akPostingStart(akIdx)
             val out = ArrayList<DictWord>(pCount)
             var pByteOff = abbrPostingsOff + pStart * 3
             for (i in 0 until pCount) {
@@ -269,10 +347,7 @@ object PinyinDictIndex {
             var hi = fullKeyCount
             while (lo < hi) {
                 val mid = (lo + hi) ushr 1
-                val fk = buf.getLong(fullKeysOff + mid * 8)
-                val cOff = (fk and 0x1FFFFFL).toInt()
-                val cLen = ((fk ushr 21) and 0x3FL).toInt()
-                if (compare5BitCode(cOff, cLen, prefix) < 0) {
+                if (compare5BitCode(fkCodeOff(mid), fkCodeLen(mid), prefix) < 0) {
                     lo = mid + 1
                 } else {
                     hi = mid
@@ -283,12 +358,11 @@ object PinyinDictIndex {
             var scanned = 0
             var idx = lo
             while (idx < fullKeyCount && scanned < maxKeysToScan) {
-                val fk = buf.getLong(fullKeysOff + idx * 8)
-                val cOff = (fk and 0x1FFFFFL).toInt()
-                val cLen = ((fk ushr 21) and 0x3FL).toInt()
+                val cOff = fkCodeOff(idx)
+                val cLen = fkCodeLen(idx)
                 if (!startsWith5BitCode(cOff, cLen, prefix)) break
-                val eCount = ((fk ushr 27) and 0x7FFL).toInt()
-                val eStart = ((fk ushr 38) and 0x3FFFFL).toInt()
+                val eCount = fkEntryCount(idx)
+                val eStart = fkEntryStart(idx)
                 val fullCode = decode5BitCode(cOff, cLen)
                 val takePerKey = minOf(eCount, 4)
                 for (j in 0 until takePerKey) {
@@ -361,14 +435,13 @@ object PinyinDictIndex {
                     val code = sb.toString()
                     val fkIdx = findFullKeyIndex(code)
                     if (fkIdx < 0) return false
-                    val fk = buf.getLong(fullKeysOff + fkIdx * 8)
-                    val eCount = ((fk ushr 27) and 0x7FFL).toInt()
-                    val eStart = ((fk ushr 38) and 0x3FFFFL).toInt()
+                    val eCount = fkEntryCount(fkIdx)
+                    val eStart = fkEntryStart(fkIdx)
                     for (i in 0 until eCount) {
                         val packed = buf.getLong(entriesOff + (eStart + i) * 8)
-                        val wLen = ((packed ushr 20) and 0xFL).toInt()
+                        val wLen = entryWLen(packed)
                         if (wLen != len) continue
-                        val wOff = (packed and 0xFFFFFL).toInt()
+                        val wOff = entryWOff(packed)
                         var match = true
                         var byteOff = wordPoolOff + wOff * 2
                         for (k in 0 until len) {
@@ -514,9 +587,10 @@ object PinyinDictIndex {
         if (buf.capacity() < 64) return null
         val magic = buf.getInt(0)
         val version = buf.getInt(4)
-        if (magic != MAGIC_CKPD || version != 2) return null
+        if (magic != MAGIC_CKPD || (version != 2 && version != 3)) return null
         return MappedDict(
             buf = buf,
+            version = version,
             totalEntries = buf.getInt(8),
             fullKeyCount = buf.getInt(12),
             fullKeysOff = buf.getInt(16),
@@ -732,12 +806,49 @@ object PinyinDictIndex {
             .toList()
     }
 
+    private val richInitialCache = java.util.concurrent.ConcurrentHashMap<Char, List<DictWord>>()
+
     fun lookupInitialSingleChars(initial: Char, limit: Int = 14): List<DictWord> {
         val m = mappedDict
         if (m != null) {
             return m.lookupInitialSingleChars(initial, limit)
         }
         return legacyPrefix1Map[initial.lowercaseChar()]?.take(limit).orEmpty()
+    }
+
+    /**
+     * Deep single-initial single-character lookup (up to 150 chars, weight-sorted & cached per initial).
+     * Combines the fast pre-indexed initial bucket with all valid syllables starting with [initial]
+     * so 14/18-key and 26-key single-letter queries enjoy identical rich candidate depth.
+     */
+    fun lookupInitialSingleCharsRich(initial: Char, limit: Int = 120): List<DictWord> {
+        val ch = initial.lowercaseChar()
+        if (ch !in 'a'..'z') return emptyList()
+        val cached = richInitialCache[ch]
+        if (cached != null) return cached.take(limit)
+
+        val bestByWord = HashMap<String, DictWord>(256)
+        fun merge(dw: DictWord) {
+            if (dw.word.length != 1) return
+            val prev = bestByWord[dw.word]
+            if (prev == null || dw.weight > prev.weight) {
+                bestByWord[dw.word] = dw
+            }
+        }
+        lookupInitialSingleChars(ch, limit = 64).forEach(::merge)
+        for (syl in PinyinSegmenter.allValidSyllables()) {
+            if (syl.isNotEmpty() && syl[0] == ch) {
+                lookupFull(syl).asSequence()
+                    .filter { it.syllableCount == 1 && it.word.length == 1 }
+                    .take(12)
+                    .forEach(::merge)
+            }
+        }
+        val sorted = bestByWord.values.sortedByDescending { it.weight }.take(150)
+        if (sorted.isNotEmpty()) {
+            richInitialCache[ch] = sorted
+        }
+        return sorted.take(limit)
     }
 
     /**

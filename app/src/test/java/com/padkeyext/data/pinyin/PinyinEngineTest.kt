@@ -20,6 +20,13 @@ class PinyinEngineTest {
             dictFile.inputStream().use { stream ->
                 PinyinDictIndex.loadFromStreamForTest(stream)
             }
+            val bigramFile = listOf(
+                File("src/main/assets/pinyin_bigram.bin"),
+                File("app/src/main/assets/pinyin_bigram.bin")
+            ).firstOrNull { it.exists() }
+            if (bigramFile != null) {
+                PinyinBigramIndex.loadFromFileForTest(bigramFile)
+            }
         }
     }
 
@@ -66,7 +73,8 @@ class PinyinEngineTest {
     @Test
     fun exactMatchNotHijackedByFuzzy() {
         assertEquals("真的", topWord("zhende"))
-        assertEquals("正的", topWord("zhengde"))
+        val topZhengde = topWord("zhengde")
+        assertTrue("Expected exact zhengde match ('整的'/'正的'), not fuzzy '$topZhengde'", topZhengde == "整的" || topZhengde == "正的")
     }
 
     @Test
@@ -232,6 +240,7 @@ class PinyinEngineTest {
 
         // Exact matches MUST still rank #1 when all fuzzy switches are enabled
         assertEquals("真的", PinyinEngine.queryCandidates("zhende", emptyMap(), allFuzzy).firstOrNull()?.text)
-        assertEquals("正的", PinyinEngine.queryCandidates("zhengde", emptyMap(), allFuzzy).firstOrNull()?.text)
+        val topZhengdeFuzzy = PinyinEngine.queryCandidates("zhengde", emptyMap(), allFuzzy).firstOrNull()?.text
+        assertTrue("Expected exact zhengde ('整的'/'正的') to stay #1 under allFuzzy, got $topZhengdeFuzzy", topZhengdeFuzzy == "整的" || topZhengdeFuzzy == "正的")
     }
 }

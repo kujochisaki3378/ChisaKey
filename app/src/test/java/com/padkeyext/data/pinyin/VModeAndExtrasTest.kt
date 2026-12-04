@@ -180,7 +180,7 @@ class VModeAndExtrasTest {
 
     @Test
     fun curatedSymbolCategoriesAndVfSearchWork() {
-        assertEquals(11, SymbolRepository.categories.size)
+        assertEquals(12, SymbolRepository.categories.size)
 
         val delta = VModeEngine.query("vfdelta", emptyMap()).candidates.map { it.commitText }
         assertTrue("Expected δ in vfdelta: $delta", "δ" in delta)

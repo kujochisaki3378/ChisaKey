@@ -1,0 +1,17 @@
+ChisaKey Third-Party Data & Attribution Notices
+===============================================
+
+1. Wanxiang Pinyin Dictionary Data (`amzxyz/rime-wanxiang-data`)
+   - Source: https://github.com/amzxyz/rime-wanxiang-data
+   - License: Creative Commons Attribution 4.0 International (CC-BY-4.0)
+     https://creativecommons.org/licenses/by/4.0/
+   - Usage: Base simplified Chinese lexicon (`pinyin_dict.bin`) and derived
+     statistical bigram transitions (`pinyin_bigram.bin`) are compiled from
+     Wanxiang Pinyin open dictionary tables (tone-normalized and packed into
+     ChisaKey's read-only memory-mapped binary format).
+
+2. On-Demand User-Selected Extension Dictionaries
+   - Optional extension packs downloadable inside ChisaKey Settings are fetched
+     directly at runtime from their respective upstream open repositories
+     (Wanxiang, Rime-Frost, Rime-Ice, zhwiki, Moegirlpedia) under their own
+     upstream licenses.

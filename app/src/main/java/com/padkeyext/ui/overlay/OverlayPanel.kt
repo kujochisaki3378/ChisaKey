@@ -33,11 +33,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -99,6 +101,9 @@ import androidx.compose.ui.unit.sp
 import com.padkeyext.data.input.SmartInputHelper
 import com.padkeyext.data.pinyin.PinyinDictIndex
 import com.padkeyext.data.prefs.AppPrefs
+import com.padkeyext.data.prefs.ChineseKeyLayout
+import com.padkeyext.data.prefs.CursorGlideMode
+import com.padkeyext.data.symbol.CustomLexiconStore
 import com.padkeyext.data.symbol.SymbolEntry
 import com.padkeyext.data.symbol.SymbolRepository
 import com.padkeyext.ime.KeyboardThemePresets
@@ -163,6 +168,15 @@ data class OverlayCallbacks(
     val onToggleSymbolLock: () -> Unit = {},
     val onSelectSymbol: (String) -> Unit = {},
     val onTogglePinSymbol: (String) -> Unit = {},
+    val onEditSymbolEntry: (SymbolEntry) -> Unit = {},
+    val onNewSymbolEntry: (activeTabIndex: Int) -> Unit = {},
+    val onCopySymbol: (String) -> Unit = {},
+    val onDeleteSymbolEntry: (SymbolEntry) -> Unit = {},
+    val onUndoClipboardPaste: () -> Unit = {},
+    val onBatchCommitClips: (List<Long>) -> Unit = {},
+    val onBatchPinClips: (List<Long>) -> Unit = {},
+    val onBatchDeleteClips: (List<Long>) -> Unit = {},
+    val onEditClip: (ClipPreviewItem) -> Unit = {},
     val onQuickAddCustomSymbol: (text: String, isKaomoji: Boolean) -> Unit = { _, _ -> },
     val onOpenLexiconSettings: () -> Unit = {},
     val onDragMove: (dxPx: Int, dyPx: Int) -> Unit = { _, _ -> },
@@ -188,12 +202,13 @@ fun OverlayPanel(
     val softProfile = settings.softProfile(isLandscape)
 
     if (isDockedSoftKeyboard) {
-        // Mirror ImeSoftKeyboard's exact height & bottom chin geometry so switching between
-        // Main ABC / 123 / Symbol / Clipboard has ZERO vertical height jump (0.0 dp jitter)!
+        // Mirror ImeSoftKeyboard's exact height & bottom bar geometry so switching between
+        // Main ABC / 123 / Edit / Symbol / Clipboard has ZERO vertical height jump (0.0 dp jitter)!
         val isWideScreen = screenWidthDp >= 640
         val isCompactPhone = !isWideScreen
         val isSplit = isWideScreen && softProfile.splitEnabled
-        val showBottomChin = settings.softKeyboardBottomChinEnabled && (isCompactPhone || !isSplit)
+        val showBottomChin = settings.softKeyboardBottomChinEnabled
+        val isBottomBarCursorEnabled = settings.cursorGlideMode == CursorGlideMode.BOTTOM_BAR
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val safeBottom = if (showBottomChin) maxOf(navBottom, 6.dp) else maxOf(navBottom, 10.dp)
         val keyHeight = when (softProfile.heightLevel) {
@@ -202,13 +217,29 @@ fun OverlayPanel(
             else -> if (isCompactPhone) 52.dp else 48.dp
         }
         val rowGap = if (isCompactPhone) 5.dp else 6.dp
-        val gridAreaHeight = keyHeight * 4 + rowGap * 3
+        val activeCnLayout = settings.effectiveChineseKeyLayout()
+        val numberRowExtra = if (settings.softShowNumberRow && activeCnLayout != ChineseKeyLayout.T9_9) {
+            (keyHeight * 0.72f).coerceAtLeast(32.dp) + rowGap
+        } else {
+            0.dp
+        }
+        val splitRaiseExtra = if (isSplit && settings.splitVerticalRaiseDp > 0) {
+            (settings.splitVerticalRaiseDp + 5).dp
+        } else {
+            0.dp
+        }
+        val gridAreaHeight = keyHeight * 4 + rowGap * 3 + numberRowExtra + splitRaiseExtra
 
         var dockedHighlightIdx by remember(state.activeTabIndex, state.query, state.symbolItems.size) {
             mutableIntStateOf(state.selectedIndex.coerceIn(0, (state.symbolItems.size - 1).coerceAtLeast(0)))
         }
-        var showQuickAddCustom by remember(state.mode) { mutableStateOf(false) }
-        val highlightedSymbol = state.symbolItems.getOrNull(dockedHighlightIdx)
+        var isSymbolEditMode by remember(state.mode) { mutableStateOf(false) }
+        var editTargetLocked by remember(state.mode, state.activeTabIndex) { mutableStateOf(false) }
+        var highlightedEntryOverride by remember(state.activeTabIndex, state.query, state.symbolItems) {
+            mutableStateOf<SymbolEntry?>(null)
+        }
+        var selectedClipIds by remember(state.mode) { mutableStateOf<Set<Long>>(emptySet()) }
+        val highlightedSymbol = highlightedEntryOverride ?: state.symbolItems.getOrNull(dockedHighlightIdx)
 
         Surface(
             modifier = Modifier
@@ -229,8 +260,13 @@ fun OverlayPanel(
                     isCompactPhone = isCompactPhone,
                     phonePreviewExpanded = settings.phoneClipboardPreviewExpanded,
                     highlightedSymbol = highlightedSymbol,
-                    showQuickAddCustom = showQuickAddCustom,
-                    onToggleQuickAddCustom = { showQuickAddCustom = !showQuickAddCustom },
+                    isSymbolEditMode = isSymbolEditMode,
+                    onToggleSymbolEditMode = {
+                        isSymbolEditMode = !isSymbolEditMode
+                        editTargetLocked = false
+                    },
+                    selectedClipIds = selectedClipIds,
+                    onClearSelectedClips = { selectedClipIds = emptySet() },
                     callbacks = callbacks
                 )
                 Box(
@@ -245,40 +281,35 @@ fun OverlayPanel(
                             isDockedSoft = true,
                             palette = palette,
                             overrideWidthDp = screenWidthDp,
-                            phonePreviewExpandedDefault = settings.phoneClipboardPreviewExpanded
+                            phonePreviewExpandedDefault = settings.phoneClipboardPreviewExpanded,
+                            selectedClipIds = selectedClipIds,
+                            onSelectedClipIdsChange = { selectedClipIds = it }
                         )
-                        PanelMode.SYMBOL -> if (showQuickAddCustom) {
-                            QuickAddCustomSymbolPanel(
-                                clipboardItems = state.clipboardItems,
-                                palette = palette,
-                                onAdd = { text, isKaomoji ->
-                                    callbacks.onQuickAddCustomSymbol(text, isKaomoji)
-                                    showQuickAddCustom = false
-                                },
-                                onOpenAppManager = {
-                                    showQuickAddCustom = false
-                                    callbacks.onOpenLexiconSettings()
-                                },
-                                onClose = { showQuickAddCustom = false }
-                            )
-                        } else {
-                            SymbolGridContent(
-                                state = state,
-                                callbacks = callbacks,
-                                overrideWidthDp = screenWidthDp,
-                                isDockedSoft = true,
-                                palette = palette,
-                                releaseToCommit = softProfile.symbolTrackpadReleaseToCommit,
-                                trackpadOnLeft = softProfile.symbolTrackpadOnLeft,
-                                trackpadSameSideAsTabs = settings.symbolTrackpadSameSideAsTabs,
-                                showTrackpadOnPhone = settings.symbolShowTrackpadOnPhone,
-                                dockedSidebarWidthDp = softProfile.symbolSidebarWidthDp,
-                                dockedTrackpadWidthDp = softProfile.symbolTrackpadWidthDp,
-                                dockedKeyHeight = keyHeight,
-                                highlightedIndex = dockedHighlightIdx,
-                                onHighlightIndexChanged = { dockedHighlightIdx = it }
-                            )
-                        }
+                        PanelMode.SYMBOL -> SymbolGridContent(
+                            state = state,
+                            callbacks = callbacks,
+                            overrideWidthDp = screenWidthDp,
+                            isDockedSoft = true,
+                            palette = palette,
+                            releaseToCommit = softProfile.symbolTrackpadReleaseToCommit,
+                            trackpadOnLeft = softProfile.symbolTrackpadOnLeft,
+                            trackpadSameSideAsTabs = settings.symbolTrackpadSameSideAsTabs,
+                            showTrackpadOnPhone = settings.symbolShowTrackpadOnPhone,
+                            dockedSidebarWidthDp = softProfile.symbolSidebarWidthDp,
+                            dockedTrackpadWidthDp = softProfile.symbolTrackpadWidthDp,
+                            dockedKeyHeight = keyHeight,
+                            highlightedIndex = dockedHighlightIdx,
+                            onHighlightIndexChanged = { dockedHighlightIdx = it },
+                            onHighlightedEntryChanged = { highlightedEntryOverride = it },
+                            isEditMode = isSymbolEditMode,
+                            editTargetLocked = editTargetLocked,
+                            onLockEditTarget = { editTargetLocked = true },
+                            onUnlockEditTarget = { editTargetLocked = false },
+                            onExitEditMode = {
+                                editTargetLocked = false
+                                isSymbolEditMode = false
+                            }
+                        )
                         PanelMode.NONE -> Unit
                     }
                 }
@@ -328,6 +359,39 @@ fun OverlayPanel(
                                     .padding(horizontal = 10.dp, vertical = 7.dp)
                             )
                         }
+                    }
+                } else if (isBottomBarCursorEnabled) {
+                    // Match ImeSoftKeyboard's 34.dp BottomCursorTouchStrip slot so height never jumps
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp)
+                            .padding(horizontal = 24.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "切换键盘",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.subText,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = callbacks.onSwitchIme)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                        Text(
+                            text = "返回键盘",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.accentText,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = callbacks.onClose)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
                     }
                 }
             }
@@ -399,8 +463,10 @@ private fun DockedSoftPanelHeader(
     isCompactPhone: Boolean,
     phonePreviewExpanded: Boolean,
     highlightedSymbol: SymbolEntry?,
-    showQuickAddCustom: Boolean = false,
-    onToggleQuickAddCustom: () -> Unit = {},
+    isSymbolEditMode: Boolean = false,
+    onToggleSymbolEditMode: () -> Unit = {},
+    selectedClipIds: Set<Long> = emptySet(),
+    onClearSelectedClips: () -> Unit = {},
     callbacks: OverlayCallbacks
 ) {
     Row(
@@ -412,6 +478,80 @@ private fun DockedSoftPanelHeader(
         horizontalArrangement = Arrangement.spacedBy(if (isCompactPhone) 5.dp else 8.dp)
     ) {
         val clipActive = state.mode == PanelMode.CLIPBOARD
+        val isClipMultiSelect = clipActive && selectedClipIds.isNotEmpty()
+        if (isClipMultiSelect) {
+            Text(
+                text = "已选 ${selectedClipIds.size} 项",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = palette.accentText,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.accentBg)
+                    .padding(horizontal = 9.dp, vertical = 6.dp)
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            Text(
+                text = "合并发送",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.enterText,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.enterBg)
+                    .clickable {
+                        callbacks.onBatchCommitClips(selectedClipIds.toList())
+                        onClearSelectedClips()
+                    }
+                    .padding(horizontal = 9.dp, vertical = 6.dp)
+            )
+            Text(
+                text = "置顶",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.pillText,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.pillBg)
+                    .clickable {
+                        callbacks.onBatchPinClips(selectedClipIds.toList())
+                        onClearSelectedClips()
+                    }
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            )
+            Text(
+                text = "删除",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.dangerText,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.dangerBg)
+                    .clickable {
+                        callbacks.onBatchDeleteClips(selectedClipIds.toList())
+                        onClearSelectedClips()
+                    }
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            )
+            Text(
+                text = "取消",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.subText,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.fnBg)
+                    .clickable(onClick = onClearSelectedClips)
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            )
+            return
+        }
+
         if (clipActive) {
             Text(
                 text = if (isCompactPhone) "← 返回" else "← 返回键盘",
@@ -458,6 +598,20 @@ private fun DockedSoftPanelHeader(
             HeaderTab("全部", active = state.clipboardTabIndex == 0) { callbacks.onSelectClipTab(0) }
             HeaderTab("置顶", active = state.clipboardTabIndex == 1) { callbacks.onSelectClipTab(1) }
             Spacer(modifier = Modifier.weight(1f))
+            if (state.canUndoClipboardPaste) {
+                Text(
+                    text = "↶ 撤回输出",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.enterText,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.enterBg)
+                        .clickable(onClick = callbacks.onUndoClipboardPaste)
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                )
+            }
             if (isCompactPhone) {
                 Text(
                     text = if (phonePreviewExpanded) "预览开" else "预览关",
@@ -473,7 +627,7 @@ private fun DockedSoftPanelHeader(
                 )
             }
         } else {
-            // Centered highlighted symbol preview chip
+            // Centered highlighted symbol preview chip (or edit mode hint)
             Box(
                 modifier = Modifier.weight(1f),
                 contentAlignment = Alignment.Center
@@ -484,11 +638,26 @@ private fun DockedSoftPanelHeader(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
                             .background(palette.accentBg)
-                            .clickable { callbacks.onSelectSymbol(highlightedSymbol.symbol) }
+                            .clickable {
+                                if (!isSymbolEditMode) callbacks.onSelectSymbol(highlightedSymbol.symbol)
+                            }
                             .padding(horizontal = 12.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        if (isSymbolEditMode) {
+                            Text(
+                                text = "编辑选中",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.enterText,
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(palette.enterBg)
+                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                            )
+                        }
                         Text(
                             text = highlightedSymbol.symbol,
                             fontSize = 16.sp,
@@ -511,16 +680,16 @@ private fun DockedSoftPanelHeader(
                 }
             }
             Text(
-                text = if (showQuickAddCustom) "返回符号" else "+ 收藏",
+                text = if (isSymbolEditMode) "编辑中" else "编辑",
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = if (showQuickAddCustom) palette.enterText else palette.accentText,
+                color = if (isSymbolEditMode) palette.enterText else palette.accentText,
                 style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .background(if (showQuickAddCustom) palette.enterBg else palette.accentBg)
-                    .clickable(onClick = onToggleQuickAddCustom)
-                    .padding(horizontal = 9.dp, vertical = 6.dp)
+                    .background(if (isSymbolEditMode) palette.enterBg else palette.accentBg)
+                    .clickable(onClick = onToggleSymbolEditMode)
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
             )
         }
 
@@ -838,6 +1007,7 @@ private fun HeaderTab(label: String, active: Boolean, onClick: () -> Unit) {
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ClipboardSplitContent(
     state: OverlayUiState,
@@ -845,11 +1015,20 @@ private fun ClipboardSplitContent(
     isDockedSoft: Boolean = false,
     palette: ResolvedKeyboardPalette? = null,
     overrideWidthDp: Int? = null,
-    phonePreviewExpandedDefault: Boolean = false
+    phonePreviewExpandedDefault: Boolean = false,
+    selectedClipIds: Set<Long> = emptySet(),
+    onSelectedClipIdsChange: (Set<Long>) -> Unit = {}
 ) {
     val items = state.clipboardItems
     val view = LocalView.current
     val density = LocalDensity.current
+    val isMultiSelect = selectedClipIds.isNotEmpty()
+    val latestSelectedClipIds by rememberUpdatedState(selectedClipIds)
+    val latestOnSelectedClipIdsChange by rememberUpdatedState(onSelectedClipIdsChange)
+    fun toggleClipSelected(id: Long) {
+        val cur = latestSelectedClipIds
+        latestOnSelectedClipIdsChange(if (id in cur) cur - id else cur + id)
+    }
     if (items.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Row(
@@ -949,35 +1128,72 @@ private fun ClipboardSplitContent(
         ) {
             itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
                 val isSelected = index == activeIdx
-                val isPhonePreviewOpen = isPhoneCompact && (phoneExpandedId == item.id || (phonePreviewExpandedDefault && isSelected))
+                val isChecked = item.id in selectedClipIds
+                val isRowExpanded = phoneExpandedId == item.id
+                val isPhonePreviewOpen = isPhoneCompact && (isRowExpanded || (phonePreviewExpandedDefault && isSelected))
                 val cardShape = RoundedCornerShape(if (isDockedSoft) 8.dp else 6.dp)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(cardShape)
-                        .background(if (isSelected) itemBgSelected else itemBgNormal)
+                        .background(
+                            when {
+                                isChecked -> itemBgSelected
+                                isSelected -> itemBgSelected
+                                else -> itemBgNormal
+                            }
+                        )
                         .border(
-                            width = if (isSelected) 1.dp else 0.dp,
-                            color = if (isSelected) itemBorderSelected else Color.Transparent,
+                            width = if (isChecked || isSelected) 1.dp else 0.dp,
+                            color = if (isChecked || isSelected) itemBorderSelected else Color.Transparent,
                             shape = cardShape
                         )
                         .then(
                             if (!isPhoneCompact) {
-                                Modifier.clickable {
-                                    if (isDockedSoft && useSplit) {
-                                        if (index == dockedSelectedIdx) {
+                                Modifier.combinedClickable(
+                                    onClick = {
+                                        if (isMultiSelect) {
+                                            SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
+                                            toggleClipSelected(item.id)
+                                        } else if (isDockedSoft && useSplit) {
+                                            if (index == dockedSelectedIdx) {
+                                                SoftHapticFeedback.perform(view, SoftHapticKind.CANDIDATE_COMMIT)
+                                                callbacks.onSelectClip(index, false)
+                                            } else {
+                                                SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
+                                                dockedSelectedIdx = index
+                                            }
+                                        } else {
+                                            callbacks.onSelectClip(index, false)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        if (isDockedSoft) {
+                                            SoftHapticFeedback.perform(view, SoftHapticKind.LONG_PRESS_OR_FLICK)
+                                            toggleClipSelected(item.id)
+                                        }
+                                    }
+                                )
+                            } else {
+                                Modifier.combinedClickable(
+                                    onClick = {
+                                        if (isMultiSelect) {
+                                            SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
+                                            toggleClipSelected(item.id)
+                                        } else if (index == dockedSelectedIdx) {
                                             SoftHapticFeedback.perform(view, SoftHapticKind.CANDIDATE_COMMIT)
                                             callbacks.onSelectClip(index, false)
                                         } else {
                                             SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
                                             dockedSelectedIdx = index
+                                            if (phonePreviewExpandedDefault) phoneExpandedId = item.id
                                         }
-                                    } else {
-                                        callbacks.onSelectClip(index, false)
+                                    },
+                                    onLongClick = {
+                                        SoftHapticFeedback.perform(view, SoftHapticKind.LONG_PRESS_OR_FLICK)
+                                        toggleClipSelected(item.id)
                                     }
-                                }
-                            } else {
-                                Modifier
+                                )
                             }
                         )
                         .padding(
@@ -986,70 +1202,29 @@ private fun ClipboardSplitContent(
                         )
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(
-                                if (isPhoneCompact) {
-                                    Modifier.pointerInput(item.id, index, isSelected) {
-                                        awaitPointerEventScope {
-                                            while (true) {
-                                                val down = awaitFirstDown(requireUnconsumed = true)
-                                                val downX = down.position.x
-                                                val downY = down.position.y
-                                                var horizSwiped = false
-                                                var moved = false
-                                                var consumedExternally = false
-                                                while (true) {
-                                                    val ev = awaitPointerEvent(PointerEventPass.Main)
-                                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                                    if (ch.isConsumed) {
-                                                        consumedExternally = true
-                                                    }
-                                                    if (!ch.pressed) break
-                                                    val dx = ch.position.x - downX
-                                                    val dy = ch.position.y - downY
-                                                    if (abs(dx) > 10f || abs(dy) > 10f) moved = true
-                                                    if (abs(dx) >= swipeOpenPx && abs(dx) > abs(dy) * 1.35f) {
-                                                        horizSwiped = true
-                                                        ch.consume()
-                                                    }
-                                                }
-                                                if (horizSwiped) {
-                                                    SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
-                                                    dockedSelectedIdx = index
-                                                    phoneExpandedId = if (phoneExpandedId == item.id) null else item.id
-                                                } else if (!moved && !consumedExternally) {
-                                                    if (index == dockedSelectedIdx) {
-                                                        SoftHapticFeedback.perform(view, SoftHapticKind.CANDIDATE_COMMIT)
-                                                        latestCallbacks.onSelectClip(index, false)
-                                                    } else {
-                                                        SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
-                                                        dockedSelectedIdx = index
-                                                        if (phonePreviewExpandedDefault) phoneExpandedId = item.id
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    Modifier
-                                }
-                            ),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val badge = if (showNumbers && index < 9) "${index + 1}" else "${index + 1}"
+                        val badge = when {
+                            isMultiSelect -> if (isChecked) "✓" else ""
+                            showNumbers && index < 9 -> "${index + 1}"
+                            else -> "${index + 1}"
+                        }
                         Box(
                             modifier = Modifier
                                 .size(if (isDockedSoft) 22.dp else 19.dp)
                                 .clip(RoundedCornerShape(5.dp))
                                 .background(
-                                    if (isSelected) (palette?.enterBg ?: MaterialTheme.colorScheme.primary)
-                                    else (palette?.fnBg ?: MaterialTheme.colorScheme.surfaceVariant)
+                                    when {
+                                        isChecked -> palette?.enterBg ?: MaterialTheme.colorScheme.primary
+                                        isSelected && !isMultiSelect -> palette?.enterBg ?: MaterialTheme.colorScheme.primary
+                                        else -> palette?.fnBg ?: MaterialTheme.colorScheme.surfaceVariant
+                                    }
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = if (!isDockedSoft && !showNumbers) "•" else badge,
+                                text = if (!isDockedSoft && !showNumbers && !isMultiSelect) "•" else badge,
                                 fontSize = if (isDockedSoft) 10.sp else 9.5.sp,
                                 fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.Bold,
@@ -1057,7 +1232,7 @@ private fun ClipboardSplitContent(
                                     platformStyle = PlatformTextStyle(includeFontPadding = false),
                                     lineHeight = 10.sp
                                 ),
-                                color = if (isSelected) (palette?.enterText ?: MaterialTheme.colorScheme.onPrimary)
+                                color = if (isChecked || (isSelected && !isMultiSelect)) (palette?.enterText ?: MaterialTheme.colorScheme.onPrimary)
                                 else subTextColor
                             )
                         }
@@ -1102,17 +1277,44 @@ private fun ClipboardSplitContent(
                             color = primaryTextColor
                         )
 
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
 
                         Text(
                             text = item.timestampLabel,
                             fontSize = 9.5.sp,
                             color = subTextColor
                         )
+
+                        if (isDockedSoft && !isMultiSelect) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(
+                                        if (isRowExpanded) (palette?.accentBg ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.15f))
+                                        else (palette?.fnBg?.copy(alpha = 0.7f) ?: MaterialTheme.colorScheme.surfaceVariant)
+                                    )
+                                    .clickable {
+                                        dockedSelectedIdx = index
+                                        phoneExpandedId = if (isRowExpanded) null else item.id
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (isRowExpanded) "⌃" else "⌄",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isRowExpanded) (palette?.accentText ?: MaterialTheme.colorScheme.primary) else subTextColor,
+                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                )
+                            }
+                        }
                     }
 
-                    if (isPhoneCompact && isSelected) {
-                        val isTokenizingThis = tokenizeClipId == item.id
+                    // Inline expanded preview & actions (triggered by right-side ⌄ button on any device, or selected row on phone)
+                    if (isDockedSoft && !isMultiSelect && (isRowExpanded || (isPhoneCompact && isSelected))) {
+                        val isTokenizingThis = isPhoneCompact && tokenizeClipId == item.id
                         if (isTokenizingThis) {
                             Spacer(modifier = Modifier.height(6.dp))
                             ClipboardTokenizerSection(
@@ -1145,7 +1347,7 @@ private fun ClipboardSplitContent(
                                 fillAvailableHeight = false,
                                 modifier = Modifier.fillMaxWidth()
                             )
-                        } else if (isPhonePreviewOpen) {
+                        } else if (isRowExpanded || isPhonePreviewOpen) {
                             Spacer(modifier = Modifier.height(6.dp))
                             Box(
                                 modifier = Modifier
@@ -1158,7 +1360,7 @@ private fun ClipboardSplitContent(
                                     text = item.text,
                                     fontSize = 12.5.sp,
                                     lineHeight = 18.sp,
-                                    maxLines = 6,
+                                    maxLines = 5,
                                     overflow = TextOverflow.Ellipsis,
                                     color = primaryTextColor
                                 )
@@ -1175,38 +1377,32 @@ private fun ClipboardSplitContent(
                                     bg = palette?.enterBg ?: MaterialTheme.colorScheme.primary,
                                     fg = palette?.enterText ?: MaterialTheme.colorScheme.onPrimary,
                                     bold = true,
-                                    modifier = Modifier.weight(1.0f)
+                                    modifier = Modifier.weight(0.95f)
                                 ) { callbacks.onSelectClip(index, false) }
                                 DockedClipActionChip(
-                                    label = "清洗发",
-                                    bg = palette?.fnBg ?: MaterialTheme.colorScheme.surfaceVariant,
-                                    fg = palette?.keyText ?: MaterialTheme.colorScheme.onSurface,
-                                    bold = false,
-                                    modifier = Modifier.weight(0.95f)
-                                ) { callbacks.onSelectClip(index, true) }
-                                DockedClipActionChip(
-                                    label = "分词",
+                                    label = "编辑",
                                     bg = palette?.accentBg ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                                     fg = palette?.accentText ?: MaterialTheme.colorScheme.primary,
                                     bold = true,
-                                    modifier = Modifier.weight(0.8f)
-                                ) {
-                                    tokenizeClipId = item.id
-                                    selectedTokenIndices = emptySet()
-                                }
+                                    modifier = Modifier.weight(0.85f)
+                                ) { callbacks.onEditClip(item) }
                                 DockedClipActionChip(
-                                    label = if (isPhonePreviewOpen) "收起" else "全文",
+                                    label = "分词",
                                     bg = palette?.fnBg ?: MaterialTheme.colorScheme.surfaceVariant,
                                     fg = palette?.keyText ?: MaterialTheme.colorScheme.onSurface,
                                     bold = false,
-                                    modifier = Modifier.weight(0.75f)
-                                ) { phoneExpandedId = if (isPhonePreviewOpen) null else item.id }
+                                    modifier = Modifier.weight(0.8f)
+                                ) {
+                                    dockedSelectedIdx = index
+                                    tokenizeClipId = item.id
+                                    selectedTokenIndices = emptySet()
+                                }
                                 DockedClipActionChip(
                                     label = if (item.isPinned) "取顶" else "置顶",
                                     bg = palette?.fnBg ?: MaterialTheme.colorScheme.surfaceVariant,
                                     fg = palette?.keyText ?: MaterialTheme.colorScheme.onSurface,
                                     bold = false,
-                                    modifier = Modifier.weight(0.75f)
+                                    modifier = Modifier.weight(0.8f)
                                 ) { callbacks.onTogglePinClip(item.id) }
                                 DockedClipActionChip(
                                     label = "删",
@@ -1351,6 +1547,15 @@ private fun ClipboardSplitContent(
                                 ) {
                                     SoftHapticFeedback.perform(view, SoftHapticKind.CANDIDATE_COMMIT)
                                     callbacks.onSelectClip(activeIdx, true)
+                                }
+                                DockedClipActionChip(
+                                    label = "编辑",
+                                    bg = palette?.accentBg ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    fg = palette?.accentText ?: MaterialTheme.colorScheme.primary,
+                                    bold = true,
+                                    modifier = Modifier.weight(0.85f)
+                                ) {
+                                    callbacks.onEditClip(activeItem)
                                 }
                                 DockedClipActionChip(
                                     label = "分词",
@@ -1754,9 +1959,38 @@ private fun SymbolGridContent(
     dockedTrackpadWidthDp: Int = AppPrefs.DEFAULT_SYMBOL_TRACKPAD_WIDTH_DP,
     dockedKeyHeight: Dp = 48.dp,
     highlightedIndex: Int = state.selectedIndex,
-    onHighlightIndexChanged: (Int) -> Unit = {}
+    onHighlightIndexChanged: (Int) -> Unit = {},
+    onHighlightedEntryChanged: (SymbolEntry?) -> Unit = {},
+    isEditMode: Boolean = false,
+    editTargetLocked: Boolean = false,
+    onLockEditTarget: () -> Unit = {},
+    onUnlockEditTarget: () -> Unit = {},
+    onExitEditMode: () -> Unit = {}
 ) {
-    val items = state.symbolItems
+    val isKaomojiTab = state.query.isEmpty() && state.activeTabIndex == SymbolRepository.CAT_KAOMOJI
+    val kaomojiSubTabs = remember { listOf("全部", "常用", "开心", "卖萌", "委屈", "无语", "动作", "自定义") }
+    var kaomojiSubIdx by remember(state.activeTabIndex, state.query) { mutableIntStateOf(0) }
+    val customKaomojis by CustomLexiconStore.customKaomojis.collectAsState()
+    val customKaomojiSet = remember(customKaomojis) { customKaomojis.map { it.symbol }.toHashSet() }
+
+    val items = remember(state.symbolItems, isKaomojiTab, kaomojiSubIdx, state.pinnedSymbols, customKaomojiSet) {
+        if (!isKaomojiTab || kaomojiSubIdx == 0) {
+            state.symbolItems
+        } else {
+            val all = state.symbolItems
+            when (kaomojiSubIdx) {
+                1 -> all.filter { it.symbol in state.pinnedSymbols }.ifEmpty { all.take(28) }
+                2 -> all.filter { e -> matchesKaomojiGroup(e, listOf("开心", "笑", "喜", "乐", "欢", "赞", "棒", "耶", "嘿", "哈", "happy", "smile", "joy", "yay", "haha", "kaixin", "xiao")) }
+                3 -> all.filter { e -> matchesKaomojiGroup(e, listOf("萌", "猫", "兔", "熊", "爱", "亲", "抱", "害羞", "星星", "乖", "cute", "love", "cat", "kiss", "hug", "shy", "meng", "mao", "ai")) }
+                4 -> all.filter { e -> matchesKaomojiGroup(e, listOf("哭", "委屈", "难过", "伤心", "泪", "痛", "怕", "呜", "悲", "cry", "sad", "tear", "ku", "wei")) }
+                5 -> all.filter { e -> matchesKaomojiGroup(e, listOf("无语", "汗", "晕", "呆", "惊", "怒", "气", "翻桌", "鄙视", "冷", "尴尬", "wtf", "angry", "sweat", "shock", "wuyu", "han", "nu")) }
+                6 -> all.filter { e -> matchesKaomojiGroup(e, listOf("跑", "走", "挥手", "拜", "加油", "干杯", "睡", "吃", "拍", "扔", "逃", "伸手", "dance", "run", "wave", "sleep", "eat", "fight", "pa", "shen")) }
+                7 -> all.filter { it.symbol in customKaomojiSet }
+                else -> all
+            }
+        }
+    }
+
     val categories = SymbolRepository.categories
     val totalW = overrideWidthDp ?: 800
     val isPhoneCompact = isDockedSoft && overrideWidthDp != null && overrideWidthDp < 600
@@ -1771,13 +2005,13 @@ private fun SymbolGridContent(
     } else 0
 
     val columns = if (overrideWidthDp != null) {
-        val gridW = (overrideWidthDp - sidebarWidthDp - trackpadWidthDp - 20).coerceAtLeast(180)
-        if (state.query.isEmpty() && state.activeTabIndex == SymbolRepository.CAT_KAOMOJI) {
-            if (isPhoneCompact) 2 else (gridW / 136).coerceIn(2, 5)
+        val gridW = (overrideWidthDp - sidebarWidthDp - trackpadWidthDp - 16).coerceAtLeast(180)
+        if (isKaomojiTab) {
+            if (isPhoneCompact) 2 else (gridW / 112).coerceIn(3, 6)
         } else if (isPhoneCompact) {
             4
         } else {
-            (gridW / 62).coerceIn(4, 12)
+            (gridW / 58).coerceIn(4, 12)
         }
     } else {
         computeSymbolColumns(
@@ -1788,7 +2022,12 @@ private fun SymbolGridContent(
     }
     val sidebarState = rememberLazyListState()
     val gridState = rememberLazyGridState()
-    val effectiveSelectedIdx = if (isDockedSoft) highlightedIndex else state.selectedIndex
+    val effectiveSelectedIdx = (if (isDockedSoft) highlightedIndex else state.selectedIndex)
+        .coerceIn(0, (items.size - 1).coerceAtLeast(0))
+
+    LaunchedEffect(items, effectiveSelectedIdx) {
+        onHighlightedEntryChanged(items.getOrNull(effectiveSelectedIdx))
+    }
 
     LaunchedEffect(state.activeTabIndex, state.query.isEmpty()) {
         if (state.query.isEmpty() && state.activeTabIndex in categories.indices) {
@@ -1914,8 +2153,28 @@ private fun SymbolGridContent(
                 palette = palette,
                 releaseToCommit = releaseToCommit,
                 highlightedIndex = effectiveSelectedIdx,
+                pinnedSymbols = state.pinnedSymbols,
+                isEditMode = isEditMode,
+                editTargetLocked = editTargetLocked,
                 onHighlightIndexChanged = onHighlightIndexChanged,
-                onCommitSymbol = callbacks.onSelectSymbol
+                onCommitSymbol = callbacks.onSelectSymbol,
+                onLockEditTarget = onLockEditTarget,
+                onUnlockEditTarget = onUnlockEditTarget,
+                onPinEntry = { entry -> callbacks.onTogglePinSymbol(entry.symbol) },
+                onEditEntry = { entry ->
+                    onExitEditMode()
+                    callbacks.onEditSymbolEntry(entry)
+                },
+                onCopyEntry = { entry -> callbacks.onCopySymbol(entry.symbol) },
+                onNewEntry = {
+                    onExitEditMode()
+                    callbacks.onNewSymbolEntry(state.activeTabIndex)
+                },
+                onDeleteEntry = { entry ->
+                    callbacks.onDeleteSymbolEntry(entry)
+                    onUnlockEditTarget()
+                },
+                onCancelEdit = onExitEditMode
             )
         }
     }
@@ -1942,12 +2201,47 @@ private fun SymbolGridContent(
             VerticalDivider(thickness = 0.5.dp, color = symDividerColor)
         }
 
-        // Center / Main grid area
-        Box(
+        // Center / Main grid area (with optional compact kaomoji sub-tabs + phone edit action strip)
+        Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
         ) {
+            if (isKaomojiTab && isDockedSoft && palette != null) {
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(28.dp)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    itemsIndexed(kaomojiSubTabs) { sIdx, label ->
+                        val active = kaomojiSubIdx == sIdx
+                        Text(
+                            text = label,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                            color = if (active) palette.enterText else palette.subText,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (active) palette.enterBg else palette.fnBg.copy(alpha = 0.7f))
+                                .clickable {
+                                    kaomojiSubIdx = sIdx
+                                    onHighlightIndexChanged(0)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.5.dp)
+                        )
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
             if (items.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Row(
@@ -1963,7 +2257,7 @@ private fun SymbolGridContent(
                                 .clip(RoundedCornerShape(10.dp))
                         )
                         Text(
-                            text = "没有匹配的符号、假名或拆字",
+                            text = if (isKaomojiTab && kaomojiSubIdx == 7) "暂无自定义颜文字，点右上角「编辑」可新增" else "没有匹配的符号、假名或拆字",
                             fontSize = 12.sp,
                             color = palette?.subText ?: MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1975,9 +2269,9 @@ private fun SymbolGridContent(
                     state = gridState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = if (isPhoneCompact) 6.dp else 8.dp, vertical = 5.dp),
-                    horizontalArrangement = Arrangement.spacedBy(if (isPhoneCompact) 6.dp else 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(if (isPhoneCompact) 6.dp else 4.dp)
+                        .padding(horizontal = if (isPhoneCompact) 5.dp else 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isPhoneCompact) 5.dp else 3.5.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isPhoneCompact) 5.dp else 3.5.dp)
                 ) {
                     gridItemsIndexed(items) { index, entry ->
                         val isSelected = index == effectiveSelectedIdx
@@ -2005,8 +2299,22 @@ private fun SymbolGridContent(
                                     shape = RoundedCornerShape(if (isPhoneCompact) 8.dp else 6.dp)
                                 )
                                 .combinedClickable(
-                                    onClick = { callbacks.onSelectSymbol(entry.symbol) },
-                                    onLongClick = { callbacks.onTogglePinSymbol(entry.symbol) }
+                                    onClick = {
+                                        if (isEditMode) {
+                                            onHighlightIndexChanged(index)
+                                            onLockEditTarget()
+                                        } else {
+                                            callbacks.onSelectSymbol(entry.symbol)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        if (isEditMode) {
+                                            onHighlightIndexChanged(index)
+                                            onLockEditTarget()
+                                        } else {
+                                            callbacks.onTogglePinSymbol(entry.symbol)
+                                        }
+                                    }
                                 )
                         ) {
                         Column(
@@ -2014,12 +2322,12 @@ private fun SymbolGridContent(
                                 .fillMaxWidth()
                                 .padding(
                                     vertical = when {
-                                        isPhoneCompact && entry.category == SymbolRepository.CAT_KAOMOJI -> 10.dp
-                                        isPhoneCompact -> 9.dp
-                                        entry.category == SymbolRepository.CAT_KAOMOJI -> 4.dp
+                                        isPhoneCompact && entry.category == SymbolRepository.CAT_KAOMOJI -> 7.dp
+                                        isPhoneCompact -> 8.dp
+                                        entry.category == SymbolRepository.CAT_KAOMOJI -> 3.dp
                                         else -> 2.5.dp
                                     },
-                                    horizontal = if (entry.category == SymbolRepository.CAT_KAOMOJI) 6.dp else 3.dp
+                                    horizontal = if (entry.category == SymbolRepository.CAT_KAOMOJI) 4.dp else 3.dp
                                 ),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
@@ -2132,7 +2440,74 @@ private fun SymbolGridContent(
                     }
                 }
             }
-        }
+            } // end Box
+
+            // Compact phone without trackpad: show 6-button Edit Action Strip at the bottom in edit mode
+            if (!showTrackpad && isEditMode && isDockedSoft && palette != null) {
+                val targetEntry = items.getOrNull(effectiveSelectedIdx)
+                val targetPinned = targetEntry != null && targetEntry.symbol in state.pinnedSymbols
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.fnBg.copy(alpha = 0.72f))
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    DockedClipActionChip(
+                        label = if (targetPinned) "取顶" else "置顶",
+                        bg = palette.keyBg,
+                        fg = palette.keyText,
+                        bold = false,
+                        modifier = Modifier.weight(1f)
+                    ) { if (targetEntry != null) callbacks.onTogglePinSymbol(targetEntry.symbol) }
+                    DockedClipActionChip(
+                        label = "编辑",
+                        bg = palette.enterBg,
+                        fg = palette.enterText,
+                        bold = true,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (targetEntry != null) {
+                            onExitEditMode()
+                            callbacks.onEditSymbolEntry(targetEntry)
+                        }
+                    }
+                    DockedClipActionChip(
+                        label = "复制",
+                        bg = palette.keyBg,
+                        fg = palette.keyText,
+                        bold = false,
+                        modifier = Modifier.weight(1f)
+                    ) { if (targetEntry != null) callbacks.onCopySymbol(targetEntry.symbol) }
+                    DockedClipActionChip(
+                        label = "新增",
+                        bg = palette.accentBg,
+                        fg = palette.accentText,
+                        bold = true,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        onExitEditMode()
+                        callbacks.onNewSymbolEntry(state.activeTabIndex)
+                    }
+                    DockedClipActionChip(
+                        label = "删除",
+                        bg = palette.dangerBg,
+                        fg = palette.dangerText,
+                        bold = true,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (targetEntry != null) callbacks.onDeleteSymbolEntry(targetEntry)
+                    }
+                    DockedClipActionChip(
+                        label = "取消",
+                        bg = palette.fnBg,
+                        fg = palette.subText,
+                        bold = false,
+                        modifier = Modifier.weight(1f)
+                    ) { onExitEditMode() }
+                }
+            }
+        } // end Column
 
         if (showTrackpad) {
             if (trackpadSameSideAsTabs) {
@@ -2154,6 +2529,13 @@ private fun SymbolGridContent(
     }
 }
 
+private fun matchesKaomojiGroup(entry: SymbolEntry, keywords: List<String>): Boolean {
+    val nameLower = entry.name.lowercase()
+    return keywords.any { kw ->
+        nameLower.contains(kw) || entry.aliases.any { it.lowercase().contains(kw) }
+    }
+}
+
 @Composable
 private fun ThumbSymbolTrackpad(
     widthDp: Int,
@@ -2163,12 +2545,160 @@ private fun ThumbSymbolTrackpad(
     palette: ResolvedKeyboardPalette,
     releaseToCommit: Boolean,
     highlightedIndex: Int,
+    pinnedSymbols: Set<String> = emptySet(),
+    isEditMode: Boolean = false,
+    editTargetLocked: Boolean = false,
     onHighlightIndexChanged: (Int) -> Unit,
-    onCommitSymbol: (String) -> Unit
+    onCommitSymbol: (String) -> Unit,
+    onLockEditTarget: () -> Unit = {},
+    onUnlockEditTarget: () -> Unit = {},
+    onPinEntry: (SymbolEntry) -> Unit = {},
+    onEditEntry: (SymbolEntry) -> Unit = {},
+    onCopyEntry: (SymbolEntry) -> Unit = {},
+    onNewEntry: () -> Unit = {},
+    onDeleteEntry: (SymbolEntry) -> Unit = {},
+    onCancelEdit: () -> Unit = {}
 ) {
     val view = LocalView.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+
+    val selectedEntry = items.getOrNull(highlightedIndex)
+
+    // In Edit Mode once a symbol is selected via trackpad or grid tap,
+    // transform the entire trackpad area into the 6-button Edit Action Pad!
+    if (isEditMode && editTargetLocked) {
+        val isPinned = selectedEntry != null && selectedEntry.symbol in pinnedSymbols
+        Column(
+            modifier = Modifier
+                .width(widthDp.dp)
+                .fillMaxHeight()
+                .background(palette.fnBg.copy(alpha = 0.55f))
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = selectedEntry?.symbol?.replace('\n', ' ')?.take(8) ?: "未选中",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.accentText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                )
+                Text(
+                    text = "重选",
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.subText,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(palette.keyBg)
+                        .clickable(onClick = onUnlockEditTarget)
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                )
+            }
+
+            @Composable
+            fun EditPadButton(
+                label: String,
+                bg: Color,
+                fg: Color,
+                bold: Boolean = false,
+                enabled: Boolean = true,
+                modifier: Modifier = Modifier,
+                onClick: () -> Unit
+            ) {
+                Box(
+                    modifier = modifier
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (enabled) bg else bg.copy(alpha = 0.45f))
+                        .clickable(enabled = enabled) {
+                            SoftHapticFeedback.perform(view, SoftHapticKind.BACKSPACE_OR_FN)
+                            onClick()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (enabled) fg else fg.copy(alpha = 0.45f),
+                        maxLines = 1,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                EditPadButton(
+                    label = if (isPinned) "取顶" else "置顶",
+                    bg = palette.keyBg,
+                    fg = palette.keyText,
+                    enabled = selectedEntry != null,
+                    modifier = Modifier.weight(1f)
+                ) { selectedEntry?.let(onPinEntry) }
+                EditPadButton(
+                    label = "编辑",
+                    bg = palette.enterBg,
+                    fg = palette.enterText,
+                    bold = true,
+                    enabled = selectedEntry != null,
+                    modifier = Modifier.weight(1f)
+                ) { selectedEntry?.let(onEditEntry) }
+            }
+            Row(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                EditPadButton(
+                    label = "复制",
+                    bg = palette.keyBg,
+                    fg = palette.keyText,
+                    enabled = selectedEntry != null,
+                    modifier = Modifier.weight(1f)
+                ) { selectedEntry?.let(onCopyEntry) }
+                EditPadButton(
+                    label = "新增",
+                    bg = palette.accentBg,
+                    fg = palette.accentText,
+                    bold = true,
+                    modifier = Modifier.weight(1f)
+                ) { onNewEntry() }
+            }
+            Row(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                EditPadButton(
+                    label = "删除",
+                    bg = palette.dangerBg,
+                    fg = palette.dangerText,
+                    bold = true,
+                    enabled = selectedEntry != null,
+                    modifier = Modifier.weight(1f)
+                ) { selectedEntry?.let(onDeleteEntry) }
+                EditPadButton(
+                    label = "取消",
+                    bg = palette.pillBg,
+                    fg = palette.pillText,
+                    modifier = Modifier.weight(1f)
+                ) { onCancelEdit() }
+            }
+        }
+        return
+    }
 
     var padSize by remember { mutableStateOf(IntSize.Zero) }
     var isScrubbing by remember { mutableStateOf(false) }
@@ -2180,9 +2710,11 @@ private fun ThumbSymbolTrackpad(
     val latestItems by rememberUpdatedState(items)
     val latestColumns by rememberUpdatedState(columns)
     val latestRelease by rememberUpdatedState(releaseToCommit)
+    val latestEditMode by rememberUpdatedState(isEditMode)
     val latestHighlighted by rememberUpdatedState(highlightedIndex)
     val latestOnHighlight by rememberUpdatedState(onHighlightIndexChanged)
     val latestOnCommit by rememberUpdatedState(onCommitSymbol)
+    val latestOnLockEdit by rememberUpdatedState(onLockEditTarget)
 
     val quickStripHeightPx = with(density) { 26.dp.toPx() }
     val tapSlopPx = with(density) { 8.dp.toPx() }
@@ -2227,7 +2759,51 @@ private fun ThumbSymbolTrackpad(
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         // 1. Top Action / Cancel Bar (above the trackpad)
-        if (releaseToCommit) {
+        if (isEditMode) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(30.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.accentBg)
+                        .clickable(onClick = onNewEntry),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "+ 新增",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.accentText,
+                        maxLines = 1,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(0.8f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.pillBg)
+                        .clickable(onClick = onCancelEdit),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "取消",
+                        fontSize = 11.sp,
+                        color = palette.pillText,
+                        maxLines = 1,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                    )
+                }
+            }
+        } else if (releaseToCommit) {
             val bg = when {
                 isScrubbing && isInCancelZone -> palette.dangerBg
                 isScrubbing -> palette.accentBg
@@ -2382,7 +2958,11 @@ private fun ThumbSymbolTrackpad(
 
                             val targetSym = latestItems.getOrNull(latestHighlighted)?.symbol
                             if (!targetSym.isNullOrEmpty()) {
-                                if (latestRelease) {
+                                if (latestEditMode) {
+                                    // In Edit Mode: selecting via trackpad NEVER sends — it locks target and flips trackpad into the 6 action keys!
+                                    SoftHapticFeedback.perform(view, SoftHapticKind.LONG_PRESS_OR_FLICK)
+                                    latestOnLockEdit()
+                                } else if (latestRelease) {
                                     if (!cancelled) {
                                         SoftHapticFeedback.perform(view, SoftHapticKind.CANDIDATE_COMMIT)
                                         latestOnCommit(targetSym)
@@ -2414,14 +2994,18 @@ private fun ThumbSymbolTrackpad(
                 modifier = Modifier.padding(horizontal = 4.dp)
             ) {
                 Text(
-                    text = "拇指触控区",
+                    text = if (isEditMode) "编辑选词区" else "拇指触控区",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                     color = palette.accentText,
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                 )
                 Text(
-                    text = if (releaseToCommit) "滑动选 · 松手发" else "滑动选 · 轻点发",
+                    text = when {
+                        isEditMode -> "滑动选中 · 松手操作"
+                        releaseToCommit -> "滑动选 · 松手发"
+                        else -> "滑动选 · 轻点发"
+                    },
                     fontSize = 9.5.sp,
                     color = palette.subText,
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))

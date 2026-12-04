@@ -34,7 +34,8 @@ data class OverlayUiState(
     val overlayWidthDp: Int = AppPrefs.DEFAULT_OVERLAY_WIDTH_DP,
     val overlayHeightDp: Int = AppPrefs.DEFAULT_OVERLAY_HEIGHT_DP,
     val symbolPanelLocked: Boolean = false,
-    val pinnedSymbols: Set<String> = emptySet()
+    val pinnedSymbols: Set<String> = emptySet(),
+    val canUndoClipboardPaste: Boolean = false
 )
 
 fun formatRelativeTime(timestampMs: Long, nowMs: Long = System.currentTimeMillis()): String {

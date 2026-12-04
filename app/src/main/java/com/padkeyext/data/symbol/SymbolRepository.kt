@@ -24,27 +24,77 @@ object SymbolRepository {
     const val CAT_EMOJI = 8
     const val CAT_KAOMOJI = 9
     const val CAT_KANA = 10
+    const val CAT_CUSTOM = 11
 
     val categories: List<String> = listOf(
-        "常用", "标点", "数学", "希腊", "单位", "图形", "箭头", "拆字", "表情", "颜文", "假名"
+        "常用", "标点", "数学", "希腊", "单位", "图形", "箭头", "拆字", "表情", "颜文", "假名", "自定"
     )
 
     private val starterFrequentSymbols = listOf(
-        "α", "β", "Δ", "δ", "θ", "λ", "π", "σ", "ω", "τ", "℃", "K",
-        "→", "≈", "≠", "≤", "≥", "×", "÷", "△", "☆", "★", "♡", "€"
+        "，", "。", "？", "！", "、", "：", "……", "（）", "“”", "《》", "【】", "「」",
+        "@", "#", "-", "_", "/", "~", "→", "≈", "≠", "×", "℃", "★"
     )
 
     val allSymbols: List<SymbolEntry> = listOf(
-        // 1: 标点
-        SymbolEntry("—", "破折号", CAT_PUNCT, listOf("pozhehao", "pzh", "dash", "em")),
+        // 1: 标点（完整覆盖日常中文标点 + 26键上滑全部英文/编程符号 + 常用序号角标）
+        SymbolEntry("，", "中文逗号", CAT_PUNCT, listOf("douhao", "dh", "comma")),
+        SymbolEntry("。", "中文句号", CAT_PUNCT, listOf("juhao", "jh", "period")),
+        SymbolEntry("？", "中文问号", CAT_PUNCT, listOf("wenhao", "wh", "question")),
+        SymbolEntry("！", "中文感叹号", CAT_PUNCT, listOf("gantanhao", "gth", "excl")),
+        SymbolEntry("：", "中文冒号", CAT_PUNCT, listOf("maohao", "mh", "colon")),
+        SymbolEntry("；", "中文分号", CAT_PUNCT, listOf("fenhao", "fh", "semicolon")),
+        SymbolEntry("、", "顿号", CAT_PUNCT, listOf("dunhao", "dh")),
+        SymbolEntry("“”", "双引号", CAT_PUNCT, listOf("shuangyinhao", "syh", "yinhao", "quote")),
+        SymbolEntry("‘’", "单引号", CAT_PUNCT, listOf("danyinhao", "dyh", "quote")),
+        SymbolEntry("（）", "圆括号", CAT_PUNCT, listOf("kuohao", "kh", "yuankuohao", "paren")),
+        SymbolEntry("——", "长破折号", CAT_PUNCT, listOf("pozhehao", "pzh", "dash", "em")),
         SymbolEntry("……", "省略号", CAT_PUNCT, listOf("shenglvehao", "slh", "ellipsis")),
         SymbolEntry("《》", "书名号", CAT_PUNCT, listOf("shuminghao", "smh", "book")),
+        SymbolEntry("【】", "方头括号", CAT_PUNCT, listOf("kuohao", "kh", "fangtou")),
         SymbolEntry("「」", "直角引号", CAT_PUNCT, listOf("yinhao", "yh", "quote", "zhijiao")),
         SymbolEntry("『』", "双直角", CAT_PUNCT, listOf("shuangzhijiao", "szj", "quote")),
-        SymbolEntry("【】", "方头括号", CAT_PUNCT, listOf("kuohao", "kh", "fangtou")),
-        SymbolEntry("·", "间隔号", CAT_PUNCT, listOf("jiangehao", "jgh", "dot")),
-        SymbolEntry("、", "顿号", CAT_PUNCT, listOf("dunhao", "dh")),
         SymbolEntry("～", "波浪号", CAT_PUNCT, listOf("bolanghao", "blh", "tilde")),
+        SymbolEntry("·", "间隔号", CAT_PUNCT, listOf("jiangehao", "jgh", "dot")),
+        SymbolEntry("￥", "人民币", CAT_PUNCT, listOf("renminbi", "rmb", "yuan")),
+        SymbolEntry("—", "单破折号", CAT_PUNCT, listOf("pozhehao", "dash")),
+        // 英文 / 编程常用符号（与 26 键上滑完全对齐，方便 9/14/18 键一键输入）
+        SymbolEntry("!", "半角感叹", CAT_PUNCT, listOf("gantan", "bang")),
+        SymbolEntry("@", "艾特", CAT_PUNCT, listOf("at", "aite", "email")),
+        SymbolEntry("#", "井号", CAT_PUNCT, listOf("jinghao", "jh", "hash")),
+        SymbolEntry("$", "美元符号", CAT_PUNCT, listOf("meiyuan", "dollar")),
+        SymbolEntry("%", "百分号", CAT_PUNCT, listOf("baifenhao", "bfh", "percent")),
+        SymbolEntry("^", "脱字符", CAT_PUNCT, listOf("caret", "cifang")),
+        SymbolEntry("&", "与号", CAT_PUNCT, listOf("and", "yuhao", "amp")),
+        SymbolEntry("*", "星号", CAT_PUNCT, listOf("xinghao", "xh", "star")),
+        SymbolEntry("()", "英文括号", CAT_PUNCT, listOf("paren", "kh")),
+        SymbolEntry("(", "左括号", CAT_PUNCT, listOf("zuokuohao", "lparen")),
+        SymbolEntry(")", "右括号", CAT_PUNCT, listOf("youkuohao", "rparen")),
+        SymbolEntry("-", "减号连字", CAT_PUNCT, listOf("jianhao", "minus", "hyphen")),
+        SymbolEntry("_", "下划线", CAT_PUNCT, listOf("xiahuaxian", "xhx", "underscore")),
+        SymbolEntry("+", "加号", CAT_PUNCT, listOf("jiahao", "plus")),
+        SymbolEntry("=", "等号", CAT_PUNCT, listOf("denghao", "eq")),
+        SymbolEntry("[]", "方括号", CAT_PUNCT, listOf("fangkuohao", "fkh", "bracket")),
+        SymbolEntry("[", "左方括号", CAT_PUNCT, listOf("lbracket")),
+        SymbolEntry("]", "右方括号", CAT_PUNCT, listOf("rbracket")),
+        SymbolEntry("{}", "花括号", CAT_PUNCT, listOf("huakuohao", "hkh", "brace")),
+        SymbolEntry("{", "左花括号", CAT_PUNCT, listOf("lbrace")),
+        SymbolEntry("}", "右花括号", CAT_PUNCT, listOf("rbrace")),
+        SymbolEntry("\\", "反斜杠", CAT_PUNCT, listOf("fanxiegang", "fxg", "backslash")),
+        SymbolEntry("|", "竖线", CAT_PUNCT, listOf("shuxian", "sx", "pipe")),
+        SymbolEntry(";", "半角分号", CAT_PUNCT, listOf("semi")),
+        SymbolEntry(":", "半角冒号", CAT_PUNCT, listOf("colon")),
+        SymbolEntry("'", "半角单引", CAT_PUNCT, listOf("apos")),
+        SymbolEntry("\"", "半角双引", CAT_PUNCT, listOf("dquote")),
+        SymbolEntry(",", "半角逗号", CAT_PUNCT, listOf("comma")),
+        SymbolEntry(".", "半角句点", CAT_PUNCT, listOf("dot", "point")),
+        SymbolEntry("/", "斜杠", CAT_PUNCT, listOf("xiegang", "xg", "slash")),
+        SymbolEntry("?", "半角问号", CAT_PUNCT, listOf("qmark")),
+        SymbolEntry("<>", "尖括号", CAT_PUNCT, listOf("jiankuohao", "jkh")),
+        SymbolEntry("<", "小于号", CAT_PUNCT, listOf("xiaoyu", "lt")),
+        SymbolEntry(">", "大于号", CAT_PUNCT, listOf("dayu", "gt")),
+        SymbolEntry("~", "半角波浪", CAT_PUNCT, listOf("tilde")),
+        SymbolEntry("`", "反引号", CAT_PUNCT, listOf("fanyinhao", "backtick")),
+        // 排版 / 序号 / 常用角标
         SymbolEntry("※", "星标", CAT_PUNCT, listOf("xingbiao", "xb", "mark")),
         SymbolEntry("•", "项目圆点", CAT_PUNCT, listOf("yuandian", "yd", "bullet")),
         SymbolEntry("°", "度数角分", CAT_PUNCT, listOf("du", "deg", "degree")),
@@ -52,6 +102,21 @@ object SymbolRepository {
         SymbolEntry("¶", "段落号", CAT_PUNCT, listOf("duanluo", "dl", "pilcrow")),
         SymbolEntry("†", "剑号", CAT_PUNCT, listOf("jianhao", "jh", "dagger")),
         SymbolEntry("‡", "双剑号", CAT_PUNCT, listOf("shuangjian", "sjh", "ddagger")),
+        SymbolEntry("①", "圆圈1", CAT_PUNCT, listOf("yi", "1", "xuhao")),
+        SymbolEntry("②", "圆圈2", CAT_PUNCT, listOf("er", "2", "xuhao")),
+        SymbolEntry("③", "圆圈3", CAT_PUNCT, listOf("san", "3", "xuhao")),
+        SymbolEntry("④", "圆圈4", CAT_PUNCT, listOf("si", "4", "xuhao")),
+        SymbolEntry("⑤", "圆圈5", CAT_PUNCT, listOf("wu", "5", "xuhao")),
+        SymbolEntry("⑥", "圆圈6", CAT_PUNCT, listOf("liu", "6", "xuhao")),
+        SymbolEntry("⑦", "圆圈7", CAT_PUNCT, listOf("qi", "7", "xuhao")),
+        SymbolEntry("⑧", "圆圈8", CAT_PUNCT, listOf("ba", "8", "xuhao")),
+        SymbolEntry("⑨", "圆圈9", CAT_PUNCT, listOf("jiu", "9", "xuhao")),
+        SymbolEntry("⑩", "圆圈10", CAT_PUNCT, listOf("shi", "10", "xuhao")),
+        SymbolEntry("Ⅰ", "罗马1", CAT_PUNCT, listOf("luoma", "roman", "1")),
+        SymbolEntry("Ⅱ", "罗马2", CAT_PUNCT, listOf("luoma", "roman", "2")),
+        SymbolEntry("Ⅲ", "罗马3", CAT_PUNCT, listOf("luoma", "roman", "3")),
+        SymbolEntry("Ⅳ", "罗马4", CAT_PUNCT, listOf("luoma", "roman", "4")),
+        SymbolEntry("Ⅴ", "罗马5", CAT_PUNCT, listOf("luoma", "roman", "5")),
         SymbolEntry("\u3000", "全角空格", CAT_PUNCT, listOf("quanjiaokongge", "qjkg", "kongge", "space")),
         SymbolEntry("\u200B", "零宽空格", CAT_PUNCT, listOf("lingkuankongge", "lkkg", "kongge", "zwsp")),
 
@@ -756,7 +821,17 @@ object SymbolRepository {
                 CAT_EMOJI -> SymbolAssetsIndex.emojiEntries
                 CAT_KAOMOJI -> CustomLexiconStore.mergeKaomojiEntries(SymbolAssetsIndex.kaomojiEntries)
                 CAT_MATH -> CustomLexiconStore.mergeCuratedSymbols(allSymbols.filter { it.category == activeTabIndex }).map { it.withPinyin() }
-                else -> allSymbols.filter { it.category == activeTabIndex }.map { it.withPinyin() }
+                CAT_CUSTOM -> CustomLexiconStore.buildCustomPanelEntries()
+                else -> {
+                    val hidden = CustomLexiconStore.hiddenSymbols.value
+                    val customMap = CustomLexiconStore.customSymbols.value.associateBy { it.symbol }
+                    allSymbols.filter { it.category == activeTabIndex && it.symbol !in hidden }
+                        .map { entry ->
+                            val ov = customMap[entry.symbol]
+                            if (ov != null) entry.copy(name = ov.name, aliases = ov.triggers) else entry
+                        }
+                        .map { it.withPinyin() }
+                }
             }
             return prioritizePinned(base, pinnedSymbols)
         }
@@ -764,7 +839,7 @@ object SymbolRepository {
         val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
         val noSpaces = trimmed.replace(" ", "")
 
-        val searchableCurated = CustomLexiconStore.mergeCuratedSymbols(allSymbols)
+        val searchableCurated = CustomLexiconStore.buildCustomPanelEntries() + CustomLexiconStore.mergeCuratedSymbols(allSymbols)
         val curatedMatches = searchableCurated.mapNotNull { entry ->
             val matchScore = computeMatchScore(entry, trimmed, noSpaces, tokens)
             if (matchScore <= 0.0) return@mapNotNull null

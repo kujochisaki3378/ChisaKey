@@ -928,6 +928,9 @@ private fun SettingsLexiconAndBackupPage(
                         hiddenSymbols = parsed.hiddenSymbols
                     )
                 }
+                if (parsed.customVGroups.isNotEmpty()) {
+                    CustomLexiconStore.restoreCustomVGroups(parsed.customVGroups)
+                }
                 parsed
             }
             withContext(Dispatchers.Main) {
@@ -1050,11 +1053,188 @@ private fun SettingsLexiconAndBackupPage(
         }
     }
 
+    SettingsCustomVGroupsCard()
+
     SettingsLexiconSection(
         database = database,
         customWords = customWords,
         learnedWords = learnedWords
     )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SettingsCustomVGroupsCard() {
+    val groups by CustomLexiconStore.customVGroups.collectAsState()
+    var prefixInput by remember { mutableStateOf("") }
+    var titleInput by remember { mutableStateOf("") }
+    var selectedPrefix by remember { mutableStateOf<String?>(null) }
+    var itemContent by remember { mutableStateOf("") }
+    var itemKey by remember { mutableStateOf("") }
+    var itemLabel by remember { mutableStateOf("") }
+    var msg by remember { mutableStateOf("") }
+
+    val activeGroup = groups.firstOrNull { it.prefix == selectedPrefix } ?: groups.firstOrNull()
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("自定义符号库 & 自定义 V 模式（快速检索）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "自定义 v<前缀> 分组（如 vm 常用语 / vtex 公式），打 v<前缀><简码> 秒出候选，并同步显示在符号面板「自定」分类中。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = prefixInput,
+                    onValueChange = { prefixInput = it },
+                    modifier = Modifier.weight(0.9f),
+                    singleLine = true,
+                    label = { Text("前缀(如 m)") },
+                    prefix = { Text("v") }
+                )
+                OutlinedTextField(
+                    value = titleInput,
+                    onValueChange = { titleInput = it },
+                    modifier = Modifier.weight(1.3f),
+                    singleLine = true,
+                    label = { Text("分组名(如 常用语)") }
+                )
+                Button(
+                    onClick = {
+                        val norm = CustomLexiconStore.normalizeVPrefix(prefixInput)
+                        if (CustomLexiconStore.upsertVGroup(prefixInput, titleInput)) {
+                            selectedPrefix = norm
+                            prefixInput = ""
+                            titleInput = ""
+                            msg = "已保存分组 v$norm"
+                        } else {
+                            msg = "请输入英文字母/数字前缀"
+                        }
+                    }
+                ) { Text("新建") }
+            }
+
+            if (groups.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    groups.forEach { g ->
+                        FilterChip(
+                            selected = activeGroup?.prefix == g.prefix,
+                            onClick = { selectedPrefix = g.prefix },
+                            label = { Text("v${g.prefix} · ${g.title} (${g.items.size})") }
+                        )
+                    }
+                }
+            }
+
+            if (activeGroup != null) {
+                HorizontalDivider(thickness = 0.5.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "当前分组：v${activeGroup.prefix}（${activeGroup.title}）",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium
+                    )
+                    TextButton(
+                        onClick = {
+                            CustomLexiconStore.deleteVGroup(activeGroup.prefix)
+                            selectedPrefix = null
+                            msg = "已删除分组 v${activeGroup.prefix}"
+                        }
+                    ) { Text("删除分组") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = itemKey,
+                        onValueChange = { itemKey = it },
+                        modifier = Modifier.weight(0.8f),
+                        singleLine = true,
+                        label = { Text("简码(如 yx)") }
+                    )
+                    OutlinedTextField(
+                        value = itemLabel,
+                        onValueChange = { itemLabel = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text("说明(可选)") }
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = itemContent,
+                        onValueChange = { itemContent = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text("符号或常用语内容") }
+                    )
+                    Button(
+                        onClick = {
+                            val ok = CustomLexiconStore.addVGroupItem(
+                                activeGroup.prefix,
+                                com.padkeyext.data.symbol.CustomVGroupItem(
+                                    content = itemContent,
+                                    label = itemLabel,
+                                    key = itemKey
+                                )
+                            )
+                            if (ok) {
+                                itemContent = ""
+                                itemKey = ""
+                                itemLabel = ""
+                                msg = "已添加到 v${activeGroup.prefix}"
+                            } else {
+                                msg = "请填写符号或常用语内容"
+                            }
+                        }
+                    ) { Text("添加") }
+                }
+
+                if (activeGroup.items.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        activeGroup.items.take(12).forEach { item ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(item.content, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                                        val meta = buildString {
+                                            append("v${activeGroup.prefix}${item.key}")
+                                            if (item.label.isNotEmpty()) append(" · ${item.label}")
+                                        }
+                                        Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                    TextButton(
+                                        onClick = { CustomLexiconStore.removeVGroupItem(activeGroup.prefix, item.content) }
+                                    ) { Text("删") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (msg.isNotEmpty()) {
+                Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1073,19 +1253,23 @@ private fun SettingsExtDictPacksCard() {
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         busyPackId = "_local_"
-        statusMsg = "正在解析本地 Rime 词库..."
+        statusMsg = "正在解析本地词库（支持 .scel / .dict.yaml / .txt）..."
         scope.launch(Dispatchers.IO) {
             val res = runCatching {
-                val raw = context.contentResolver.openInputStream(uri)
-                    ?.bufferedReader(Charsets.UTF_8)
-                    ?.use { it.readText() }
+                val bytes = context.contentResolver.openInputStream(uri)
+                    ?.use { it.readBytes() }
                     ?: error("无法读取文件")
-                ExtensionDictManager.importLocalRimeDictText(context, raw).getOrThrow()
+                val isScel = ExtensionDictManager.isSogouScelBytes(bytes)
+                val count = ExtensionDictManager.importLocalDictBytes(context, bytes).getOrThrow()
+                count to isScel
             }
             withContext(Dispatchers.Main) {
                 busyPackId = null
                 statusMsg = res.fold(
-                    onSuccess = { n -> "本地 Rime 词库导入成功（共 $n 词，已即时生效）" },
+                    onSuccess = { (n, isScel) ->
+                        if (isScel) "搜狗 .scel 细胞词库导入成功（共 $n 词，已即时生效）"
+                        else "本地 Rime / 文本词库导入成功（共 $n 词，已即时生效）"
+                    },
                     onFailure = { e -> "导入失败：${e.message}" }
                 )
             }
@@ -1109,9 +1293,9 @@ private fun SettingsExtDictPacksCard() {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("扩展专业词库（按需下载）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("扩展专业词库（白霜 · 万象 · 萌娘 · 搜狗直导）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(
-                        text = "化学/地质/医学/萌娘动漫/游戏/热词按需启用，不增加基础安装包体积" +
+                        text = "全线升级 2026 现役词库源，支持简拼命中，手机/平板均可在本地原生直读搜狗 .scel 细胞词库" +
                             if (totalExtWords > 0) " · 当前已加载 $totalExtWords 扩展词" else "",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1119,8 +1303,8 @@ private fun SettingsExtDictPacksCard() {
                 }
                 OutlinedButton(
                     enabled = busyPackId == null,
-                    onClick = { importLocalRimeLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*")) }
-                ) { Text("导入 .dict.yaml") }
+                    onClick = { importLocalRimeLauncher.launch(arrayOf("*/*")) }
+                ) { Text("导入 .scel / .yaml") }
             }
 
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

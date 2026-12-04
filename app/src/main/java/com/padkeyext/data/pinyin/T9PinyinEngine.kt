@@ -404,12 +404,12 @@ object T9PinyinEngine {
             if (i == 0 && n <= 4) {
                 dfsAcc.clear()
                 collectInitialPaths(i, 0)
-            } else if (i == n - 1) {
+            } else {
+                // Allow 1-key initial fallback at ANY position so a stray/mis-tapped key never breaks the DAG!
                 for (edge in edgesFrom[i]) {
                     if (edge.isInitial) pathBuf.add(listOf(edge))
                 }
             }
-            if (pathBuf.isEmpty()) continue
 
             perEndBest.clear()
             fun record(end: Int, word: String, pyPath: String, score: Double) {
@@ -428,37 +428,78 @@ object T9PinyinEngine {
                 val pyJoined = path.joinToString("'") { it.syllable }
 
                 if (allFull) {
-                    val code = buildString { path.forEach { append(it.syllable) } }
-                    val limit = if (len == 1) 6 else 5
-                    PinyinDictIndex.lookupFull(code)
-                        .asSequence()
-                        .filter { it.syllableCount == len }
-                        .take(limit)
-                        .forEach { dw ->
-                            val phraseBonus = if (dw.syllableCount >= 2) 1.55 else 0.0
-                            val sc = ln(dw.weight.toDouble() + 1.0) - LOG_CORPUS_TOTAL - CHUNK_BOUNDARY_COST + phraseBonus
-                            record(end, dw.word, pyJoined, sc)
+                    val syls = path.map { it.syllable }
+                    val fuzzyCombos = PinyinFuzzyCorrector.expandChunkCodes(
+                        syls,
+                        settings,
+                        maxCombos = if (len <= 2) 6 else 8
+                    )
+                    for ((code, fuzzyPenalty) in fuzzyCombos) {
+                        PinyinEngine.lookupUserWords(code).forEach { uw ->
+                            val sc = ln(maxOf(uw.weight, 20_000).toDouble() + 1.0) - LOG_CORPUS_TOTAL - CHUNK_BOUNDARY_COST +
+                                (if (uw.isCustom) 6.0 else 1.8) + fuzzyPenalty
+                            record(end, uw.word, pyJoined, sc)
                         }
+                        ExtensionDictManager.lookup(code).take(4).forEach { (extWord, extWeight) ->
+                            if (extWord.length == len) {
+                                val phraseBonus = if (len >= 2) 1.55 else 0.0
+                                val sc = ln(extWeight.toDouble() + 1.0) - LOG_CORPUS_TOTAL - CHUNK_BOUNDARY_COST + phraseBonus + 0.3 + fuzzyPenalty
+                                record(end, extWord, pyJoined, sc)
+                            }
+                        }
+                        val limit = when {
+                            len == 1 && fuzzyPenalty == 0.0 -> 10
+                            fuzzyPenalty == 0.0 -> 6
+                            else -> 4
+                        }
+                        PinyinDictIndex.lookupFull(code)
+                            .asSequence()
+                            .filter { it.syllableCount == len }
+                            .take(limit)
+                            .forEach { dw ->
+                                val phraseBonus = if (dw.syllableCount >= 2 && fuzzyPenalty == 0.0) 1.55 else 0.0
+                                val sc = ln(dw.weight.toDouble() + 1.0) - LOG_CORPUS_TOTAL - CHUNK_BOUNDARY_COST + phraseBonus + fuzzyPenalty
+                                record(end, dw.word, pyJoined, sc)
+                            }
+                    }
                 } else if (allInit && len in 2..4 && i == 0 && end == n) {
                     val abbr = buildString(len) { path.forEach { append(it.syllable[0]) } }
-                    PinyinDictIndex.lookupAbbr(abbr).take(4).forEach { dw ->
+                    PinyinDictIndex.lookupAbbr(abbr).take(6).forEach { dw ->
                         val sc = ln(dw.weight.toDouble() + 1.0) - LOG_CORPUS_TOTAL - CHUNK_BOUNDARY_COST - 2.2
                         record(end, dw.word, pyJoined, sc)
                     }
-                } else if (len == 1 && path[0].isInitial && end == n) {
-                    PinyinDictIndex.lookupInitialSingleChars(path[0].syllable[0], limit = 3).forEach { dw ->
-                        val sc = ln(dw.weight.toDouble() + 1.0) - LOG_CORPUS_TOTAL - CHUNK_BOUNDARY_COST - 3.4
+                    ExtensionDictManager.lookupAbbr(abbr).take(3).forEach { (extWord, extWeight) ->
+                        val sc = ln(extWeight.toDouble() + 1.0) - LOG_CORPUS_TOTAL - CHUNK_BOUNDARY_COST - 2.0
+                        record(end, extWord, pyJoined, sc)
+                    }
+                } else if (len == 1 && path[0].isInitial) {
+                    val initPenalty = if (end == n) -3.1 else -4.6
+                    val singleLimit = if (n == 1) 120 else 4
+                    val list = if (n == 1) {
+                        PinyinDictIndex.lookupInitialSingleCharsRich(path[0].syllable[0], limit = singleLimit)
+                    } else {
+                        PinyinDictIndex.lookupInitialSingleChars(path[0].syllable[0], limit = singleLimit)
+                    }
+                    list.forEach { dw ->
+                        val sc = ln(dw.weight.toDouble() + 1.0) - LOG_CORPUS_TOTAL - CHUNK_BOUNDARY_COST + initPenalty
                         record(end, dw.word, pyJoined, sc)
                     }
                 }
             }
 
+            // Anti-dead-end recovery bridge: if a mis-tapped key (e.g. `qw` in 14/18-key) yields zero valid edges,
+            // add a high-penalty skip edge so the user NEVER gets locked out and can keep typing smoothly!
+            if (perEndBest.isEmpty() && i >= lockOffset) {
+                record(i + 1, "", seq[i].toString(), -14.5)
+            }
+
             if (perEndBest.isNotEmpty()) {
                 val cands = ArrayList<SpanWord>(perEndBest.size * 3)
+                val spanCap = if (n == 1) 120 else MAX_SPAN_CANDS
                 for ((end, wm) in perEndBest) {
                     wm.entries
                         .sortedByDescending { it.value.first }
-                        .take(MAX_SPAN_CANDS)
+                        .take(spanCap)
                         .forEach { (w, pair) ->
                             cands.add(SpanWord(end = end, word = w, pinyinPath = pair.second, score = pair.first))
                         }
@@ -502,7 +543,7 @@ object T9PinyinEngine {
                             score = st.score + edge.score + bg
                         )
                     )
-                    if (nextList.size > BEAM_WIDTH * 4) {
+                    if (n > 1 && nextList.size > BEAM_WIDTH * 4) {
                         nextList.sortByDescending { it.score }
                         nextList.subList(BEAM_WIDTH * 2, nextList.size).clear()
                     }
@@ -510,11 +551,11 @@ object T9PinyinEngine {
             }
         }
 
-        val out = ArrayList<ImeCandidate>(48)
-        val seenOut = HashSet<String>(64)
+        val out = ArrayList<ImeCandidate>(64)
+        val seenOut = HashSet<String>(96)
 
         fun addCand(text: String, consumedRawLen: Int) {
-            if (out.size >= 80) return
+            if (out.size >= 160) return
             if (seenOut.add(text)) {
                 out.add(ImeCandidate(text = text, commitText = text, consumedLength = consumedRawLen))
             }
@@ -528,7 +569,8 @@ object T9PinyinEngine {
             ?: syllableChips.firstOrNull()
             ?: seq
 
-        for (st in finalBeam.take(18)) {
+        val beamTake = if (n == 1) 120 else 18
+        for (st in finalBeam.take(beamTake)) {
             if (st.text.isNotEmpty()) addCand(st.text, rawKeys.length)
         }
 
@@ -536,12 +578,13 @@ object T9PinyinEngine {
         if (validLockedNames.size >= 2 && lockOffset in 2 until n) {
             val lockedCode = validLockedNames.joinToString("")
             val lockedRawLen = rawLenForCleanTokens(rawKeys, lockOffset, profile)
-            PinyinDictIndex.lookupFull(lockedCode).take(12).forEach { dw ->
+            PinyinDictIndex.lookupFull(lockedCode).take(16).forEach { dw ->
                 addCand(dw.word, lockedRawLen)
             }
         }
 
-        // Enrich with leading-syllable single-char candidates so user can pick partial chars/words
+        // Enrich with leading-syllable single-char candidates (exact 26-key parity: up to 150 chars when locked!)
+        val singleLockedFull = validLockedNames.size == 1 && lockOffset == n
         val leadSylsToExpand = if (validLockedNames.isNotEmpty()) {
             listOf(validLockedNames.first())
         } else {
@@ -550,12 +593,30 @@ object T9PinyinEngine {
         for (syl in leadSylsToExpand) {
             val consumedTokens = syl.length
             val consumedRaw = rawLenForCleanTokens(rawKeys, consumedTokens, profile)
-            PinyinDictIndex.lookupFull(syl).take(18).forEach { dw ->
-                if (dw.syllableCount == 1) addCand(dw.word, consumedRaw)
+            val charLimit = when {
+                singleLockedFull -> 150
+                validLockedNames.isNotEmpty() -> 64
+                else -> 32
+            }
+            var addedForSyl = 0
+            for (dw in PinyinDictIndex.lookupFull(syl)) {
+                if (dw.syllableCount == 1) {
+                    addCand(dw.word, consumedRaw)
+                    addedForSyl++
+                    if (addedForSyl >= charLimit || out.size >= 160) break
+                }
+            }
+            if (charLimit < 150) {
+                val fuzzyLeads = PinyinFuzzyCorrector.expandSyllable(syl, settings).drop(1).take(3)
+                for ((fSyl, _) in fuzzyLeads) {
+                    PinyinDictIndex.lookupFull(fSyl).take(8).forEach { dw ->
+                        if (dw.syllableCount == 1) addCand(dw.word, consumedRaw)
+                    }
+                }
             }
         }
 
-        // Incomplete prefix fallback when no full beam hit
+        // Incomplete prefix fallback when no full beam hit (or stray prefix)
         if (out.isEmpty() && seq in profile.seqPrefixes) {
             val matchedSyls = profile.seqToSyllables.entries
                 .asSequence()
@@ -564,10 +625,15 @@ object T9PinyinEngine {
                 .take(4)
                 .toList()
             for (syl in matchedSyls) {
-                PinyinDictIndex.lookupFull(syl).take(6).forEach { dw ->
+                PinyinDictIndex.lookupFull(syl).take(10).forEach { dw ->
                     if (dw.syllableCount == 1) addCand(dw.word, rawKeys.length)
                 }
             }
+        }
+
+        // Final safety net: never return empty candidates on unparseable 14/18-key combos
+        if (out.isEmpty() && rawKeys.isNotEmpty()) {
+            addCand(rawKeys, rawKeys.length)
         }
 
         return T9QueryResult(

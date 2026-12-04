@@ -2,6 +2,8 @@ package com.padkeyext.data.prefs
 
 import com.padkeyext.data.symbol.CustomLexiconStore
 import com.padkeyext.data.symbol.CustomSymbolRecord
+import com.padkeyext.data.symbol.CustomVGroupItem
+import com.padkeyext.data.symbol.CustomVGroupRecord
 import com.padkeyext.data.symbol.CustomWordRecord
 import org.json.JSONArray
 import org.json.JSONObject
@@ -20,7 +22,8 @@ data class ParsedBackupPayload(
     val customKaomojis: List<CustomSymbolRecord>,
     val hiddenKaomojis: Set<String>,
     val customSymbols: List<CustomSymbolRecord>,
-    val hiddenSymbols: Set<String>
+    val hiddenSymbols: Set<String>,
+    val customVGroups: List<CustomVGroupRecord> = emptyList()
 )
 
 /**
@@ -64,6 +67,7 @@ object ChisaBackupManager {
                 put("hiddenKaomojis", JSONArray(hiddenKaomojis.toList()))
                 put("customSymbols", symbolListToJson(customSymbols))
                 put("hiddenSymbols", JSONArray(hiddenSymbols.toList()))
+                put("customVGroups", vGroupsToJson(CustomLexiconStore.customVGroups.value))
             }
         }
         return root.toString(2)
@@ -93,6 +97,7 @@ object ChisaBackupManager {
         val hiddenKaomojis = stringSetFromJson(root.optJSONArray("hiddenKaomojis"))
         val customSymbols = symbolListFromJson(root.optJSONArray("customSymbols"))
         val hiddenSymbols = stringSetFromJson(root.optJSONArray("hiddenSymbols"))
+        val customVGroups = vGroupsFromJson(root.optJSONArray("customVGroups"))
 
         return ParsedBackupPayload(
             settingsJson = settingsObj,
@@ -100,8 +105,57 @@ object ChisaBackupManager {
             customKaomojis = customKaomojis,
             hiddenKaomojis = hiddenKaomojis,
             customSymbols = customSymbols,
-            hiddenSymbols = hiddenSymbols
+            hiddenSymbols = hiddenSymbols,
+            customVGroups = customVGroups
         )
+    }
+
+    private fun vGroupsToJson(groups: List<CustomVGroupRecord>): JSONArray = JSONArray().apply {
+        groups.forEach { g ->
+            put(JSONObject().apply {
+                put("prefix", g.prefix)
+                put("title", g.title)
+                put("items", JSONArray().apply {
+                    g.items.forEach { it ->
+                        put(JSONObject().apply {
+                            put("content", it.content)
+                            put("label", it.label)
+                            put("key", it.key)
+                        })
+                    }
+                })
+            })
+        }
+    }
+
+    private fun vGroupsFromJson(arr: JSONArray?): List<CustomVGroupRecord> {
+        if (arr == null) return emptyList()
+        val out = mutableListOf<CustomVGroupRecord>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val prefix = CustomLexiconStore.normalizeVPrefix(obj.optString("prefix"))
+            if (prefix.isEmpty()) continue
+            val title = obj.optString("title").trim().ifEmpty { "v$prefix 分组" }
+            val itemsArr = obj.optJSONArray("items")
+            val items = mutableListOf<CustomVGroupItem>()
+            if (itemsArr != null) {
+                for (j in 0 until itemsArr.length()) {
+                    val io = itemsArr.optJSONObject(j) ?: continue
+                    val content = io.optString("content").trim()
+                    if (content.isNotEmpty()) {
+                        items.add(
+                            CustomVGroupItem(
+                                content = content,
+                                label = io.optString("label").trim(),
+                                key = io.optString("key").trim().lowercase()
+                            )
+                        )
+                    }
+                }
+            }
+            out.add(CustomVGroupRecord(prefix = prefix, title = title, items = items))
+        }
+        return out
     }
 
     private fun symbolListToJson(list: List<CustomSymbolRecord>): JSONArray = JSONArray().apply {

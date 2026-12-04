@@ -20,6 +20,14 @@
             android:exported="true"
             android:windowSoftInputMode="adjustResize" />
 
+        <activity
+            android:name=".ui.ClipboardEditActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.PadKeyExt.TranslucentDialog"
+            android:windowSoftInputMode="stateAlwaysVisible|adjustResize" />
+
         <activity-alias
             android:name=".ui.LauncherDark"
             android:enabled="true"

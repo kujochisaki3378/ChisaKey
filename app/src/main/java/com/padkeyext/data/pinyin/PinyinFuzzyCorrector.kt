@@ -332,14 +332,14 @@ object PinyinFuzzyCorrector {
             val baseList = map.entries.toList()
             for ((k, p) in baseList) {
                 when {
-                    k.startsWith("n") -> addIfValid("l" + k.substring(1), p - 2.30)
+                    k.startsWith("n") -> addIfValid("l" + k.substring(1), p - 2.15)
                     k.startsWith("l") -> {
-                        addIfValid("n" + k.substring(1), p - 2.30)
-                        addIfValid("r" + k.substring(1), p - 2.40)
+                        addIfValid("n" + k.substring(1), p - 2.15)
+                        addIfValid("r" + k.substring(1), p - 2.30)
                     }
-                    k.startsWith("r") -> addIfValid("l" + k.substring(1), p - 2.40)
-                    k.startsWith("f") -> addIfValid("h" + k.substring(1), p - 2.30)
-                    k.startsWith("h") -> addIfValid("f" + k.substring(1), p - 2.30)
+                    k.startsWith("r") -> addIfValid("l" + k.substring(1), p - 2.30)
+                    k.startsWith("f") -> addIfValid("h" + k.substring(1), p - 2.15)
+                    k.startsWith("h") -> addIfValid("f" + k.substring(1), p - 2.15)
                 }
             }
         }

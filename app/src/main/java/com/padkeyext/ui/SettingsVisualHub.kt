@@ -911,9 +911,9 @@ fun SettingsTabletSoftSection(settings: PadKeySettings) {
                     onCheckedChange = { AppPrefs.setSoftSplitEnabled(isLandscape = true, enabled = it) }
                 )
                 if (land.splitEnabled) {
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "单侧键盘宽度：${land.splitHalfPercent}%",
+                            text = "单侧核心 5 键宽度：${land.splitHalfPercent}%",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -922,8 +922,36 @@ fun SettingsTabletSoftSection(settings: PadKeySettings) {
                             onValueChange = { AppPrefs.setSoftSplitHalfPercent(isLandscape = true, percent = it.roundToInt()) },
                             valueRange = AppPrefs.MIN_SPLIT_HALF_PERCENT.toFloat()..AppPrefs.MAX_SPLIT_HALF_PERCENT.toFloat()
                         )
+                        SettingSwitchRow(
+                            title = "等宽 5-5-5 外扩重复键（Y / T / B）",
+                            subtitle = "开启时在中间空白区等宽外扩双手共用键，不压缩也不偏移任何主键位；关闭为纯 5-5-5（仅留 G/V）",
+                            checked = settings.splitRepeatExtraMidlineKeys,
+                            onCheckedChange = { AppPrefs.setSplitRepeatExtraMidlineKeys(it) }
+                        )
+                        Text(
+                            text = "分体垂直抬升高度：${settings.splitVerticalRaiseDp} dp（双手捧握可上移至中下部，不硌掌心）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Slider(
+                            value = settings.splitVerticalRaiseDp.toFloat(),
+                            onValueChange = { AppPrefs.setSplitVerticalRaiseDp(it.roundToInt()) },
+                            valueRange = 0f..160f
+                        )
                     }
                 }
+                SettingSwitchRow(
+                    title = "0.25 键心豁免 + 边缘邻键触控护栏",
+                    subtitle = "键心点击绝不误纠人名/网址，仅在边缘打滑且拼不出合法音节时拉回紧邻键，并分姿态本地校准落点偏移",
+                    checked = settings.enableSpatialTouchGuard,
+                    onCheckedChange = { AppPrefs.setEnableSpatialTouchGuard(it) }
+                )
+                SettingSwitchRow(
+                    title = "14 / 18 键左侧快捷符号栏",
+                    subtitle = "在 14 键与 18 键左侧显示高频中文/英文标点竖栏，免切换面板一键输入",
+                    checked = settings.compactLeftSymbolRail,
+                    onCheckedChange = { AppPrefs.setCompactLeftSymbolRail(it) }
+                )
                 Text("平板键盘高度", style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(0 to "紧凑", 1 to "标准", 2 to "舒适").forEach { (lvl, lbl) ->
@@ -1599,6 +1627,18 @@ fun SettingsPhoneSoftSection(settings: PadKeySettings) {
                         valueRange = AppPrefs.MIN_BOTTOM_CHIN_HORIZ_PADDING_DP.toFloat()..AppPrefs.MAX_BOTTOM_CHIN_HORIZ_PADDING_DP.toFloat()
                     )
                 }
+                SettingSwitchRow(
+                    title = "14 / 18 键左侧快捷符号栏",
+                    subtitle = "在 14 键与 18 键左侧显示高频标点竖栏，一键直出日常符号",
+                    checked = settings.compactLeftSymbolRail,
+                    onCheckedChange = { AppPrefs.setCompactLeftSymbolRail(it) }
+                )
+                SettingSwitchRow(
+                    title = "0.25 键心豁免 + 边缘邻键触控护栏",
+                    subtitle = "键心精准点击绝不误纠，边缘打滑自动拉回紧邻键",
+                    checked = settings.enableSpatialTouchGuard,
+                    onCheckedChange = { AppPrefs.setEnableSpatialTouchGuard(it) }
+                )
                 SettingSwitchRow(
                     title = "手机剪贴板默认展开选中条目全文",
                     subtitle = "关闭时点选条目后再点「全文」查看",

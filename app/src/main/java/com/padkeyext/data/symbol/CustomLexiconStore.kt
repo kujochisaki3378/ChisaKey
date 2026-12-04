@@ -18,6 +18,25 @@ data class CustomSymbolRecord(
     val triggers: List<String>
 )
 
+data class CustomVGroupItem(
+    val content: String,
+    val label: String = "",
+    val key: String = ""
+)
+
+data class CustomVGroupRecord(
+    val prefix: String,
+    val title: String,
+    val items: List<CustomVGroupItem> = emptyList()
+)
+
+data class CustomVSearchHit(
+    val groupTitle: String,
+    val groupPrefix: String,
+    val item: CustomVGroupItem,
+    val score: Int
+)
+
 /**
  * Pure-Kotlin storage + TSV/JSON import-export store for user-customized:
  * 1) Custom dictionary words (stored via Room UserWordDao; parsed/exported here)
@@ -30,6 +49,7 @@ object CustomLexiconStore {
     private const val FILE_HIDDEN_KAOMOJI = "hidden_kaomoji.txt"
     private const val FILE_CUSTOM_SYMBOLS = "custom_symbols.tsv"
     private const val FILE_HIDDEN_SYMBOLS = "hidden_symbols.txt"
+    private const val FILE_CUSTOM_V_GROUPS = "custom_v_groups.tsv"
 
     const val WORDS_TXT_TEMPLATE = "# 每行一条：编码<Tab>词条（兼容 Rime / 搜狗纯文本）\nck\tChisaKey\nyx\tname@example.com\ndz\t上海市徐汇区xx路xx号"
     const val KAOMOJI_TXT_TEMPLATE = "# 触发词(逗号分隔)<Tab>颜文字<Tab>备注(可选)\nyygq,yyr\t(\u3000^ω^)\t阴阳人\ncl,ciallo\t(<ゝω・) ☆\tCiallo\nhh,haha\t(ﾟ∀。)\t哈哈"
@@ -49,6 +69,9 @@ object CustomLexiconStore {
 
     private val _hiddenSymbols = MutableStateFlow<Set<String>>(emptySet())
     val hiddenSymbols: StateFlow<Set<String>> = _hiddenSymbols.asStateFlow()
+
+    private val _customVGroups = MutableStateFlow<List<CustomVGroupRecord>>(emptyList())
+    val customVGroups: StateFlow<List<CustomVGroupRecord>> = _customVGroups.asStateFlow()
 
     fun init(context: Context) {
         val dir = context.applicationContext.filesDir
@@ -86,6 +109,12 @@ object CustomLexiconStore {
             if (hidSymFile.exists()) {
                 _hiddenSymbols.value = hidSymFile.readLines(Charsets.UTF_8)
                     .map { unescape(it.trim()) }.filter { it.isNotEmpty() }.toSet()
+            }
+        }
+        runCatching {
+            val vFile = File(dir, FILE_CUSTOM_V_GROUPS)
+            if (vFile.exists()) {
+                _customVGroups.value = parseCustomVGroupsTsv(vFile.readText(Charsets.UTF_8))
             }
         }
     }
@@ -422,12 +451,247 @@ object CustomLexiconStore {
         }
     }
 
+    private fun saveCustomVGroups() {
+        val dir = appFilesDir ?: return
+        runCatching {
+            File(dir, FILE_CUSTOM_V_GROUPS).writeText(formatCustomVGroupsTsv(_customVGroups.value), Charsets.UTF_8)
+        }
+    }
+
+    fun normalizeVPrefix(raw: String): String =
+        raw.trim().lowercase().removePrefix("v").filter { it in 'a'..'z' || it in '0'..'9' }.take(8)
+
+    fun upsertVGroup(rawPrefix: String, title: String): Boolean {
+        val prefix = normalizeVPrefix(rawPrefix)
+        if (prefix.isEmpty()) return false
+        val cleanTitle = title.trim().ifEmpty { "v$prefix 分组" }
+        val cur = _customVGroups.value
+        val existing = cur.firstOrNull { it.prefix == prefix }
+        val next = if (existing != null) {
+            cur.map { if (it.prefix == prefix) it.copy(title = cleanTitle) else it }
+        } else {
+            cur + CustomVGroupRecord(prefix = prefix, title = cleanTitle, items = emptyList())
+        }
+        _customVGroups.value = next
+        saveCustomVGroups()
+        return true
+    }
+
+    fun deleteVGroup(rawPrefix: String) {
+        val prefix = normalizeVPrefix(rawPrefix)
+        _customVGroups.value = _customVGroups.value.filterNot { it.prefix == prefix }
+        saveCustomVGroups()
+    }
+
+    fun restoreCustomVGroups(groups: List<CustomVGroupRecord>) {
+        if (groups.isEmpty()) return
+        val map = LinkedHashMap<String, CustomVGroupRecord>()
+        for (g in _customVGroups.value) map[g.prefix] = g
+        for (g in groups) {
+            val prev = map[g.prefix]
+            if (prev == null) {
+                map[g.prefix] = g
+            } else {
+                val mergedItems = (g.items + prev.items).distinctBy { it.content }
+                map[g.prefix] = prev.copy(title = g.title.ifEmpty { prev.title }, items = mergedItems)
+            }
+        }
+        _customVGroups.value = map.values.toList()
+        saveCustomVGroups()
+    }
+
+    fun addVGroupItem(rawPrefix: String, item: CustomVGroupItem): Boolean {
+        val prefix = normalizeVPrefix(rawPrefix)
+        val content = item.content.trim()
+        if (prefix.isEmpty() || content.isEmpty()) return false
+        val cleanItem = CustomVGroupItem(
+            content = content,
+            label = item.label.trim(),
+            key = item.key.trim().lowercase().filter { it in 'a'..'z' || it in '0'..'9' }.take(12)
+        )
+        val cur = _customVGroups.value
+        val hasGroup = cur.any { it.prefix == prefix }
+        val next = if (hasGroup) {
+            cur.map { g ->
+                if (g.prefix == prefix) {
+                    val deduped = listOf(cleanItem) + g.items.filterNot { it.content == content }
+                    g.copy(items = deduped)
+                } else g
+            }
+        } else {
+            cur + CustomVGroupRecord(prefix = prefix, title = "v$prefix 分组", items = listOf(cleanItem))
+        }
+        _customVGroups.value = next
+        saveCustomVGroups()
+        return true
+    }
+
+    fun removeVGroupItem(rawPrefix: String, content: String) {
+        val prefix = normalizeVPrefix(rawPrefix)
+        _customVGroups.value = _customVGroups.value.map { g ->
+            if (g.prefix == prefix) g.copy(items = g.items.filterNot { it.content == content }) else g
+        }
+        saveCustomVGroups()
+    }
+
+    /**
+     * Matches `subAfterV` (everything after leading `'v'`) against user-defined custom V-mode groups.
+     * Supports both `v<prefix>` (lists all items in group) and `v<prefix><query>` (fast key/label/content filter).
+     */
+    fun searchCustomVByPrefix(subAfterV: String, limit: Int = 24): List<CustomVSearchHit> {
+        val low = subAfterV.trim().lowercase()
+        if (low.isEmpty()) return emptyList()
+        val groups = _customVGroups.value
+        if (groups.isEmpty()) return emptyList()
+
+        // Longest matching prefix first so e.g. `vcy` matches `cy` before `c`
+        val matchedGroups = groups
+            .filter { low.startsWith(it.prefix) }
+            .sortedByDescending { it.prefix.length }
+        if (matchedGroups.isEmpty()) return emptyList()
+
+        val hits = ArrayList<CustomVSearchHit>(limit)
+        for (g in matchedGroups) {
+            val q = low.removePrefix(g.prefix)
+            for ((idx, item) in g.items.withIndex()) {
+                val sc = scoreCustomVItem(item, q, idx)
+                if (sc > 0) {
+                    hits.add(CustomVSearchHit(g.title, g.prefix, item, sc))
+                }
+            }
+        }
+        hits.sortByDescending { it.score }
+        return hits.take(limit)
+    }
+
+    /**
+     * Cross-group fast retrieval fallback when user types `v<key/keyword>` directly without group prefix.
+     */
+    fun searchAllCustomVItems(queryAfterV: String, limit: Int = 20): List<CustomVSearchHit> {
+        val q = queryAfterV.trim().lowercase()
+        val groups = _customVGroups.value
+        if (groups.isEmpty()) return emptyList()
+        val hits = ArrayList<CustomVSearchHit>(limit)
+        for (g in groups) {
+            for ((idx, item) in g.items.withIndex()) {
+                val sc = if (q.isEmpty()) {
+                    500 - idx
+                } else {
+                    val base = scoreCustomVItem(item, q, idx)
+                    if (base > 0) base else if (g.title.lowercase().contains(q)) 200 - idx else 0
+                }
+                if (sc > 0) hits.add(CustomVSearchHit(g.title, g.prefix, item, sc))
+            }
+        }
+        hits.sortByDescending { it.score }
+        return hits.take(limit)
+    }
+
+    private fun scoreCustomVItem(item: CustomVGroupItem, q: String, orderIdx: Int): Int {
+        if (q.isEmpty()) return 1000 - orderIdx
+        val k = item.key.lowercase()
+        val l = item.label.lowercase()
+        val c = item.content.lowercase()
+        return when {
+            k == q -> 2000 - orderIdx
+            k.isNotEmpty() && k.startsWith(q) -> 1600 - orderIdx
+            l == q -> 1500 - orderIdx
+            l.startsWith(q) -> 1200 - orderIdx
+            c.startsWith(q) -> 1000 - orderIdx
+            k.contains(q) || l.contains(q) || c.contains(q) -> 700 - orderIdx
+            else -> 0
+        }
+    }
+
+    fun buildCustomPanelEntries(): List<SymbolEntry> {
+        val out = ArrayList<SymbolEntry>()
+        val seen = HashSet<String>()
+        for (g in _customVGroups.value) {
+            for (item in g.items) {
+                if (seen.add(item.content)) {
+                    val aliases = buildList {
+                        add("v${g.prefix}")
+                        if (item.key.isNotEmpty()) {
+                            add(item.key)
+                            add("v${g.prefix}${item.key}")
+                        }
+                        if (item.label.isNotEmpty()) add(item.label)
+                    }
+                    val displayName = if (item.label.isNotEmpty()) "${g.title}·${item.label}" else g.title
+                    out.add(
+                        SymbolEntry(
+                            symbol = item.content,
+                            name = displayName,
+                            category = SymbolRepository.CAT_CUSTOM,
+                            aliases = aliases
+                        )
+                    )
+                }
+            }
+        }
+        for (sym in _customSymbols.value) {
+            if (seen.add(sym.symbol)) {
+                out.add(
+                    SymbolEntry(
+                        symbol = sym.symbol,
+                        name = sym.name,
+                        category = SymbolRepository.CAT_CUSTOM,
+                        aliases = sym.triggers
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun formatCustomVGroupsTsv(groups: List<CustomVGroupRecord>): String {
+        val sb = StringBuilder()
+        for (g in groups) {
+            if (g.items.isEmpty()) {
+                sb.append(escape(g.prefix)).append('\t')
+                    .append(escape(g.title)).append("\t\t\t\n")
+            } else {
+                for (item in g.items) {
+                    sb.append(escape(g.prefix)).append('\t')
+                        .append(escape(g.title)).append('\t')
+                        .append(escape(item.key)).append('\t')
+                        .append(escape(item.label)).append('\t')
+                        .append(escape(item.content)).append('\n')
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    fun parseCustomVGroupsTsv(raw: String): List<CustomVGroupRecord> {
+        val map = LinkedHashMap<String, Pair<String, MutableList<CustomVGroupItem>>>()
+        for (line in raw.lineSequence()) {
+            if (line.isBlank()) continue
+            val parts = line.split('\t')
+            if (parts.size < 2) continue
+            val prefix = normalizeVPrefix(unescape(parts[0]))
+            if (prefix.isEmpty()) continue
+            val title = unescape(parts[1]).ifEmpty { "v$prefix 分组" }
+            val entry = map.getOrPut(prefix) { title to ArrayList() }
+            val content = parts.getOrNull(4)?.let { unescape(it) }.orEmpty()
+            if (content.isNotEmpty()) {
+                val key = parts.getOrNull(2)?.let { unescape(it) }.orEmpty()
+                val label = parts.getOrNull(3)?.let { unescape(it) }.orEmpty()
+                if (entry.second.none { it.content == content }) {
+                    entry.second.add(CustomVGroupItem(content = content, label = label, key = key))
+                }
+            }
+        }
+        return map.entries.map { (p, pair) -> CustomVGroupRecord(prefix = p, title = pair.first, items = pair.second) }
+    }
+
     internal fun clearInMemoryForTest() {
         appFilesDir = null
         _customKaomojis.value = emptyList()
         _hiddenKaomojis.value = emptySet()
         _customSymbols.value = emptyList()
         _hiddenSymbols.value = emptySet()
+        _customVGroups.value = emptyList()
     }
 
     private fun escape(s: String): String = s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n")

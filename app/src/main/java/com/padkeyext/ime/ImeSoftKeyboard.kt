@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -39,6 +41,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material3.Text
@@ -212,7 +215,11 @@ fun ImeSoftKeyboard(
     onT9Digit: (Char) -> Unit = {},
     onT9SelectSyllable: (String) -> Unit = {},
     onT9Clear: () -> Unit = {},
-    onToggleT9: () -> Unit = {}
+    onToggleT9: () -> Unit = {},
+    onCycleInlineLexiconCategory: () -> Unit = {},
+    onSelectInlineLexiconField: (InlineLexiconField, Int?) -> Unit = { _, _ -> },
+    onSaveInlineLexiconDraft: () -> Unit = {},
+    onCancelInlineLexiconDraft: () -> Unit = {}
 ) {
     val themeSettings by AppPrefs.settings.collectAsState()
     val palette = KeyboardThemePresets.resolve(themeSettings, isSystemInDarkTheme())
@@ -523,6 +530,19 @@ fun ImeSoftKeyboard(
             }
         }
 
+        state.inlineLexiconDraft?.let { draft ->
+            InlineLexiconEditorBar(
+                draft = draft,
+                isCompactPhone = isCompactPhone,
+                palette = palette,
+                onCycleCategory = onCycleInlineLexiconCategory,
+                onSelectField = onSelectInlineLexiconField,
+                onGlideMove = { steps -> onCursorMove(steps, 0) },
+                onSave = onSaveInlineLexiconDraft,
+                onCancel = onCancelInlineLexiconDraft
+            )
+        }
+
         // Top Strip: Cursor 2D trackpad / 2D Selection / Swipe-delete / Candidates + Blue Micro-Trackpad / Recent Clip / Custom Toolbar
         SoftTopBar(
             state = state,
@@ -604,12 +624,27 @@ fun ImeSoftKeyboard(
             onDismiss = onDismiss
         )
 
+        val gridRowGap = if (isFloating) 4.dp else if (isCompactPhone) 5.dp else 6.dp
+        val activeCnLayoutForHeight = themeSettings.effectiveChineseKeyLayout()
+        val numberRowExtraHeight = if (!isFloating && themeSettings.softShowNumberRow && activeCnLayoutForHeight != ChineseKeyLayout.T9_9) {
+            (keyHeight * 0.72f).coerceAtLeast(32.dp) + gridRowGap
+        } else {
+            0.dp
+        }
+        val splitRaiseExtraHeight = if (isSplit && themeSettings.splitVerticalRaiseDp > 0) {
+            (themeSettings.splitVerticalRaiseDp + 5).dp
+        } else {
+            0.dp
+        }
+        val gridAreaHeight = keyHeight * 4 + gridRowGap * 3 + numberRowExtraHeight + splitRaiseExtraHeight
+
         if (isEditPanelOpen) {
             SoftTextEditPanel(
                 isSplit = isSplit,
                 halfWeight = halfWeight,
                 gapWeight = gapWeight,
-                keyHeight = keyHeight,
+                totalHeight = gridAreaHeight,
+                rowGap = gridRowGap,
                 keyGap = keyGap,
                 palette = palette,
                 selecting = isSelectingInEdit,
@@ -621,13 +656,7 @@ fun ImeSoftKeyboard(
                     isSelectingInEdit = false
                 }
             )
-            return@Column
-        }
-
-        val gridRowGap = if (isFloating) 4.dp else if (isCompactPhone) 5.dp else 6.dp
-        val gridAreaHeight = keyHeight * 4 + gridRowGap * 3
-
-        if (isCandidateGridExpanded && state.composingRaw.isNotEmpty() && state.candidates.isNotEmpty()) {
+        } else if (isCandidateGridExpanded && state.composingRaw.isNotEmpty() && state.candidates.isNotEmpty()) {
             ExpandedCandidateGridPanel(
                 candidates = state.candidates,
                 selectedIndex = state.selectedCandidateIndex,
@@ -991,7 +1020,61 @@ fun ImeSoftKeyboard(
                             }
                         }
                     }
-                    Row(
+                    val isSplitAbcEqualWidth = !splitIsT9 && !splitIsCompactAlpha && !is123Page
+                    if (isSplitAbcEqualWidth) {
+                        EqualWidthSplitAbcKeyboard(
+                            halfPct = halfPct,
+                            showExtraMidlineKeys = themeSettings.splitRepeatExtraMidlineKeys,
+                            showNumberRow = themeSettings.softShowNumberRow,
+                            enableSpatialGuard = themeSettings.enableSpatialTouchGuard,
+                            composingRaw = state.composingRaw,
+                            palette = palette,
+                            punct = punctPack,
+                            inputLanguage = state.inputLanguage,
+                            shiftMode = shiftMode,
+                            keyHeight = keyHeight,
+                            keyGap = keyGap,
+                            enableFlick = enableFlick,
+                            enableLongPress = enableLongPressSub,
+                            customFlickMap = themeSettings.softKeyFlickMap,
+                            leftSpaceIsSelectRole = themeSettings.enableSplitSpaceSelect && !themeSettings.splitSpaceSelectOnRight,
+                            rightSpaceIsSelectRole = themeSettings.enableSplitSpaceSelect && themeSettings.splitSpaceSelectOnRight,
+                            langLabel = langLabel,
+                            enterLabel = enterLabel,
+                            onLetterTap = onLetterTap,
+                            onSubSymbol = onSubSymbolInput,
+                            onText = onText,
+                            onShiftTap = onShiftTap,
+                            onShiftLongPress = onShiftLongPress,
+                            onShiftPressedChanged = onShiftPressedChanged,
+                            onBackspace = onTrackedBackspace,
+                            onBackspaceActiveChange = { isBackspaceActive = it },
+                            onBackspaceSwipeSteps = { steps ->
+                                swipeDeleteSteps = steps
+                                onBackspaceSwipePreview(steps)
+                            },
+                            onBackspaceSwipeCommit = { steps ->
+                                swipeDeleteSteps = 0
+                                onBackspaceSwipeCommit(steps)
+                            },
+                            onOpenSymbol = onOpenSymbol,
+                            onEnterVMode = enterVModeAction,
+                            onTo123 = { onSet123Page(true) },
+                            onSpace = onSpace,
+                            onLeftSpaceLongPress = { onSpaceLongPressForSide(0) },
+                            onRightSpaceLongPress = { onSpaceLongPressForSide(1) },
+                            onLeftSpacePressedChanged = { held ->
+                                activeSpaceSide = if (held) 0 else if (activeSpaceSide == 0) -1 else activeSpaceSide
+                            },
+                            onRightSpacePressedChanged = { held ->
+                                activeSpaceSide = if (held) 1 else if (activeSpaceSide == 1) -1 else activeSpaceSide
+                            },
+                            onToggleChineseMode = onToggleChineseMode,
+                            onLangLongPress = onLangLongPress,
+                            onEnter = onEnter,
+                            onLongPressStateChange = { isLongPressActive = it }
+                        )
+                    } else Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.Bottom
                     ) {
@@ -1038,6 +1121,9 @@ fun ImeSoftKeyboard(
                                     punct = punctPack,
                                     keyHeight = keyHeight,
                                     keyGap = keyGap,
+                                    rowGap = 6.dp,
+                                    showNumberRow = themeSettings.softShowNumberRow,
+                                    showLeftSymbolRail = themeSettings.compactLeftSymbolRail,
                                     enableFlick = enableFlick,
                                     enableLongPress = enableLongPressSub,
                                     customFlickMap = themeSettings.softKeyFlickMap,
@@ -1046,6 +1132,7 @@ fun ImeSoftKeyboard(
                                     onKeyTap = { ch -> onChar(ch) },
                                     onSubSymbol = onSubSymbolInput,
                                     onText = onText,
+                                    onPairSymbol = onPairSymbol,
                                     onOpenSymbol = onOpenSymbol,
                                     onEnterVMode = enterVModeAction,
                                     onTo123 = { onSet123Page(true) },
@@ -1191,6 +1278,7 @@ fun ImeSoftKeyboard(
                                     punct = punctPack,
                                     keyHeight = keyHeight,
                                     keyGap = keyGap,
+                                    showNumberRow = themeSettings.softShowNumberRow,
                                     enableFlick = enableFlick,
                                     enableLongPress = enableLongPressSub,
                                     customFlickMap = themeSettings.softKeyFlickMap,
@@ -1309,6 +1397,9 @@ fun ImeSoftKeyboard(
                             }
                         }
                     }
+                    if (themeSettings.splitVerticalRaiseDp > 0) {
+                        Spacer(modifier = Modifier.height(themeSettings.splitVerticalRaiseDp.dp))
+                    }
                 }
             } else {
                 // Full-width layout (phone portrait, merged landscape, or floating one-handed mini)
@@ -1372,6 +1463,7 @@ fun ImeSoftKeyboard(
                             keyHeight = keyHeight,
                             keyGap = keyGap,
                             showNumberRow = themeSettings.softShowNumberRow,
+                            showLeftSymbolRail = themeSettings.compactLeftSymbolRail,
                             customFlickMap = themeSettings.softKeyFlickMap,
                             bottomRowOrder = themeSettings.softBottomRowOrder,
                             bottomRowHidden = themeSettings.softBottomRowHidden,
@@ -1385,6 +1477,7 @@ fun ImeSoftKeyboard(
                             onKeyTap = { ch -> onChar(ch) },
                             onSelectSyllable = onT9SelectSyllable,
                             onText = onText,
+                            onPairSymbol = onPairSymbol,
                             onSubSymbol = onSubSymbolInput,
                             onBackspace = onTrackedBackspace,
                             onBackspaceActiveChange = { isBackspaceActive = it },
@@ -1569,6 +1662,302 @@ fun ImeSoftKeyboard(
 }
 
 @Composable
+private fun InlineLexiconEditorBar(
+    draft: InlineLexiconDraft,
+    isCompactPhone: Boolean,
+    palette: SoftKbPalette,
+    onCycleCategory: () -> Unit,
+    onSelectField: (InlineLexiconField, Int?) -> Unit,
+    onGlideMove: (Int) -> Unit,
+    onSave: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val stepPx = with(density) { 14.dp.toPx() }
+    val latestOnGlide by rememberUpdatedState(onGlideMove)
+
+    @Composable
+    fun FieldBox(
+        field: InlineLexiconField,
+        title: String,
+        value: String,
+        placeholder: String,
+        modifier: Modifier = Modifier
+    ) {
+        val active = draft.activeField == field
+        val shape = RoundedCornerShape(8.dp)
+        var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+        val displayAnnotated = remember(value, active, draft.cursor, palette.keyText, palette.enterBg, palette.subText) {
+            if (value.isEmpty() && !active) {
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = palette.subText.copy(alpha = 0.72f))) {
+                        append(placeholder)
+                    }
+                }
+            } else if (!active) {
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = palette.keyText)) { append(value) }
+                }
+            } else {
+                val pos = draft.cursor.coerceIn(0, value.length)
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = palette.keyText)) {
+                        append(value.substring(0, pos))
+                    }
+                    withStyle(SpanStyle(color = palette.enterBg, fontWeight = FontWeight.ExtraBold)) {
+                        append("|")
+                    }
+                    withStyle(SpanStyle(color = palette.keyText)) {
+                        append(value.substring(pos))
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = modifier
+                .height(34.dp)
+                .clip(shape)
+                .background(if (active) palette.accentBg else palette.keyBg)
+                .border(
+                    width = if (active) 1.5.dp else 0.7.dp,
+                    color = if (active) palette.enterBg else palette.borderColor,
+                    shape = shape
+                )
+                .clickable { onSelectField(field, null) }
+                .padding(horizontal = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(
+                text = title,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (active) palette.enterBg else palette.subText,
+                maxLines = 1,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+            )
+            Text(
+                text = displayAnnotated,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                onTextLayout = { textLayout = it },
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                modifier = Modifier
+                    .weight(1f)
+                    .pointerInput(field, value, active, draft.cursor) {
+                        detectTapGestures { offset ->
+                            val layout = textLayout
+                            val charPos = if (layout != null && value.isNotEmpty()) {
+                                val rawIdx = layout.getOffsetForPosition(offset)
+                                val adjusted = if (active && rawIdx > draft.cursor) rawIdx - 1 else rawIdx
+                                adjusted.coerceIn(0, value.length)
+                            } else {
+                                value.length
+                            }
+                            onSelectField(field, charPos)
+                        }
+                    }
+            )
+        }
+    }
+
+    val barModifier = Modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(10.dp))
+        .background(palette.fnBg.copy(alpha = 0.78f))
+        .border(0.8.dp, palette.enterBg.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+        .pointerInput(stepPx) {
+            awaitPointerEventScope {
+                while (true) {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val downX = down.position.x
+                    val downY = down.position.y
+                    var gliding = false
+                    var accumX = 0f
+                    var lastX = downX
+                    while (true) {
+                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!ch.pressed) break
+                        val dx = ch.position.x - downX
+                        val dy = ch.position.y - downY
+                        if (!gliding && abs(dx) > stepPx && abs(dx) > abs(dy) * 1.6f) {
+                            gliding = true
+                            lastX = ch.position.x
+                            accumX = 0f
+                        }
+                        if (gliding) {
+                            ch.consume()
+                            accumX += ch.position.x - lastX
+                            lastX = ch.position.x
+                            val steps = (accumX / stepPx).toInt()
+                            if (steps != 0) {
+                                accumX -= steps * stepPx
+                                SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
+                                latestOnGlide(steps)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(horizontal = 6.dp, vertical = 4.dp)
+
+    if (isCompactPhone) {
+        Column(modifier = barModifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${draft.category.label}▾",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.accentText,
+                    maxLines = 1,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                    modifier = Modifier
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.accentBg)
+                        .clickable(onClick = onCycleCategory)
+                        .padding(horizontal = 8.dp, vertical = 9.dp)
+                )
+                FieldBox(
+                    field = InlineLexiconField.TRIGGER,
+                    title = "触发",
+                    value = draft.trigger,
+                    placeholder = "拼音编码(逗号分隔)",
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "保存",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.enterText,
+                    maxLines = 1,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                    modifier = Modifier
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.enterBg)
+                        .clickable(onClick = onSave)
+                        .padding(horizontal = 10.dp, vertical = 9.dp)
+                )
+                Text(
+                    text = "✕",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.subText,
+                    maxLines = 1,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                    modifier = Modifier
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.pillBg)
+                        .clickable(onClick = onCancel)
+                        .padding(horizontal = 9.dp, vertical = 9.dp)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FieldBox(
+                    field = InlineLexiconField.BODY,
+                    title = "本体",
+                    value = draft.body,
+                    placeholder = "颜文字/符号/短语",
+                    modifier = Modifier.weight(1.25f)
+                )
+                FieldBox(
+                    field = InlineLexiconField.NOTE,
+                    title = "备注",
+                    value = draft.note,
+                    placeholder = "名称备注",
+                    modifier = Modifier.weight(0.85f)
+                )
+            }
+        }
+    } else {
+        Row(
+            modifier = barModifier,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "分类:${draft.category.label}▾",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = palette.accentText,
+                maxLines = 1,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.accentBg)
+                    .clickable(onClick = onCycleCategory)
+                    .padding(horizontal = 9.dp, vertical = 9.dp)
+            )
+            FieldBox(
+                field = InlineLexiconField.TRIGGER,
+                title = "触发",
+                value = draft.trigger,
+                placeholder = "编码(如 kuku, ku)",
+                modifier = Modifier.weight(0.95f)
+            )
+            FieldBox(
+                field = InlineLexiconField.BODY,
+                title = "本体",
+                value = draft.body,
+                placeholder = "颜文字 / 符号 / 短语本体",
+                modifier = Modifier.weight(1.35f)
+            )
+            FieldBox(
+                field = InlineLexiconField.NOTE,
+                title = "备注",
+                value = draft.note,
+                placeholder = "说明名称",
+                modifier = Modifier.weight(0.85f)
+            )
+            Text(
+                text = "保存同步",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = palette.enterText,
+                maxLines = 1,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.enterBg)
+                    .clickable(onClick = onSave)
+                    .padding(horizontal = 11.dp, vertical = 9.dp)
+            )
+            Text(
+                text = "取消",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.subText,
+                maxLines = 1,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.pillBg)
+                    .clickable(onClick = onCancel)
+                    .padding(horizontal = 9.dp, vertical = 9.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun ChemQuickOpsStrip(
     palette: SoftKbPalette,
     onInsert: (String) -> Unit,
@@ -1641,15 +2030,19 @@ private fun VModeQuickStrip(
     palette: SoftKbPalette,
     onSelectPrefix: (String) -> Unit
 ) {
-    val modes = remember {
-        listOf(
-            "颜文字" to "vy",
-            "表情" to "vb",
-            "化学式" to "vc",
-            "符号" to "vf",
-            "日期" to "vrq",
-            "时间" to "vsj"
-        )
+    val customGroups by com.padkeyext.data.symbol.CustomLexiconStore.customVGroups.collectAsState()
+    val modes = remember(customGroups) {
+        buildList {
+            add("颜文字" to "vy")
+            add("表情" to "vb")
+            add("化学式" to "vc")
+            add("符号" to "vf")
+            add("日期" to "vrq")
+            add("时间" to "vsj")
+            for (g in customGroups) {
+                add(g.title to "v${g.prefix}")
+            }
+        }
     }
     LazyRow(
         modifier = Modifier
@@ -3020,7 +3413,8 @@ private fun SoftTextEditPanel(
     isSplit: Boolean,
     halfWeight: Float,
     gapWeight: Float,
-    keyHeight: Dp,
+    totalHeight: Dp,
+    rowGap: Dp,
     keyGap: Dp,
     palette: SoftKbPalette,
     selecting: Boolean,
@@ -3029,60 +3423,68 @@ private fun SoftTextEditPanel(
     onBackspace: () -> Unit,
     onClose: () -> Unit
 ) {
+    val editKeyHeight = ((totalHeight - rowGap * 2) / 3f).coerceAtLeast(42.dp)
     val navCluster: @Composable () -> Unit = {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(rowGap)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-                SoftKeyCap("行首", keyHeight, 1f, palette, SoftKeyKind.FN, onTap = { onEditAction(SoftEditAction.HOME) })
-                SoftKeyCap("↑", keyHeight, 1.2f, palette, SoftKeyKind.CHAR, onTap = { onEditAction(SoftEditAction.UP) })
-                SoftKeyCap("行尾", keyHeight, 1f, palette, SoftKeyKind.FN, onTap = { onEditAction(SoftEditAction.END) })
+                SoftKeyCap("行首", editKeyHeight, 1f, palette, SoftKeyKind.FN, onTap = { onEditAction(SoftEditAction.HOME) })
+                SoftKeyCap("↑", editKeyHeight, 1.2f, palette, SoftKeyKind.CHAR, repeatOnHold = true, onTap = { onEditAction(SoftEditAction.UP) })
+                SoftKeyCap("行尾", editKeyHeight, 1f, palette, SoftKeyKind.FN, onTap = { onEditAction(SoftEditAction.END) })
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-                SoftKeyCap("←", keyHeight, 1f, palette, SoftKeyKind.CHAR, onTap = { onEditAction(SoftEditAction.LEFT) })
+                SoftKeyCap("←", editKeyHeight, 1f, palette, SoftKeyKind.CHAR, repeatOnHold = true, onTap = { onEditAction(SoftEditAction.LEFT) })
                 SoftKeyCap(
                     label = if (selecting) "选择中" else "选择",
-                    height = keyHeight,
+                    height = editKeyHeight,
                     weight = 1.2f,
                     palette = palette,
                     kind = if (selecting) SoftKeyKind.ENTER else SoftKeyKind.FN,
                     onTap = onToggleSelecting
                 )
-                SoftKeyCap("→", keyHeight, 1f, palette, SoftKeyKind.CHAR, onTap = { onEditAction(SoftEditAction.RIGHT) })
+                SoftKeyCap("→", editKeyHeight, 1f, palette, SoftKeyKind.CHAR, repeatOnHold = true, onTap = { onEditAction(SoftEditAction.RIGHT) })
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-                SoftKeyCap("全选", keyHeight, 1f, palette, SoftKeyKind.FN, onTap = { onEditAction(SoftEditAction.SELECT_ALL) })
-                SoftKeyCap("↓", keyHeight, 1.2f, palette, SoftKeyKind.CHAR, onTap = { onEditAction(SoftEditAction.DOWN) })
-                SoftKeyCap("返回", keyHeight, 1f, palette, SoftKeyKind.FN, onTap = onClose)
+                SoftKeyCap("全选", editKeyHeight, 1f, palette, SoftKeyKind.FN, onTap = { onEditAction(SoftEditAction.SELECT_ALL) })
+                SoftKeyCap("↓", editKeyHeight, 1.2f, palette, SoftKeyKind.CHAR, repeatOnHold = true, onTap = { onEditAction(SoftEditAction.DOWN) })
+                SoftKeyCap("返回", editKeyHeight, 1f, palette, SoftKeyKind.FN, onTap = onClose)
             }
         }
     }
 
     val actionCluster: @Composable () -> Unit = {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(rowGap)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-                SoftKeyCap("复制", keyHeight, 1f, palette, SoftKeyKind.CHAR, onTap = { onEditAction(SoftEditAction.COPY) })
-                SoftKeyCap("剪切", keyHeight, 1f, palette, SoftKeyKind.CHAR, onTap = { onEditAction(SoftEditAction.CUT) })
+                SoftKeyCap("复制", editKeyHeight, 1f, palette, SoftKeyKind.CHAR, onTap = { onEditAction(SoftEditAction.COPY) })
+                SoftKeyCap("剪切", editKeyHeight, 1f, palette, SoftKeyKind.CHAR, onTap = { onEditAction(SoftEditAction.CUT) })
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-                SoftKeyCap("粘贴", keyHeight, 1f, palette, SoftKeyKind.CHAR, onTap = { onEditAction(SoftEditAction.PASTE) })
-                SoftKeyCap("↶ 撤销", keyHeight, 1f, palette, SoftKeyKind.FN, onTap = { onEditAction(SoftEditAction.UNDO) })
+                SoftKeyCap("粘贴", editKeyHeight, 1f, palette, SoftKeyKind.CHAR, onTap = { onEditAction(SoftEditAction.PASTE) })
+                SoftKeyCap("↶ 撤销", editKeyHeight, 1f, palette, SoftKeyKind.FN, onTap = { onEditAction(SoftEditAction.UNDO) })
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-                SoftKeyCap("⌫ 删除", keyHeight, 1f, palette, SoftKeyKind.FN, onTap = onBackspace)
-                SoftKeyCap("完成", keyHeight, 1f, palette, SoftKeyKind.ENTER, onTap = onClose)
+                SoftKeyCap("⌫ 删除", editKeyHeight, 1f, palette, SoftKeyKind.FN, repeatOnHold = true, onTap = onBackspace)
+                SoftKeyCap("完成", editKeyHeight, 1f, palette, SoftKeyKind.ENTER, onTap = onClose)
             }
         }
     }
 
-    if (isSplit) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-            Box(Modifier.weight(halfWeight)) { navCluster() }
-            Spacer(Modifier.weight(gapWeight))
-            Box(Modifier.weight(halfWeight)) { actionCluster() }
-        }
-    } else {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.weight(1.15f)) { navCluster() }
-            Box(Modifier.weight(0.85f)) { actionCluster() }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(totalHeight),
+        contentAlignment = Alignment.Center
+    ) {
+        if (isSplit) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(halfWeight)) { navCluster() }
+                Spacer(Modifier.weight(gapWeight))
+                Box(Modifier.weight(halfWeight)) { actionCluster() }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1.15f)) { navCluster() }
+                Box(Modifier.weight(0.85f)) { actionCluster() }
+            }
         }
     }
 }
@@ -3107,6 +3509,392 @@ private fun SoftToolbarPill(
             .clickable(onClick = onClick)
             .padding(horizontal = 9.dp, vertical = 6.dp)
     )
+}
+
+/**
+ * Anchor-preserving equal-width 5-5-5 split QWERTY keyboard with optional inward-growing
+ * duplicate midline keys (`Y` on left R1, `T` on right R1, `B` on left R3).
+ *
+ * Key ergonomics guarantee:
+ * - Every letter key across Rows 1, 2, 3 on BOTH wings shares ONE canonical physical width `keyUnit`.
+ * - Outer screen edges are strictly anchored (`Q / Shift` flush left, `P / Backspace` flush right),
+ *   preserving authentic diagonal QWERTY stagger (`Q-A-Z`, `W-S-X`, `U-J-M`, `I-K`, `O-L`).
+ * - Extra duplicate midline keys grow *inward* into the center gap with the exact same width `keyUnit`,
+ *   so toggling them NEVER compresses or shifts a single core key.
+ */
+@Composable
+private fun EqualWidthSplitAbcKeyboard(
+    halfPct: Int,
+    showExtraMidlineKeys: Boolean,
+    showNumberRow: Boolean = false,
+    enableSpatialGuard: Boolean,
+    composingRaw: String,
+    palette: SoftKbPalette,
+    punct: SoftPunctPack,
+    inputLanguage: InputLanguage,
+    shiftMode: SoftShiftMode,
+    keyHeight: Dp,
+    keyGap: Dp,
+    enableFlick: Boolean,
+    enableLongPress: Boolean,
+    customFlickMap: Map<String, String>,
+    leftSpaceIsSelectRole: Boolean,
+    rightSpaceIsSelectRole: Boolean,
+    langLabel: String,
+    enterLabel: String,
+    onLetterTap: (Char) -> Unit,
+    onSubSymbol: (String, Boolean) -> Unit,
+    onText: (String) -> Unit,
+    onShiftTap: () -> Unit,
+    onShiftLongPress: () -> Unit,
+    onShiftPressedChanged: (Boolean) -> Unit,
+    onBackspace: () -> Unit,
+    onBackspaceActiveChange: (Boolean) -> Unit,
+    onBackspaceSwipeSteps: (Int) -> Unit,
+    onBackspaceSwipeCommit: (Int) -> Unit,
+    onOpenSymbol: () -> Unit,
+    onEnterVMode: () -> Unit,
+    onTo123: () -> Unit,
+    onSpace: () -> Unit,
+    onLeftSpaceLongPress: () -> Unit,
+    onRightSpaceLongPress: () -> Unit,
+    onLeftSpacePressedChanged: (Boolean) -> Unit,
+    onRightSpacePressedChanged: (Boolean) -> Unit,
+    onToggleChineseMode: () -> Unit,
+    onLangLongPress: () -> Unit,
+    onEnter: () -> Unit,
+    onLongPressStateChange: (Boolean) -> Unit
+) {
+    val isUpper = inputLanguage == InputLanguage.CHINESE || shiftMode != SoftShiftMode.OFF
+    val shiftIcon = when (shiftMode) {
+        SoftShiftMode.OFF -> "⇧"
+        SoftShiftMode.SINGLE -> "⬆"
+        SoftShiftMode.LOCKED -> "⇪"
+    }
+    val isCnPinyin = inputLanguage == InputLanguage.CHINESE
+    val latestComposing by rememberUpdatedState(composingRaw)
+
+    fun guardedTap(ch: Char, posture: TouchPosture, tx: Float, ty: Float, w: Int, h: Int) {
+        val resolved = SoftTouchSpatialGuard.resolveLetterTap(
+            tappedChar = ch,
+            tapX = tx,
+            tapY = ty,
+            keyWidthPx = w,
+            keyHeightPx = h,
+            posture = posture,
+            composingRaw = latestComposing,
+            isChinesePinyinMode = isCnPinyin,
+            enabled = enableSpatialGuard
+        )
+        onLetterTap(resolved)
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .systemGestureExclusion()
+    ) {
+        val totalW = maxWidth
+        val coreWingW = (totalW * (halfPct / 100f)).coerceAtMost(totalW * 0.44f)
+        val keyUnit = ((coreWingW - keyGap * 4) / 5f).coerceAtLeast(32.dp)
+        val centerGap = (totalW - coreWingW * 2).coerceAtLeast(0.dp)
+        val canFitExtra = showExtraMidlineKeys && centerGap >= (keyUnit * 2 + keyGap * 4 + 14.dp)
+        val staggerIndent = keyUnit * 0.40f
+        val modKeyW = (coreWingW - keyUnit * 4 - keyGap * 4).coerceAtLeast(keyUnit * 1.15f)
+        val leftR1 = if (canFitExtra) {
+            listOf('q' to "1", 'w' to "2", 'e' to "3", 'r' to "4", 't' to "5", 'y' to "6")
+        } else {
+            listOf('q' to "1", 'w' to "2", 'e' to "3", 'r' to "4", 't' to "5")
+        }
+        val rightR1 = if (canFitExtra) {
+            listOf('t' to "5", 'y' to "6", 'u' to "7", 'i' to "8", 'o' to "9", 'p' to "0")
+        } else {
+            listOf('y' to "6", 'u' to "7", 'i' to "8", 'o' to "9", 'p' to "0")
+        }
+        val leftR3 = if (canFitExtra) {
+            listOf('z', 'x', 'c', 'v', 'b')
+        } else {
+            listOf('z', 'x', 'c', 'v')
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (showNumberRow) {
+                val numRowH = (keyHeight * 0.72f).coerceAtLeast(32.dp)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+                        listOf("1", "2", "3", "4", "5").forEach { d ->
+                            SoftKeyCap(
+                                label = d,
+                                height = numRowH,
+                                weight = 1f,
+                                fixedWidth = keyUnit,
+                                kind = SoftKeyKind.CHAR,
+                                palette = palette,
+                                onTap = { onText(d) }
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+                        listOf("6", "7", "8", "9", "0").forEach { d ->
+                            SoftKeyCap(
+                                label = d,
+                                height = numRowH,
+                                weight = 1f,
+                                fixedWidth = keyUnit,
+                                kind = SoftKeyKind.CHAR,
+                                palette = palette,
+                                onTap = { onText(d) }
+                            )
+                        }
+                    }
+                }
+            }
+            // Row 1: Outer-anchored 5-key core + optional inward-growing Y (left) / T (right)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+                    leftR1.forEach { (ch, defSub) ->
+                        val sub = resolveSoftSub(ch.toString(), defSub, customFlickMap)
+                        SoftKeyCap(
+                            label = if (isUpper) ch.uppercaseChar().toString() else ch.toString(),
+                            subTop = formatSubLabelDisplay(sub),
+                            height = keyHeight,
+                            weight = 1f,
+                            fixedWidth = keyUnit,
+                            palette = palette,
+                            enableFlickUp = enableFlick && sub.isNotEmpty(),
+                            onTap = { onLetterTap(ch) },
+                            onTapWithCoords = { tx, ty, w, h -> guardedTap(ch, TouchPosture.TABLET_SPLIT_LEFT, tx, ty, w, h) },
+                            onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
+                            onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
+                            onLongPressStateChange = onLongPressStateChange
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+                    rightR1.forEach { (ch, defSub) ->
+                        val sub = resolveSoftSub(ch.toString(), defSub, customFlickMap)
+                        SoftKeyCap(
+                            label = if (isUpper) ch.uppercaseChar().toString() else ch.toString(),
+                            subTop = formatSubLabelDisplay(sub),
+                            height = keyHeight,
+                            weight = 1f,
+                            fixedWidth = keyUnit,
+                            palette = palette,
+                            enableFlickUp = enableFlick && sub.isNotEmpty(),
+                            onTap = { onLetterTap(ch) },
+                            onTapWithCoords = { tx, ty, w, h -> guardedTap(ch, TouchPosture.TABLET_SPLIT_RIGHT, tx, ty, w, h) },
+                            onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
+                            onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
+                            onLongPressStateChange = onLongPressStateChange
+                        )
+                    }
+                }
+            }
+
+            // Row 2: Authentic QWERTY stagger (0.40U outer indent) + identical keyUnit width
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(
+                    modifier = Modifier.padding(start = staggerIndent),
+                    horizontalArrangement = Arrangement.spacedBy(keyGap)
+                ) {
+                    listOf('a', 's', 'd', 'f', 'g').forEachIndexed { idx, ch ->
+                        val sub = resolveSoftSub(ch.toString(), punct.abcR2[idx], customFlickMap)
+                        SoftKeyCap(
+                            label = if (isUpper) ch.uppercaseChar().toString() else ch.toString(),
+                            subTop = formatSubLabelDisplay(sub),
+                            height = keyHeight,
+                            weight = 1f,
+                            fixedWidth = keyUnit,
+                            palette = palette,
+                            enableFlickUp = enableFlick && sub.isNotEmpty(),
+                            onTap = { onLetterTap(ch) },
+                            onTapWithCoords = { tx, ty, w, h -> guardedTap(ch, TouchPosture.TABLET_SPLIT_LEFT, tx, ty, w, h) },
+                            onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
+                            onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
+                            onLongPressStateChange = onLongPressStateChange
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.padding(end = staggerIndent),
+                    horizontalArrangement = Arrangement.spacedBy(keyGap)
+                ) {
+                    listOf('g', 'h', 'j', 'k', 'l').forEachIndexed { idx, ch ->
+                        val sub = resolveSoftSub(ch.toString(), punct.abcR2[idx + 4], customFlickMap)
+                        SoftKeyCap(
+                            label = if (isUpper) ch.uppercaseChar().toString() else ch.toString(),
+                            subTop = formatSubLabelDisplay(sub),
+                            height = keyHeight,
+                            weight = 1f,
+                            fixedWidth = keyUnit,
+                            palette = palette,
+                            enableFlickUp = enableFlick && sub.isNotEmpty(),
+                            onTap = { onLetterTap(ch) },
+                            onTapWithCoords = { tx, ty, w, h -> guardedTap(ch, TouchPosture.TABLET_SPLIT_RIGHT, tx, ty, w, h) },
+                            onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
+                            onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
+                            onLongPressStateChange = onLongPressStateChange
+                        )
+                    }
+                }
+            }
+
+            // Row 3: Wide Shift + Z X C V (+ optional inward B) | V B N M + Wide Backspace
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+                    SoftKeyCap(
+                        label = shiftIcon,
+                        height = keyHeight,
+                        weight = 1f,
+                        fixedWidth = modKeyW,
+                        kind = if (shiftMode != SoftShiftMode.OFF) SoftKeyKind.ENTER else SoftKeyKind.FN,
+                        palette = palette,
+                        onTap = onShiftTap,
+                        onLongPress = onShiftLongPress,
+                        onLongPressStateChange = onLongPressStateChange,
+                        onPressedChanged = onShiftPressedChanged
+                    )
+                    leftR3.forEachIndexed { idx, ch ->
+                        val sub = resolveSoftSub(ch.toString(), punct.abcR3[idx], customFlickMap)
+                        SoftKeyCap(
+                            label = if (isUpper) ch.uppercaseChar().toString() else ch.toString(),
+                            subTop = formatSubLabelDisplay(sub),
+                            height = keyHeight,
+                            weight = 1f,
+                            fixedWidth = keyUnit,
+                            palette = palette,
+                            enableFlickUp = enableFlick && sub.isNotEmpty(),
+                            onTap = { onLetterTap(ch) },
+                            onTapWithCoords = { tx, ty, w, h -> guardedTap(ch, TouchPosture.TABLET_SPLIT_LEFT, tx, ty, w, h) },
+                            onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
+                            onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
+                            onLongPressStateChange = onLongPressStateChange
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+                    listOf('v', 'b', 'n', 'm').forEachIndexed { idx, ch ->
+                        val sub = resolveSoftSub(ch.toString(), punct.abcR3[idx + 3], customFlickMap)
+                        SoftKeyCap(
+                            label = if (isUpper) ch.uppercaseChar().toString() else ch.toString(),
+                            subTop = formatSubLabelDisplay(sub),
+                            height = keyHeight,
+                            weight = 1f,
+                            fixedWidth = keyUnit,
+                            palette = palette,
+                            enableFlickUp = enableFlick && sub.isNotEmpty(),
+                            onTap = { onLetterTap(ch) },
+                            onTapWithCoords = { tx, ty, w, h -> guardedTap(ch, TouchPosture.TABLET_SPLIT_RIGHT, tx, ty, w, h) },
+                            onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
+                            onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
+                            onLongPressStateChange = onLongPressStateChange
+                        )
+                    }
+                    SoftBackspaceKey(
+                        height = keyHeight,
+                        weight = 1f,
+                        fixedWidth = modKeyW,
+                        palette = palette,
+                        onBackspace = onBackspace,
+                        onActiveChange = onBackspaceActiveChange,
+                        onSwipeSteps = onBackspaceSwipeSteps,
+                        onSwipeCommit = onBackspaceSwipeCommit
+                    )
+                }
+            }
+
+            // Row 4: Bottom action wings cleanly aligned to coreWingW
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(modifier = Modifier.width(coreWingW), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+                    val commaSub = resolveSoftSub(",", punct.commaSub, customFlickMap)
+                    SoftKeyCap(
+                        label = "符",
+                        subTop = if (inputLanguage == InputLanguage.CHINESE) "V" else "",
+                        height = keyHeight,
+                        weight = 1f,
+                        kind = SoftKeyKind.FN,
+                        palette = palette,
+                        onTap = onOpenSymbol,
+                        onLongPress = if (inputLanguage == InputLanguage.CHINESE) onEnterVMode else null,
+                        onLongPressStateChange = onLongPressStateChange
+                    )
+                    SoftKeyCap("123", height = keyHeight, weight = 1.1f, kind = SoftKeyKind.FN, palette = palette, onTap = onTo123)
+                    SoftKeyCap(
+                        label = punct.comma,
+                        subTop = formatSubLabelDisplay(commaSub),
+                        height = keyHeight,
+                        weight = 0.9f,
+                        palette = palette,
+                        enableFlickUp = enableFlick && commaSub.isNotEmpty(),
+                        onTap = { onText(punct.comma) },
+                        onLongPress = if (enableLongPress && commaSub.isNotEmpty()) ({ onSubSymbol(commaSub, false) }) else null,
+                        onFlickUp = if (commaSub.isNotEmpty()) ({ onSubSymbol(commaSub, true) }) else null,
+                        onLongPressStateChange = onLongPressStateChange
+                    )
+                    SoftKeyCap(
+                        label = if (inputLanguage == InputLanguage.ENGLISH) "space" else "空格",
+                        subBottom = if (leftSpaceIsSelectRole) "滑选区" else "",
+                        height = keyHeight,
+                        weight = 2.6f,
+                        palette = palette,
+                        isSpaceKey = true,
+                        longPressMs = 260L,
+                        onTap = onSpace,
+                        onLongPress = onLeftSpaceLongPress,
+                        onPressedChanged = onLeftSpacePressedChanged
+                    )
+                }
+                Row(modifier = Modifier.width(coreWingW), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+                    val periodSub = resolveSoftSub(".", punct.periodSub, customFlickMap)
+                    SoftKeyCap(
+                        label = if (inputLanguage == InputLanguage.ENGLISH) "space" else "空格",
+                        subBottom = if (rightSpaceIsSelectRole) "滑选区" else "",
+                        height = keyHeight,
+                        weight = 2.4f,
+                        palette = palette,
+                        isSpaceKey = true,
+                        longPressMs = 260L,
+                        onTap = onSpace,
+                        onLongPress = onRightSpaceLongPress,
+                        onPressedChanged = onRightSpacePressedChanged
+                    )
+                    SoftKeyCap(
+                        label = punct.period,
+                        subTop = formatSubLabelDisplay(periodSub),
+                        height = keyHeight,
+                        weight = 0.9f,
+                        palette = palette,
+                        enableFlickUp = enableFlick && periodSub.isNotEmpty(),
+                        onTap = { onText(punct.period) },
+                        onLongPress = if (enableLongPress && periodSub.isNotEmpty()) ({ onSubSymbol(periodSub, false) }) else null,
+                        onFlickUp = if (periodSub.isNotEmpty()) ({ onSubSymbol(periodSub, true) }) else null,
+                        onLongPressStateChange = onLongPressStateChange
+                    )
+                    SoftKeyCap(
+                        label = langLabel,
+                        height = keyHeight,
+                        weight = 1.05f,
+                        kind = SoftKeyKind.FN,
+                        palette = palette,
+                        onTap = onToggleChineseMode,
+                        onLongPress = onLangLongPress,
+                        onLongPressStateChange = onLongPressStateChange
+                    )
+                    SoftKeyCap(
+                        label = enterLabel,
+                        height = keyHeight,
+                        weight = 1.25f,
+                        kind = SoftKeyKind.ENTER,
+                        palette = palette,
+                        onTap = onEnter
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -3406,6 +4194,9 @@ private fun SplitCompactAlphaLeftHalf(
     punct: SoftPunctPack,
     keyHeight: Dp,
     keyGap: Dp,
+    rowGap: Dp = 6.dp,
+    showNumberRow: Boolean = false,
+    showLeftSymbolRail: Boolean = true,
     enableFlick: Boolean,
     enableLongPress: Boolean = true,
     customFlickMap: Map<String, String> = emptyMap(),
@@ -3414,6 +4205,7 @@ private fun SplitCompactAlphaLeftHalf(
     onKeyTap: (Char) -> Unit,
     onSubSymbol: (String, Boolean) -> Unit,
     onText: (String) -> Unit,
+    onPairSymbol: (String) -> Unit = onText,
     onOpenSymbol: () -> Unit,
     onEnterVMode: () -> Unit = {},
     onTo123: () -> Unit,
@@ -3427,65 +4219,124 @@ private fun SplitCompactAlphaLeftHalf(
     val leftRow2 = if (layout == ChineseKeyLayout.COMPACT_14) rows[1].take(3) else rows[1].take(4)
     val leftRow3 = if (layout == ChineseKeyLayout.COMPACT_14) rows[2].take(3) else rows[2].take(3)
 
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-        leftRow1.forEach { spec ->
-            val sub = resolveSoftSub(spec.keyChar.toString(), spec.defaultSub, customFlickMap)
-            SoftKeyCap(
-                label = spec.label,
-                subTop = formatSubLabelDisplay(sub),
-                height = keyHeight,
-                weight = 1f,
-                palette = palette,
-                enableFlickUp = enableFlick && sub.isNotEmpty(),
-                onTap = { onKeyTap(spec.keyChar) },
-                onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
-                onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
-                onLongPressStateChange = onLongPressStateChange
-            )
+    if (showNumberRow) {
+        val numRowH = (keyHeight * 0.72f).coerceAtLeast(32.dp)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+            listOf("1", "2", "3", "4", "5").forEach { d ->
+                SoftKeyCap(label = d, height = numRowH, weight = 1f, palette = palette, onTap = { onText(d) })
+            }
         }
     }
 
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-        leftRow2.forEach { spec ->
-            val sub = resolveSoftSub(spec.keyChar.toString(), spec.defaultSub, customFlickMap)
-            SoftKeyCap(
-                label = spec.label,
-                subTop = formatSubLabelDisplay(sub),
-                height = keyHeight,
-                weight = 1f,
-                palette = palette,
-                enableFlickUp = enableFlick && sub.isNotEmpty(),
-                onTap = { onKeyTap(spec.keyChar) },
-                onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
-                onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
-                onLongPressStateChange = onLongPressStateChange
-            )
-        }
+    val compactRailSymbols = remember {
+        listOf("，", "。", "？", "！", "、", "：", "；", "……", "（）", "“”", "《》", "【】", "@", "#", "-", "/", "~")
     }
+    val threeRowsHeight = keyHeight * 3 + rowGap * 2
 
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-        SoftKeyCap(
-            label = if (composingRaw.isNotEmpty()) "分词" else punct.comma,
-            height = keyHeight,
-            weight = 0.95f,
-            kind = SoftKeyKind.FN,
-            palette = palette,
-            onTap = { if (composingRaw.isNotEmpty()) onKeyTap('\'') else onText(punct.comma) }
-        )
-        leftRow3.forEach { spec ->
-            val sub = resolveSoftSub(spec.keyChar.toString(), spec.defaultSub, customFlickMap)
-            SoftKeyCap(
-                label = spec.label,
-                subTop = formatSubLabelDisplay(sub),
-                height = keyHeight,
-                weight = 1f,
-                palette = palette,
-                enableFlickUp = enableFlick && sub.isNotEmpty(),
-                onTap = { onKeyTap(spec.keyChar) },
-                onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
-                onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
-                onLongPressStateChange = onLongPressStateChange
-            )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(keyGap),
+        verticalAlignment = Alignment.Top
+    ) {
+        if (showLeftSymbolRail) {
+            LazyColumn(
+                modifier = Modifier
+                    .width(38.dp)
+                    .height(threeRowsHeight)
+                    .clip(RoundedCornerShape(palette.keyCornerDp))
+                    .background(palette.fnBg.copy(alpha = 0.85f)),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                items(compactRailSymbols) { sym ->
+                    val isPair = sym.length == 2 && sym != "……"
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp)
+                            .clickable {
+                                if (isPair) onPairSymbol(sym) else onText(sym)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = sym,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.fnText,
+                            maxLines = 1,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                        )
+                    }
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(rowGap)
+        ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+                leftRow1.forEach { spec ->
+                    val sub = resolveSoftSub(spec.keyChar.toString(), spec.defaultSub, customFlickMap)
+                    SoftKeyCap(
+                        label = spec.label,
+                        subTop = formatSubLabelDisplay(sub),
+                        height = keyHeight,
+                        weight = 1f,
+                        palette = palette,
+                        enableFlickUp = enableFlick && sub.isNotEmpty(),
+                        onTap = { onKeyTap(spec.keyChar) },
+                        onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
+                        onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
+                        onLongPressStateChange = onLongPressStateChange
+                    )
+                }
+            }
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+                leftRow2.forEach { spec ->
+                    val sub = resolveSoftSub(spec.keyChar.toString(), spec.defaultSub, customFlickMap)
+                    SoftKeyCap(
+                        label = spec.label,
+                        subTop = formatSubLabelDisplay(sub),
+                        height = keyHeight,
+                        weight = 1f,
+                        palette = palette,
+                        enableFlickUp = enableFlick && sub.isNotEmpty(),
+                        onTap = { onKeyTap(spec.keyChar) },
+                        onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
+                        onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
+                        onLongPressStateChange = onLongPressStateChange
+                    )
+                }
+            }
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+                SoftKeyCap(
+                    label = if (composingRaw.isNotEmpty()) "分词" else punct.comma,
+                    height = keyHeight,
+                    weight = 0.95f,
+                    kind = SoftKeyKind.FN,
+                    palette = palette,
+                    onTap = { if (composingRaw.isNotEmpty()) onKeyTap('\'') else onText(punct.comma) }
+                )
+                leftRow3.forEach { spec ->
+                    val sub = resolveSoftSub(spec.keyChar.toString(), spec.defaultSub, customFlickMap)
+                    SoftKeyCap(
+                        label = spec.label,
+                        subTop = formatSubLabelDisplay(sub),
+                        height = keyHeight,
+                        weight = 1f,
+                        palette = palette,
+                        enableFlickUp = enableFlick && sub.isNotEmpty(),
+                        onTap = { onKeyTap(spec.keyChar) },
+                        onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
+                        onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
+                        onLongPressStateChange = onLongPressStateChange
+                    )
+                }
+            }
         }
     }
 
@@ -3542,6 +4393,7 @@ private fun SplitCompactAlphaRightHalf(
     punct: SoftPunctPack,
     keyHeight: Dp,
     keyGap: Dp,
+    showNumberRow: Boolean = false,
     enableFlick: Boolean,
     enableLongPress: Boolean = true,
     customFlickMap: Map<String, String> = emptyMap(),
@@ -3567,6 +4419,15 @@ private fun SplitCompactAlphaRightHalf(
     val rightRow1 = if (layout == ChineseKeyLayout.COMPACT_14) rows[0].drop(2) else rows[0].drop(2)
     val rightRow2 = if (layout == ChineseKeyLayout.COMPACT_14) rows[1].drop(2) else rows[1].drop(2)
     val rightRow3 = if (layout == ChineseKeyLayout.COMPACT_14) rows[2].drop(1) else rows[2].drop(2)
+
+    if (showNumberRow) {
+        val numRowH = (keyHeight * 0.72f).coerceAtLeast(32.dp)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+            listOf("6", "7", "8", "9", "0").forEach { d ->
+                SoftKeyCap(label = d, height = numRowH, weight = 1f, palette = palette, onTap = { onText(d) })
+            }
+        }
+    }
 
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
         rightRow1.forEach { spec ->
@@ -4063,14 +4924,20 @@ private fun Split123NumpadHalf(
         SoftKeyCap("1", height = keyHeight, weight = 1f, palette = palette, onTap = { onText("1") })
         SoftKeyCap("2", height = keyHeight, weight = 1f, palette = palette, onTap = { onText("2") })
         SoftKeyCap("3", height = keyHeight, weight = 1f, palette = palette, onTap = { onText("3") })
-        SoftKeyCap("×", height = keyHeight, weight = 1f, kind = SoftKeyKind.FN, palette = palette, onTap = { onText("×") })
+        Row(modifier = Modifier.weight(1.35f), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            SoftKeyCap("×", height = keyHeight, weight = 1f, kind = SoftKeyKind.FN, palette = palette, onTap = { onText("×") })
+            SoftKeyCap("*", height = keyHeight, weight = 1f, kind = SoftKeyKind.FN, palette = palette, onTap = { onText("*") })
+        }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
         SoftKeyCap("-", height = keyHeight, weight = 1f, kind = SoftKeyKind.FN, palette = palette, onTap = { onText("-") })
         SoftKeyCap("4", height = keyHeight, weight = 1f, palette = palette, onTap = { onText("4") })
         SoftKeyCap("5", height = keyHeight, weight = 1f, palette = palette, onTap = { onText("5") })
         SoftKeyCap("6", height = keyHeight, weight = 1f, palette = palette, onTap = { onText("6") })
-        SoftKeyCap("÷", height = keyHeight, weight = 1f, kind = SoftKeyKind.FN, palette = palette, onTap = { onText("÷") })
+        Row(modifier = Modifier.weight(1.35f), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            SoftKeyCap("÷", height = keyHeight, weight = 1f, kind = SoftKeyKind.FN, palette = palette, onTap = { onText("÷") })
+            SoftKeyCap("/", height = keyHeight, weight = 1f, kind = SoftKeyKind.FN, palette = palette, onTap = { onText("/") })
+        }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
         SoftKeyCap("=", height = keyHeight, weight = 1f, kind = SoftKeyKind.FN, palette = palette, onTap = { onText("=") })
@@ -4079,7 +4946,7 @@ private fun Split123NumpadHalf(
         SoftKeyCap("9", height = keyHeight, weight = 1f, palette = palette, onTap = { onText("9") })
         SoftBackspaceKey(
             height = keyHeight,
-            weight = 1f,
+            weight = 1.35f,
             palette = palette,
             onBackspace = onBackspace,
             onActiveChange = onBackspaceActiveChange,
@@ -4764,6 +5631,7 @@ private fun RowScope.SoftVisualLetterKeyCap(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ExpandedCandidateGridPanel(
     candidates: List<ImeCandidate>,
@@ -4774,48 +5642,61 @@ private fun ExpandedCandidateGridPanel(
     onCollapse: () -> Unit
 ) {
     val shape = RoundedCornerShape(palette.keyCornerDp)
+    val scrollState = rememberScrollState()
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .height(height)
             .clip(RoundedCornerShape(8.dp))
             .background(palette.fnBg.copy(alpha = 0.45f))
-            .padding(4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+            .padding(5.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 58.dp),
+        // Dynamic-width FlowRow inside verticalScroll so long multi-char sentences NEVER truncate
+        // to "藤..." while single chars pack densely side-by-side!
+        Column(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+                .fillMaxWidth()
+                .verticalScroll(scrollState)
         ) {
-            gridItemsIndexed(candidates) { idx, cand ->
-                val isSelected = idx == selectedIndex
-                Box(
-                    modifier = Modifier
-                        .height(40.dp)
-                        .clip(shape)
-                        .background(if (isSelected) palette.accentBg else palette.keyBg)
-                        .border(
-                            width = if (isSelected) 1.dp else 0.5.dp,
-                            color = if (isSelected) palette.enterBg else palette.borderColor,
-                            shape = shape
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                candidates.forEachIndexed { idx, cand ->
+                    val isSelected = idx == selectedIndex
+                    val minW = when {
+                        cand.text.length <= 1 -> 46.dp
+                        cand.text.length == 2 -> 64.dp
+                        else -> 76.dp
+                    }
+                    Box(
+                        modifier = Modifier
+                            .widthIn(min = minW)
+                            .height(38.dp)
+                            .clip(shape)
+                            .background(if (isSelected) palette.accentBg else palette.keyBg)
+                            .border(
+                                width = if (isSelected) 1.dp else 0.5.dp,
+                                color = if (isSelected) palette.enterBg else palette.borderColor,
+                                shape = shape
+                            )
+                            .clickable { onSelectCandidate(idx) }
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = cand.text,
+                            fontSize = if (cand.text.length <= 2) 15.5.sp else 14.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isSelected) palette.accentText else palette.keyText,
+                            maxLines = 1,
+                            softWrap = false,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                         )
-                        .clickable { onSelectCandidate(idx) }
-                        .padding(horizontal = 6.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = cand.text,
-                        fontSize = if (cand.text.length <= 2) 16.sp else 13.5.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (isSelected) palette.accentText else palette.keyText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                    )
+                    }
                 }
             }
         }
@@ -4843,6 +5724,7 @@ private fun ChineseCompactAlphaRows(
     keyHeight: Dp,
     keyGap: Dp,
     showNumberRow: Boolean,
+    showLeftSymbolRail: Boolean = true,
     customFlickMap: Map<String, String>,
     bottomRowOrder: List<String>,
     bottomRowHidden: Set<String>,
@@ -4856,6 +5738,7 @@ private fun ChineseCompactAlphaRows(
     onKeyTap: (Char) -> Unit,
     onSelectSyllable: (String) -> Unit,
     onText: (String) -> Unit,
+    onPairSymbol: (String) -> Unit = { onText(it) },
     onSubSymbol: (String, Boolean) -> Unit,
     onBackspace: () -> Unit,
     onBackspaceActiveChange: (Boolean) -> Unit,
@@ -4919,78 +5802,128 @@ private fun ChineseCompactAlphaRows(
         SoftNumberTopRow(palette = palette, keyHeight = keyHeight, keyGap = keyGap, onText = onText)
     }
 
-    // Row 1
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-        rows[0].forEach { spec ->
-            val sub = resolveSoftSub(spec.keyChar.toString(), spec.defaultSub, customFlickMap)
-            SoftKeyCap(
-                label = spec.label,
-                subTop = formatSubLabelDisplay(sub),
-                height = keyHeight,
-                weight = 1f,
-                palette = palette,
-                enableFlickUp = enableFlick && sub.isNotEmpty(),
-                onTap = { onKeyTap(spec.keyChar) },
-                onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
-                onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
-                onLongPressStateChange = onLongPressStateChange
-            )
-        }
+    val compactRailSymbols = remember {
+        listOf("，", "。", "？", "！", "、", "：", "；", "……", "（）", "“”", "《》", "【】", "@", "#", "-", "/", "~")
     }
+    val threeRowsHeight = keyHeight * 3 + 12.dp
 
-    // Row 2
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-        rows[1].forEach { spec ->
-            val sub = resolveSoftSub(spec.keyChar.toString(), spec.defaultSub, customFlickMap)
-            SoftKeyCap(
-                label = spec.label,
-                subTop = formatSubLabelDisplay(sub),
-                height = keyHeight,
-                weight = 1f,
-                palette = palette,
-                enableFlickUp = enableFlick && sub.isNotEmpty(),
-                onTap = { onKeyTap(spec.keyChar) },
-                onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
-                onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
-                onLongPressStateChange = onLongPressStateChange
-            )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(keyGap),
+        verticalAlignment = Alignment.Top
+    ) {
+        if (showLeftSymbolRail) {
+            LazyColumn(
+                modifier = Modifier
+                    .width(40.dp)
+                    .height(threeRowsHeight)
+                    .clip(RoundedCornerShape(palette.keyCornerDp))
+                    .background(palette.fnBg.copy(alpha = 0.85f)),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                items(compactRailSymbols) { sym ->
+                    val isPair = sym.length == 2 && sym != "……"
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp)
+                            .clickable {
+                                if (isPair) onPairSymbol(sym) else onText(sym)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = sym,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.fnText,
+                            maxLines = 1,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                        )
+                    }
+                }
+            }
         }
-    }
 
-    // Row 3: separator `'` + compact letters + Backspace
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-        SoftKeyCap(
-            label = if (composingRaw.isNotEmpty()) "分词" else punct.comma,
-            height = keyHeight,
-            weight = if (layout == ChineseKeyLayout.COMPACT_14) 0.95f else 1.0f,
-            kind = SoftKeyKind.FN,
-            palette = palette,
-            onTap = { if (composingRaw.isNotEmpty()) onKeyTap('\'') else onText(punct.comma) }
-        )
-        rows[2].forEach { spec ->
-            val sub = resolveSoftSub(spec.keyChar.toString(), spec.defaultSub, customFlickMap)
-            SoftKeyCap(
-                label = spec.label,
-                subTop = formatSubLabelDisplay(sub),
-                height = keyHeight,
-                weight = 1f,
-                palette = palette,
-                enableFlickUp = enableFlick && sub.isNotEmpty(),
-                onTap = { onKeyTap(spec.keyChar) },
-                onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
-                onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
-                onLongPressStateChange = onLongPressStateChange
-            )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Row 1
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+                rows[0].forEach { spec ->
+                    val sub = resolveSoftSub(spec.keyChar.toString(), spec.defaultSub, customFlickMap)
+                    SoftKeyCap(
+                        label = spec.label,
+                        subTop = formatSubLabelDisplay(sub),
+                        height = keyHeight,
+                        weight = 1f,
+                        palette = palette,
+                        enableFlickUp = enableFlick && sub.isNotEmpty(),
+                        onTap = { onKeyTap(spec.keyChar) },
+                        onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
+                        onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
+                        onLongPressStateChange = onLongPressStateChange
+                    )
+                }
+            }
+
+            // Row 2
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+                rows[1].forEach { spec ->
+                    val sub = resolveSoftSub(spec.keyChar.toString(), spec.defaultSub, customFlickMap)
+                    SoftKeyCap(
+                        label = spec.label,
+                        subTop = formatSubLabelDisplay(sub),
+                        height = keyHeight,
+                        weight = 1f,
+                        palette = palette,
+                        enableFlickUp = enableFlick && sub.isNotEmpty(),
+                        onTap = { onKeyTap(spec.keyChar) },
+                        onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
+                        onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
+                        onLongPressStateChange = onLongPressStateChange
+                    )
+                }
+            }
+
+            // Row 3: separator `'` + compact letters + Backspace
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+                SoftKeyCap(
+                    label = if (composingRaw.isNotEmpty()) "分词" else punct.comma,
+                    height = keyHeight,
+                    weight = if (layout == ChineseKeyLayout.COMPACT_14) 0.95f else 1.0f,
+                    kind = SoftKeyKind.FN,
+                    palette = palette,
+                    onTap = { if (composingRaw.isNotEmpty()) onKeyTap('\'') else onText(punct.comma) }
+                )
+                rows[2].forEach { spec ->
+                    val sub = resolveSoftSub(spec.keyChar.toString(), spec.defaultSub, customFlickMap)
+                    SoftKeyCap(
+                        label = spec.label,
+                        subTop = formatSubLabelDisplay(sub),
+                        height = keyHeight,
+                        weight = 1f,
+                        palette = palette,
+                        enableFlickUp = enableFlick && sub.isNotEmpty(),
+                        onTap = { onKeyTap(spec.keyChar) },
+                        onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
+                        onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
+                        onLongPressStateChange = onLongPressStateChange
+                    )
+                }
+                SoftBackspaceKey(
+                    height = keyHeight,
+                    weight = if (layout == ChineseKeyLayout.COMPACT_14) 1.25f else 1.35f,
+                    palette = palette,
+                    onBackspace = onBackspace,
+                    onActiveChange = onBackspaceActiveChange,
+                    onSwipeSteps = onBackspaceSwipeSteps,
+                    onSwipeCommit = onBackspaceSwipeCommit
+                )
+            }
         }
-        SoftBackspaceKey(
-            height = keyHeight,
-            weight = if (layout == ChineseKeyLayout.COMPACT_14) 1.25f else 1.35f,
-            palette = palette,
-            onBackspace = onBackspace,
-            onActiveChange = onBackspaceActiveChange,
-            onSwipeSteps = onBackspaceSwipeSteps,
-            onSwipeCommit = onBackspaceSwipeCommit
-        )
     }
 
     SoftCustomBottomRow(
@@ -5451,7 +6384,10 @@ private fun RowScope.SoftKeyCap(
     isSpaceKey: Boolean = false,
     enableFlickUp: Boolean = false,
     longPressMs: Long = 320L,
+    fixedWidth: Dp? = null,
+    repeatOnHold: Boolean = false,
     onTap: () -> Unit,
+    onTapWithCoords: ((Float, Float, Int, Int) -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
     onFlickUp: (() -> Unit)? = null,
     onLongPressStateChange: ((Boolean) -> Unit)? = null,
@@ -5466,12 +6402,14 @@ private fun RowScope.SoftKeyCap(
     var pressed by remember { mutableStateOf(false) }
 
     val latestOnTap by rememberUpdatedState(onTap)
+    val latestOnTapWithCoords by rememberUpdatedState(onTapWithCoords)
     val latestOnLongPress by rememberUpdatedState(onLongPress)
     val latestOnFlickUp by rememberUpdatedState(onFlickUp)
     val latestLongState by rememberUpdatedState(onLongPressStateChange)
     val latestPressedChanged by rememberUpdatedState(onPressedChanged)
     val latestEnableFlick by rememberUpdatedState(enableFlickUp)
     val latestLongPressMs by rememberUpdatedState(longPressMs)
+    val latestRepeatOnHold by rememberUpdatedState(repeatOnHold)
 
     val flickUpPx = with(density) { 26.dp.toPx() }
     val popupOffsetYPx = with(density) { (-46).dp.roundToPx() }
@@ -5495,7 +6433,7 @@ private fun RowScope.SoftKeyCap(
 
     Box(
         modifier = Modifier
-            .weight(weight)
+            .then(if (fixedWidth != null) Modifier.width(fixedWidth) else Modifier.weight(weight))
             .height(height)
             .then(if (onPositioned != null) Modifier.onGloballyPositioned(onPositioned) else Modifier)
             .clip(shape)
@@ -5522,14 +6460,28 @@ private fun RowScope.SoftKeyCap(
                         )
 
                         var altFired = false
-                        val longJob: Job? = latestOnLongPress?.let { lp ->
+                        val longJob: Job? = if (latestRepeatOnHold) {
                             scope.launch {
-                                delay(latestLongPressMs)
+                                delay(260L)
                                 if (pressed && !altFired) {
                                     altFired = true
-                                    latestLongState?.invoke(true)
-                                    SoftHapticFeedback.perform(view, SoftHapticKind.LONG_PRESS_OR_FLICK)
-                                    lp()
+                                    while (pressed) {
+                                        SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
+                                        latestOnTap()
+                                        delay(65L)
+                                    }
+                                }
+                            }
+                        } else {
+                            latestOnLongPress?.let { lp ->
+                                scope.launch {
+                                    delay(latestLongPressMs)
+                                    if (pressed && !altFired) {
+                                        altFired = true
+                                        latestLongState?.invoke(true)
+                                        SoftHapticFeedback.perform(view, SoftHapticKind.LONG_PRESS_OR_FLICK)
+                                        lp()
+                                    }
                                 }
                             }
                         }
@@ -5566,7 +6518,12 @@ private fun RowScope.SoftKeyCap(
                         if (altFired) {
                             latestLongState?.invoke(false)
                         } else if (!cancelled) {
-                            latestOnTap()
+                            val coordCb = latestOnTapWithCoords
+                            if (coordCb != null) {
+                                coordCb(downX, downY, size.width, size.height)
+                            } else {
+                                latestOnTap()
+                            }
                         }
                     }
                 }
@@ -5658,6 +6615,7 @@ private fun RowScope.SoftBackspaceKey(
     height: Dp,
     weight: Float,
     palette: SoftKbPalette,
+    fixedWidth: Dp? = null,
     onBackspace: () -> Unit,
     onActiveChange: (Boolean) -> Unit,
     onSwipeSteps: (Int) -> Unit,
@@ -5683,7 +6641,7 @@ private fun RowScope.SoftBackspaceKey(
 
     Box(
         modifier = Modifier
-            .weight(weight)
+            .then(if (fixedWidth != null) Modifier.width(fixedWidth) else Modifier.weight(weight))
             .height(height)
             .then(if (onPositioned != null) Modifier.onGloballyPositioned(onPositioned) else Modifier)
             .clip(shape)

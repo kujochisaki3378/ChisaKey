@@ -30,7 +30,7 @@ object PinyinBigramIndex {
     private const val TAG = "PadKeyExtBigram"
     private const val ASSET_NAME = "pinyin_bigram.bin"
     private const val MAGIC_CKBG = 0x47424B43 // "CKBG" LE
-    private const val MAX_BIGRAM_BONUS = 2.65
+    private const val MAX_BIGRAM_BONUS = 3.10
     private const val USER_BIGRAM_BONUS = 1.95
     private const val MAX_USER_BIGRAM_KEYS = 256
 

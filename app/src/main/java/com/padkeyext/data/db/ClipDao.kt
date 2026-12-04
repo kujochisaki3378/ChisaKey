@@ -31,6 +31,9 @@ interface ClipDao {
     @Query("UPDATE clipboard_items SET isPinned = :pinned, updatedAt = :updatedAt WHERE id = :id")
     suspend fun setPinned(id: Long, pinned: Boolean, updatedAt: Long)
 
+    @Query("UPDATE clipboard_items SET text = :text, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateTextById(id: Long, text: String, updatedAt: Long)
+
     @Query("UPDATE clipboard_items SET useCount = useCount + 1, lastUsedAt = :now, updatedAt = :now WHERE id = :id")
     suspend fun recordUse(id: Long, now: Long)
 

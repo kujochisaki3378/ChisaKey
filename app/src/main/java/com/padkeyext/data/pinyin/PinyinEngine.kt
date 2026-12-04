@@ -262,21 +262,28 @@ object PinyinEngine {
                     .firstOrNull { it.first == target } ?: return null
                 penalty += fuzzyMatch.second
             } else if (PinyinSegmenter.isValidInitial(input)) {
-                val matchesInitial = target.startsWith(input) ||
-                    (settings.fuzzyRetroflex && (
+                val exactInitial = target.startsWith(input)
+                if (exactInitial) {
+                    penalty += if (input.length == 2) -0.75 else -0.85
+                } else {
+                    val fuzzyInitial = (settings.fuzzyRetroflex && (
                         (input == "zh" && target.startsWith("z")) ||
                         (input == "ch" && target.startsWith("c")) ||
-                        (input == "sh" && target.startsWith("s"))
-                    )) ||
-                    (settings.fuzzyInitialNLFR && (
+                        (input == "sh" && target.startsWith("s")) ||
+                        (input == "z" && target.startsWith("zh")) ||
+                        (input == "c" && target.startsWith("ch")) ||
+                        (input == "s" && target.startsWith("sh"))
+                    )) || (settings.fuzzyInitialNLFR && (
                         (input == "n" && target.startsWith("l")) ||
                         (input == "l" && (target.startsWith("n") || target.startsWith("r"))) ||
                         (input == "r" && target.startsWith("l")) ||
                         (input == "f" && target.startsWith("h")) ||
                         (input == "h" && target.startsWith("f"))
                     ))
-                if (!matchesInitial) return null
-                penalty += if (input.length == 2) -0.75 else -0.85
+                    if (!fuzzyInitial) return null
+                    // Strong acoustic-channel cost for fuzzy initial substitution so exact initials always win
+                    penalty += (if (input.length == 2) -0.75 else -0.85) - 6.60
+                }
             } else {
                 return null
             }
@@ -338,6 +345,9 @@ object PinyinEngine {
     }
 
     fun learnedPinyinCodes(): Set<String> = userWordsByCode.keys
+
+    fun lookupUserWords(cleanCode: String): List<UserWordEntity> =
+        userWordsByCode[cleanCode].orEmpty()
 
     fun bestCloudQuery(
         rawInput: String,
@@ -839,8 +849,9 @@ object PinyinEngine {
         }
 
         val rawHasApostrophe = rawInput.contains('\'')
-        // 1b. Fuse contextual next-word predictions matching the active input prefix/initials
-        // (e.g. context "今天" + typing "t" / "tq" / "tian" -> boosts "天气" directly into active candidates!)
+        // L3 Confidence-Gated Contextual Prediction (unified negative log-probability scale!)
+        // Never uses arbitrary positive magic numbers; untyped completion carries an explicit channel cost
+        // so single-letter inputs (e.g. `方案` + `s` -> `是`) are NEVER hijacked by 2-char predictions.
         if ((settings.enableNextWordPrediction || settings.hwNextWordPrediction) &&
             contextWord.isNotEmpty() &&
             clean.length in 1..12 &&
@@ -852,16 +863,66 @@ object PinyinEngine {
                 val matchKind = matchWordToInputPrefix(pw, clean)
                 if (matchKind > 0) {
                     val bgBoost = PinyinBigramIndex.bigramBonus(contextWord, pw)
-                    val base = if (matchKind == 2) 11.8 else if (clean.length == 1) 11.1 else 10.6
+                    // Estimate realistic dictionary prior weight so score lives on the exact same log-prob ruler
+                    val priorWt = if (pw.length == 1) 120_000 else 35_000
+                    val completionCost = when {
+                        clean.length == 1 && pw.length == 1 -> 0.0
+                        clean.length == 1 && pw.length >= 2 -> -4.85
+                        matchKind == 2 -> -0.25
+                        else -> -2.65
+                    }
                     val demote = demotionPenalty(clean, pw, now)
-                    val score = base + bgBoost * 1.15 - rankIdx * 0.14 + demote
+                    val sc = dictChunkScore(
+                        weight = priorWt,
+                        penalty = completionCost + bgBoost * 1.30 - rankIdx * 0.14 + demote,
+                        exactMultiSyllableBonus = (matchKind == 2 && pw.length >= 2)
+                    )
                     scoredFull.add(
                         ImeCandidate(
                             text = pw,
                             consumedLength = rawInput.length
-                        ) to score
+                        ) to sc
                     )
                 }
+            }
+        }
+
+        // L1 Single-consonant initial lookup inside unified scoring pool (e.g. `s` -> `是`, `d` -> `的`)
+        // Ensures exact single-char initials compete fairly on the same log-prob ruler with Bigram context!
+        if (clean.length == 1 && !PinyinSegmenter.isValidSyllable(clean)) {
+            PinyinDictIndex.lookupInitialSingleCharsRich(clean[0], limit = 120).forEach { dw ->
+                val ctxBg = if (contextWord.isNotEmpty()) PinyinBigramIndex.bigramBonus(contextWord, dw.word) * 1.40 else 0.0
+                val demote = demotionPenalty(clean, dw.word, now)
+                val sc = dictChunkScore(dw.weight, ctxBg + demote, exactMultiSyllableBonus = false)
+                scoredFull.add(
+                    ImeCandidate(
+                        text = dw.word,
+                        consumedLength = rawInput.length
+                    ) to sc
+                )
+            }
+        }
+
+        // L1 Pure initial-letter abbreviations inside unified scoring pool (e.g. `xz` -> `现在`, `zg` -> `中国`)
+        if (clean.length in 2..6 && !rawHasApostrophe) {
+            val abbrChannelCost = if (clean.length == 2) -0.85 else -0.70
+            PinyinDictIndex.lookupAbbr(clean).take(28).forEachIndexed { idx, dw ->
+                val ctxBg = if (contextWord.isNotEmpty()) PinyinBigramIndex.bigramBonus(contextWord, dw.word) * 1.25 else 0.0
+                val demote = demotionPenalty(clean, dw.word, now)
+                // Preserve Wanxiang curated abbr rank gently on ties
+                val rankPrior = (10 - idx).coerceAtLeast(0) * 0.08
+                val sc = dictChunkScore(
+                    dw.weight,
+                    abbrChannelCost + rankPrior + ctxBg + demote,
+                    exactMultiSyllableBonus = true
+                )
+                scoredFull.add(ImeCandidate(text = dw.word, consumedLength = rawInput.length) to sc)
+            }
+            ExtensionDictManager.lookupAbbr(clean).take(12).forEach { (extWord, extWeight) ->
+                val ctxBg = if (contextWord.isNotEmpty()) PinyinBigramIndex.bigramBonus(contextWord, extWord) * 1.25 else 0.0
+                val demote = demotionPenalty(clean, extWord, now)
+                val sc = dictChunkScore(extWeight, abbrChannelCost + 0.15 + ctxBg + demote, exactMultiSyllableBonus = true)
+                scoredFull.add(ImeCandidate(text = extWord, consumedLength = rawInput.length) to sc)
             }
         }
 
@@ -877,16 +938,23 @@ object PinyinEngine {
         }
         val minInvalid = segmentedVariants.minOfOrNull { it.second.second } ?: 0
 
+        val hasAdjacentDuplicate = clean.length >= 4 && clean.zipWithNext().any { (a, b) -> a == b }
         for ((vcAndPenalty, sylAndInv) in segmentedVariants) {
             val (variantCode, typoPenalty) = vcAndPenalty
             val (syllables, inv) = sylAndInv
             val isMutated = variantCode != clean
-            if (isValidMixed && isMutated && inv > 0) continue
+            if (isValidMixed && isMutated && (inv > 0 || (variantCode.length < clean.length && !hasAdjacentDuplicate))) continue
             if (isMutated && inv > minInvalid + 1) continue
 
             val enforceExplicitSyllableCount = !isMutated && rawHasApostrophe
             if (syllables.size in 1..4) {
-                val fuzzyCombos = PinyinFuzzyCorrector.expandChunkCodes(syllables, settings, maxCombos = 20)
+                // When input is a trailing incomplete prefix (e.g. `rangl`), never compound fuzzy swaps
+                // on top of a mutated variant (prevents `rangl` -> mutated `rangli` -> fuzzy `rangni` "让你")!
+                val fuzzyCombos = if (isMutated && trailingIncomplete) {
+                    listOf(variantCode to 0.0)
+                } else {
+                    PinyinFuzzyCorrector.expandChunkCodes(syllables, settings, maxCombos = 20)
+                }
                 for ((fuzzyCode, fuzzyPenalty) in fuzzyCombos) {
                     val totalPenalty = typoPenalty + fuzzyPenalty
                     userWordsByCode[fuzzyCode]?.forEach { uw ->
@@ -918,11 +986,23 @@ object PinyinEngine {
                         .asSequence()
                         .filter { dw -> !enforceExplicitSyllableCount || dw.syllableCount == syllables.size }
                         .take(fullTakeLimit)
-                        .forEach { dw ->
-                            val exactPhrase = !isMutated && fuzzyCode == variantCode && dw.syllableCount >= 2
-                            val ctxBg = if (contextWord.isNotEmpty()) PinyinBigramIndex.bigramBonus(contextWord, dw.word) * 1.25 else 0.0
+                        .forEachIndexed { idx, dw ->
+                            val isExactCode = !isMutated && fuzzyCode == variantCode
                             val demote = demotionPenalty(clean, dw.word, now)
-                            val sc = dictChunkScore(dw.weight, totalPenalty + ctxBg + demote, exactMultiSyllableBonus = exactPhrase)
+                            // Strong anchor for exact rank-#1 match so fuzzy never hijacks exact top-1,
+                            // unless the user just backspaced/rejected this word (`demote < 0`).
+                            val exactBonus = when {
+                                demote < 0.0 -> 0.0
+                                isExactCode && idx == 0 -> 3.45
+                                isExactCode -> 0.55
+                                else -> 0.0
+                            }
+                            val ctxBg = if (contextWord.isNotEmpty()) PinyinBigramIndex.bigramBonus(contextWord, dw.word) * 1.25 else 0.0
+                            val sc = dictChunkScore(
+                                dw.weight,
+                                totalPenalty + exactBonus + ctxBg + demote,
+                                exactMultiSyllableBonus = dw.syllableCount >= 2
+                            )
                             scoredFull.add(
                                 ImeCandidate(
                                     text = dw.word,
@@ -938,7 +1018,10 @@ object PinyinEngine {
                     PinyinDictIndex.lookupAbbr(spanAbbr).forEach { dw ->
                         val mixPenalty = matchMixedSyllables(dw.pyField, syllables, settings)
                         if (mixPenalty != null) {
-                            val ctxBg = if (contextWord.isNotEmpty()) PinyinBigramIndex.bigramBonus(contextWord, dw.word) * 1.25 else 0.0
+                            val isFuzzyInit = mixPenalty < -2.0
+                            val ctxBg = if (!isFuzzyInit && contextWord.isNotEmpty()) {
+                                PinyinBigramIndex.bigramBonus(contextWord, dw.word) * 1.25
+                            } else 0.0
                             val demote = demotionPenalty(clean, dw.word, now)
                             val sc = dictChunkScore(dw.weight, typoPenalty + mixPenalty + ctxBg + demote, exactMultiSyllableBonus = true)
                             scoredFull.add(
@@ -1267,8 +1350,12 @@ object PinyinEngine {
                             .filter { dw -> dw.syllableCount == len }
                             .take(dictLimit)
                             .forEach { dw ->
-                                val exactPhrase = allowPhraseCalibration && fuzzyPenalty == 0.0 && dw.syllableCount >= 2
-                                recordSpanWord(end, dw.word, dictChunkScore(dw.weight, fuzzyPenalty, exactMultiSyllableBonus = exactPhrase))
+                                val exactEdgeBonus = if (allowPhraseCalibration && fuzzyPenalty == 0.0) 1.05 * len else 0.0
+                                recordSpanWord(
+                                    end,
+                                    dw.word,
+                                    dictChunkScore(dw.weight, fuzzyPenalty + exactEdgeBonus, exactMultiSyllableBonus = dw.syllableCount >= 2)
+                                )
                             }
                     }
                 } else if (len in 2..4 && !hasPrefix && hasInit) {
@@ -1282,14 +1369,15 @@ object PinyinEngine {
                                 val allAbbrExtra = if (path.all { it.isInitialAbbr }) -0.9 else -0.35
                                 recordSpanWord(end, dw.word, dictChunkScore(dw.weight, mixPenalty + allAbbrExtra))
                                 taken++
-                                if (taken >= 4) break
+                                if (taken >= 8) break
                             }
                         }
-                        if (taken >= 4) break
+                        if (taken >= 8) break
                     }
                 } else if (len == 1 && path[0].isInitialAbbr && path[0].text.length == 1) {
-                    PinyinDictIndex.lookupInitialSingleChars(path[0].text[0], limit = 3).forEach { dw ->
-                        recordSpanWord(end, dw.word, dictChunkScore(dw.weight, -2.9))
+                    val initPenalty = if (end == n) -1.65 else -2.75
+                    PinyinDictIndex.lookupInitialSingleChars(path[0].text[0], limit = 6).forEach { dw ->
+                        recordSpanWord(end, dw.word, dictChunkScore(dw.weight, initPenalty))
                     }
                 } else if (len == 1 && path[0].isPrefix && end == n) {
                     PinyinDictIndex.lookupPrefix(path[0].text, limit = 3).forEach { dw ->

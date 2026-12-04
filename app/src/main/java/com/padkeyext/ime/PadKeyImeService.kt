@@ -13,6 +13,7 @@ import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
 import android.util.Log
@@ -63,7 +64,9 @@ import com.padkeyext.data.symbol.CustomLexiconStore
 import com.padkeyext.data.symbol.CustomSymbolRecord
 import com.padkeyext.data.symbol.RadicalDictIndex
 import com.padkeyext.data.symbol.SymbolAssetsIndex
+import com.padkeyext.data.symbol.SymbolEntry
 import com.padkeyext.data.symbol.SymbolRepository
+import com.padkeyext.ui.ClipboardEditActivity
 import com.padkeyext.ui.MainActivity
 import com.padkeyext.model.ClipPreviewItem
 import com.padkeyext.model.OverlayUiState
@@ -119,6 +122,7 @@ class PadKeyImeService : InputMethodService() {
     private var swipeDeleteAnchorEnd = -1
     private var editSelectionAnchor = -1
     private var lastDeletedUndoText = ""
+    private var lastClipboardCommitText = ""
     private val clearUndoRunnable = Runnable {
         lastDeletedUndoText = ""
         _uiState.update { it.copy(canUndoSoftDelete = false) }
@@ -188,6 +192,9 @@ class PadKeyImeService : InputMethodService() {
         onSelectClip = { idx, clean -> commitClipboardAt(idx, clean) },
         onCommitCustomText = { text ->
             if (text.isNotEmpty()) {
+                if (_uiState.value.inlineLexiconDraft == null) {
+                    lastClipboardCommitText = text
+                }
                 commitDirectText(text, applySmartRules = false)
                 closePanel()
             }
@@ -196,6 +203,11 @@ class PadKeyImeService : InputMethodService() {
         onDeleteClip = { id -> deleteClipById(id) },
         onToggleQueueClip = { id -> toggleQueueClipById(id) },
         onPasteNextQueue = { pasteNextFromQueue() },
+        onUndoClipboardPaste = { handleUndoClipboardPaste() },
+        onBatchCommitClips = { ids -> handleBatchCommitClips(ids) },
+        onBatchPinClips = { ids -> handleBatchPinClips(ids) },
+        onBatchDeleteClips = { ids -> handleBatchDeleteClips(ids) },
+        onEditClip = { item -> launchClipboardEditDialog(item) },
         onSelectSymbolTab = { tabIdx -> updateSymbolFilter(_uiState.value.overlayState.query, tabIdx) },
         onToggleSymbolLock = {
             _uiState.update { st ->
@@ -226,6 +238,12 @@ class PadKeyImeService : InputMethodService() {
             val label = symbol.replace('\n', ' ').take(10)
             Toast.makeText(this, if (nowPinned) "已置顶「$label」" else "已取消置顶「$label」", Toast.LENGTH_SHORT).show()
         },
+        onEditSymbolEntry = { entry -> startInlineLexiconEdit(entry) },
+        onNewSymbolEntry = { tabIdx -> startInlineLexiconNew(tabIdx) },
+        onCopySymbol = { sym ->
+            copyTextToSystemClipboard(sym, "已复制「${sym.replace('\n', ' ').take(10)}」")
+        },
+        onDeleteSymbolEntry = { entry -> deleteSymbolEntryFromOverlay(entry) },
         onQuickAddCustomSymbol = { rawText, isKaomoji ->
             val clean = rawText.trim()
             if (clean.isNotEmpty()) {
@@ -371,6 +389,11 @@ class PadKeyImeService : InputMethodService() {
         serviceScope.launch {
             database.clipDao().observeAllClips().collect { clips ->
                 cachedClips = clips
+                mainHandler.post {
+                    if (_uiState.value.overlayState.mode == PanelMode.CLIPBOARD) {
+                        refreshClipboardUi()
+                    }
+                }
             }
         }
         serviceScope.launch {
@@ -601,7 +624,11 @@ class PadKeyImeService : InputMethodService() {
                         },
                         onSetComposingRaw = { nextRaw ->
                             if (nextRaw.isEmpty()) resetComposingOnly() else updateComposing(nextRaw, nextRaw.length)
-                        }
+                        },
+                        onCycleInlineLexiconCategory = { cycleInlineLexiconCategory() },
+                        onSelectInlineLexiconField = { field, pos -> selectInlineLexiconField(field, pos) },
+                        onSaveInlineLexiconDraft = { saveInlineLexiconDraft() },
+                        onCancelInlineLexiconDraft = { cancelInlineLexiconDraft() }
                     )
                 }
             }
@@ -2105,7 +2132,8 @@ class PadKeyImeService : InputMethodService() {
                     clipboardHotkeyLabel = settings.clipboardHotkey.label,
                     symbolHotkeyLabel = settings.symbolHotkey.label,
                     overlayWidthDp = settings.overlayWidthDp,
-                    overlayHeightDp = settings.overlayHeightDp
+                    overlayHeightDp = settings.overlayHeightDp,
+                    canUndoClipboardPaste = lastClipboardCommitText.isNotEmpty()
                 )
             }
             PanelMode.SYMBOL -> {
@@ -2300,10 +2328,245 @@ class PadKeyImeService : InputMethodService() {
                 overlayState = ov.copy(
                     clipboardItems = updated,
                     pasteQueueCount = pasteQueue.size,
-                    selectedIndex = ov.selectedIndex.coerceIn(0, (updated.size - 1).coerceAtLeast(0))
+                    selectedIndex = ov.selectedIndex.coerceIn(0, (updated.size - 1).coerceAtLeast(0)),
+                    canUndoClipboardPaste = lastClipboardCommitText.isNotEmpty()
                 )
             )
         }
+    }
+
+    private fun copyTextToSystemClipboard(text: String, toastMsg: String) {
+        if (text.isEmpty()) return
+        try {
+            isInternalClipboardWrite = true
+            clipboardManager.setPrimaryClip(ClipData.newPlainText("ChisaKey", text))
+            Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+            isInternalClipboardWrite = false
+        }
+    }
+
+    private fun handleUndoClipboardPaste() {
+        val text = lastClipboardCommitText
+        if (text.isEmpty()) return
+        val ic = currentInputConnection ?: return
+        val before = try {
+            ic.getTextBeforeCursor(text.length + 4, 0)?.toString().orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        if (before.endsWith(text)) {
+            ic.deleteSurroundingText(text.length, 0)
+            lastClipboardCommitText = ""
+            refreshClipboardUi()
+            Toast.makeText(this, "已撤回上次剪贴板输出", Toast.LENGTH_SHORT).show()
+        } else {
+            // Cursor moved slightly or app reformatted newlines: delete by exact length fallback if non-empty
+            if (before.isNotEmpty()) {
+                ic.deleteSurroundingText(minOf(text.length, before.length), 0)
+            }
+            lastClipboardCommitText = ""
+            refreshClipboardUi()
+            Toast.makeText(this, "已尝试撤回上次输出", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun handleBatchCommitClips(ids: List<Long>) {
+        if (ids.isEmpty()) return
+        val idSet = ids.toSet()
+        val chosen = _uiState.value.overlayState.clipboardItems.filter { it.id in idSet }
+        if (chosen.isEmpty()) return
+        val joined = chosen.joinToString("\n") { it.text }
+        chosen.forEach { recordClipUsageAsync(it.id) }
+        if (_uiState.value.inlineLexiconDraft == null) {
+            lastClipboardCommitText = joined
+        }
+        commitDirectText(joined, applySmartRules = false)
+        closePanel()
+    }
+
+    private fun handleBatchPinClips(ids: List<Long>) {
+        if (ids.isEmpty()) return
+        val idSet = ids.toSet()
+        val now = System.currentTimeMillis()
+        val targetPinned = cachedClips.filter { it.id in idSet }.any { !it.isPinned }
+        cachedClips = cachedClips.map {
+            if (it.id in idSet) it.copy(isPinned = targetPinned, updatedAt = now) else it
+        }
+        refreshClipboardUi()
+        serviceScope.launch {
+            ids.forEach { id -> database.clipDao().setPinned(id, targetPinned, now) }
+            refreshCachesFromDb()
+        }
+        Toast.makeText(this, if (targetPinned) "已批量置顶 ${ids.size} 项" else "已批量取消置顶", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun handleBatchDeleteClips(ids: List<Long>) {
+        if (ids.isEmpty()) return
+        val idSet = ids.toSet()
+        cachedClips = cachedClips.filterNot { it.id in idSet }
+        pasteQueue.removeAll { it.id in idSet }
+        refreshClipboardUi()
+        serviceScope.launch {
+            ids.forEach { id -> database.clipDao().deleteById(id) }
+            refreshCachesFromDb()
+        }
+        Toast.makeText(this, "已删除 ${ids.size} 条剪贴板记录", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun launchClipboardEditDialog(item: ClipPreviewItem) {
+        closePanel()
+        try {
+            val intent = Intent(this, ClipboardEditActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra(ClipboardEditActivity.EXTRA_CLIP_ID, item.id)
+                putExtra(ClipboardEditActivity.EXTRA_CLIP_TEXT, item.text)
+            }
+            startActivity(intent)
+        } catch (e: Exception) {
+            Toast.makeText(this, "无法打开编辑窗口：${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun startInlineLexiconEdit(entry: SymbolEntry) {
+        val cat = when (entry.category) {
+            SymbolRepository.CAT_KAOMOJI -> InlineLexiconCategory.KAOMOJI
+            else -> InlineLexiconCategory.SYMBOL
+        }
+        val isBuiltIn = if (cat == InlineLexiconCategory.KAOMOJI) {
+            SymbolAssetsIndex.kaomojiEntries.any { it.symbol == entry.symbol }
+        } else {
+            true
+        }
+        val draft = InlineLexiconDraft(
+            category = cat,
+            trigger = entry.aliases.joinToString(", "),
+            body = entry.symbol,
+            note = entry.name.takeUnless { it == entry.symbol }.orEmpty(),
+            activeField = InlineLexiconField.BODY,
+            cursor = entry.symbol.length,
+            originalSymbol = entry.symbol,
+            originalCategory = cat,
+            isBuiltIn = isBuiltIn
+        )
+        resetComposingOnly()
+        closePanel()
+        _uiState.update { it.copy(inlineLexiconDraft = draft, isSoft123Page = false) }
+    }
+
+    private fun startInlineLexiconNew(activeTabIndex: Int) {
+        val cat = when (activeTabIndex) {
+            SymbolRepository.CAT_KAOMOJI -> InlineLexiconCategory.KAOMOJI
+            else -> InlineLexiconCategory.SYMBOL
+        }
+        val draft = InlineLexiconDraft(
+            category = cat,
+            trigger = "",
+            body = "",
+            note = "",
+            activeField = InlineLexiconField.BODY,
+            cursor = 0
+        )
+        resetComposingOnly()
+        closePanel()
+        _uiState.update { it.copy(inlineLexiconDraft = draft, isSoft123Page = false) }
+    }
+
+    private fun deleteSymbolEntryFromOverlay(entry: SymbolEntry) {
+        val isKaomoji = entry.category == SymbolRepository.CAT_KAOMOJI
+        if (isKaomoji) {
+            val isBuiltIn = SymbolAssetsIndex.kaomojiEntries.any { it.symbol == entry.symbol }
+            CustomLexiconStore.removeOrHideKaomoji(entry.symbol, isBuiltIn)
+        } else {
+            CustomLexiconStore.removeOrHideSymbol(entry.symbol, isBuiltIn = true)
+        }
+        val ov = _uiState.value.overlayState
+        if (ov.mode == PanelMode.SYMBOL) {
+            updateSymbolFilter(ov.query, ov.activeTabIndex)
+        }
+        Toast.makeText(this, "已移除「${entry.symbol.replace('\n', ' ').take(10)}」并同步", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun cycleInlineLexiconCategory() {
+        _uiState.update { st ->
+            val d = st.inlineLexiconDraft ?: return@update st
+            st.copy(inlineLexiconDraft = d.copy(category = d.category.next()))
+        }
+    }
+
+    private fun selectInlineLexiconField(field: InlineLexiconField, cursorPos: Int?) {
+        if (_uiState.value.composingRaw.isNotEmpty()) {
+            commitRawComposing()
+        }
+        _uiState.update { st ->
+            val d = st.inlineLexiconDraft ?: return@update st
+            st.copy(inlineLexiconDraft = d.focusField(field, cursorPos))
+        }
+    }
+
+    private fun cancelInlineLexiconDraft() {
+        resetComposingOnly()
+        _uiState.update { it.copy(inlineLexiconDraft = null) }
+    }
+
+    private fun saveInlineLexiconDraft() {
+        if (_uiState.value.composingRaw.isNotEmpty()) {
+            commitRawComposing()
+        }
+        val draft = _uiState.value.inlineLexiconDraft ?: return
+        val cleanBody = draft.body.trim()
+        if (cleanBody.isEmpty()) {
+            Toast.makeText(this, "「本体」不能为空", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val rawTriggers = draft.trigger
+            .split(',', '，', ';', '；', ' ')
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val cleanNote = draft.note.trim().ifEmpty { cleanBody.take(10) }
+
+        when (draft.category) {
+            InlineLexiconCategory.KAOMOJI -> {
+                val triggers = rawTriggers.ifEmpty { listOf("zdy${System.currentTimeMillis() % 10000}") }
+                if (draft.originalSymbol != null && draft.originalSymbol != cleanBody) {
+                    CustomLexiconStore.removeOrHideKaomoji(draft.originalSymbol, draft.isBuiltIn)
+                }
+                CustomLexiconStore.upsertCustomKaomoji(
+                    CustomSymbolRecord(symbol = cleanBody, name = cleanNote, triggers = triggers)
+                )
+            }
+            InlineLexiconCategory.SYMBOL -> {
+                val triggers = rawTriggers.ifEmpty { listOf("zdy${System.currentTimeMillis() % 10000}") }
+                if (draft.originalSymbol != null && draft.originalSymbol != cleanBody) {
+                    CustomLexiconStore.removeOrHideSymbol(draft.originalSymbol, draft.isBuiltIn)
+                }
+                CustomLexiconStore.upsertCustomSymbol(
+                    CustomSymbolRecord(symbol = cleanBody, name = cleanNote, triggers = triggers)
+                )
+            }
+            InlineLexiconCategory.PHRASE -> {
+                val codes = rawTriggers.ifEmpty {
+                    Toast.makeText(this, "自定义短语需要填写触发编码", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                serviceScope.launch(Dispatchers.IO) {
+                    codes.forEach { code ->
+                        database.userWordDao().upsert(
+                            UserWordEntity(
+                                code = code,
+                                word = cleanBody,
+                                weight = 120_000,
+                                useCount = 1,
+                                isCustom = true
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        _uiState.update { it.copy(inlineLexiconDraft = null) }
+        Toast.makeText(this, "已保存并同步「${cleanBody.take(12)}」", Toast.LENGTH_SHORT).show()
     }
 
     private fun forgetCandidateAt(index: Int) {
@@ -2353,13 +2616,24 @@ class PadKeyImeService : InputMethodService() {
         } else {
             item.text
         }
+        if (_uiState.value.inlineLexiconDraft == null) {
+            lastClipboardCommitText = finalText
+        }
         commitDirectText(finalText, applySmartRules = false)
         closePanel()
     }
 
     private fun commitDirectText(text: String, applySmartRules: Boolean = true) {
-        val ic = currentInputConnection ?: return
         if (text.isEmpty()) return
+        val inlineDraft = _uiState.value.inlineLexiconDraft
+        if (inlineDraft != null) {
+            _uiState.update { st ->
+                val d = st.inlineLexiconDraft ?: return@update st
+                st.copy(inlineLexiconDraft = d.insertAtCursor(text))
+            }
+            return
+        }
+        val ic = currentInputConnection ?: return
         if (!applySmartRules) {
             ic.commitText(text, 1)
             return
@@ -2842,6 +3116,14 @@ class PadKeyImeService : InputMethodService() {
             return
         }
         val state = _uiState.value
+        val activeDraft = state.inlineLexiconDraft
+        if (activeDraft != null && activeDraft.activeField == InlineLexiconField.TRIGGER &&
+            state.composingRaw.isEmpty() &&
+            (ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == ',' || ch == '_' || ch == '-')
+        ) {
+            commitDirectText(ch.lowercaseChar().toString(), applySmartRules = false)
+            return
+        }
         if (state.inputLanguage == InputLanguage.CHINESE) {
             if (PinyinEngine.isUrlOrEmailRaw(state.composingRaw) && ch in URL_EMAIL_CHARS) {
                 insertComposingChar(ch)
@@ -2917,6 +3199,13 @@ class PadKeyImeService : InputMethodService() {
             }
             return
         }
+        if (state.inlineLexiconDraft != null) {
+            _uiState.update { st ->
+                val d = st.inlineLexiconDraft ?: return@update st
+                st.copy(inlineLexiconDraft = d.backspaceAtCursor())
+            }
+            return
+        }
         val ic = currentInputConnection
         val selected = try {
             ic?.getSelectedText(0)?.toString().orEmpty()
@@ -2966,6 +3255,15 @@ class PadKeyImeService : InputMethodService() {
         val state = _uiState.value
         if (state.composingRaw.isNotEmpty()) {
             commitRawComposing()
+            return
+        }
+        val activeDraft = state.inlineLexiconDraft
+        if (activeDraft != null) {
+            when (activeDraft.activeField) {
+                InlineLexiconField.TRIGGER -> selectInlineLexiconField(InlineLexiconField.BODY, null)
+                InlineLexiconField.BODY -> selectInlineLexiconField(InlineLexiconField.NOTE, null)
+                InlineLexiconField.NOTE -> saveInlineLexiconDraft()
+            }
             return
         }
         clearIdleSuggestions()
@@ -3047,6 +3345,15 @@ class PadKeyImeService : InputMethodService() {
             commitRawComposing()
         } else {
             clearIdleSuggestions()
+        }
+        if (state.inlineLexiconDraft != null) {
+            _uiState.update { st ->
+                val d = st.inlineLexiconDraft ?: return@update st
+                val inserted = d.insertAtCursor(pair.text)
+                val moved = if (pair.cursorBackOffset > 0) inserted.moveCursorHorizontal(-pair.cursorBackOffset) else inserted
+                st.copy(inlineLexiconDraft = moved)
+            }
+            return
         }
         val ic = currentInputConnection ?: return
         ic.commitText(pair.text, 1)
@@ -3175,6 +3482,27 @@ class PadKeyImeService : InputMethodService() {
             if (dx != 0) {
                 val nextPos = (state.composingCursor + dx).coerceIn(0, state.composingRaw.length)
                 _uiState.update { it.copy(composingCursor = nextPos) }
+            }
+            return
+        }
+        if (state.inlineLexiconDraft != null) {
+            _uiState.update { st ->
+                val d = st.inlineLexiconDraft ?: return@update st
+                val updated = when {
+                    dx != 0 -> d.moveCursorHorizontal(dx)
+                    dy < 0 -> when (d.activeField) {
+                        InlineLexiconField.NOTE -> d.focusField(InlineLexiconField.BODY)
+                        InlineLexiconField.BODY -> d.focusField(InlineLexiconField.TRIGGER)
+                        InlineLexiconField.TRIGGER -> d
+                    }
+                    dy > 0 -> when (d.activeField) {
+                        InlineLexiconField.TRIGGER -> d.focusField(InlineLexiconField.BODY)
+                        InlineLexiconField.BODY -> d.focusField(InlineLexiconField.NOTE)
+                        InlineLexiconField.NOTE -> d
+                    }
+                    else -> d
+                }
+                st.copy(inlineLexiconDraft = updated)
             }
             return
         }
@@ -3319,6 +3647,32 @@ class PadKeyImeService : InputMethodService() {
     private fun handleSoftEditAction(action: SoftEditAction, selecting: Boolean) {
         val ic = currentInputConnection ?: return
         val curState = _uiState.value
+        if (curState.composingRaw.isEmpty() && curState.inlineLexiconDraft != null) {
+            val d = curState.inlineLexiconDraft
+            when (action) {
+                SoftEditAction.LEFT -> _uiState.update { st -> st.copy(inlineLexiconDraft = st.inlineLexiconDraft?.moveCursorHorizontal(-1)) }
+                SoftEditAction.RIGHT -> _uiState.update { st -> st.copy(inlineLexiconDraft = st.inlineLexiconDraft?.moveCursorHorizontal(+1)) }
+                SoftEditAction.UP -> handleSoftCursorMove(0, -1)
+                SoftEditAction.DOWN -> handleSoftCursorMove(0, +1)
+                SoftEditAction.HOME -> _uiState.update { st -> st.copy(inlineLexiconDraft = st.inlineLexiconDraft?.copy(cursor = 0)) }
+                SoftEditAction.END -> _uiState.update { st ->
+                    val cur = st.inlineLexiconDraft ?: return@update st
+                    st.copy(inlineLexiconDraft = cur.copy(cursor = cur.activeText().length))
+                }
+                SoftEditAction.DELETE -> handleSoftBackspace()
+                SoftEditAction.COPY -> copyTextToSystemClipboard(d.activeText(), "已复制当前格内容")
+                SoftEditAction.PASTE -> {
+                    val clipTxt = try {
+                        clipboardManager.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    if (clipTxt.isNotEmpty()) commitDirectText(clipTxt, applySmartRules = false)
+                }
+                else -> Unit
+            }
+            return
+        }
         if (curState.composingRaw.isNotEmpty()) {
             when (action) {
                 SoftEditAction.LEFT -> {
@@ -3425,6 +3779,25 @@ class PadKeyImeService : InputMethodService() {
         }
 
         val curFocus = extracted.selectionEnd.coerceIn(0, text.length)
+        if (action == SoftEditAction.UP || action == SoftEditAction.DOWN) {
+            // Delegate vertical movement to the host editor's real visual line layout via DPAD_UP/DOWN
+            // so soft-wrapped multi-line paragraphs (without manual '\n') move accurately line-by-line!
+            if (action == SoftEditAction.UP && curFocus <= 0) return
+            if (action == SoftEditAction.DOWN && curFocus >= text.length) return
+            val keyCode = if (action == SoftEditAction.UP) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN
+            sendDpadVertical(ic, keyCode, selecting)
+            if (selecting) {
+                if (editSelectionAnchor !in 0..text.length) {
+                    editSelectionAnchor = extracted.selectionStart.coerceIn(0, text.length)
+                }
+                _uiState.update { it.copy(hasActiveSoftSelection = true) }
+            } else {
+                editSelectionAnchor = -1
+                _uiState.update { it.copy(hasActiveSoftSelection = false) }
+            }
+            return
+        }
+
         val anchor = if (selecting) {
             if (editSelectionAnchor in 0..text.length) editSelectionAnchor else extracted.selectionStart.coerceIn(0, text.length)
         } else {
@@ -3447,8 +3820,6 @@ class PadKeyImeService : InputMethodService() {
                 if (p < text.length && Character.isLowSurrogate(text[p]) && Character.isHighSurrogate(text[p - 1])) p++
                 p
             }
-            SoftEditAction.UP -> SmartInputHelper.computeLogicalVerticalCursor(text, curFocus, -1) ?: curFocus
-            SoftEditAction.DOWN -> SmartInputHelper.computeLogicalVerticalCursor(text, curFocus, +1) ?: curFocus
             SoftEditAction.HOME -> SmartInputHelper.findLineStart(text, curFocus)
             SoftEditAction.END -> SmartInputHelper.findLineEnd(text, curFocus)
             else -> curFocus
@@ -3458,6 +3829,19 @@ class PadKeyImeService : InputMethodService() {
             ic.setSelection(anchor, nextPos)
         } else {
             ic.setSelection(nextPos, nextPos)
+        }
+    }
+
+    private fun sendDpadVertical(ic: InputConnection, keyCode: Int, selecting: Boolean) {
+        val now = SystemClock.uptimeMillis()
+        val meta = if (selecting) KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON else 0
+        if (selecting) {
+            ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, 0, meta))
+        }
+        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, meta))
+        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, meta))
+        if (selecting) {
+            ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, 0, 0))
         }
     }
 

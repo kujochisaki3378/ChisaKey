@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -536,7 +537,7 @@ fun SettingsLexiconSection(
                     LexiconTab.WORDS -> {
                         val filtered = customWords.filter {
                             q.isEmpty() || it.code.contains(q, true) || it.word.contains(q, true)
-                        }.take(40)
+                        }.take(80)
                         if (filtered.isEmpty()) {
                             LexiconEmptyMascot("暂无匹配的自定义词条，可在上方新增或批量导入")
                         } else {
@@ -591,7 +592,7 @@ fun SettingsLexiconSection(
                                 q.isEmpty() || e.symbol.contains(q, true) || e.name.contains(q, true) ||
                                     e.aliases.any { it.contains(q, true) }
                             }
-                            .take(40)
+                            .take(80)
                         if (merged.isEmpty()) {
                             LexiconEmptyMascot("暂无匹配的颜文字")
                         } else {
@@ -618,7 +619,7 @@ fun SettingsLexiconSection(
                     }
                     LexiconTab.SYMBOLS -> {
                         val customSet = customSymbols.map { it.symbol }.toHashSet()
-                        val builtInPool = SymbolRepository.searchCuratedSymbols(q, emptyMap(), limit = 40)
+                        val builtInPool = SymbolRepository.searchCuratedSymbols(q, emptyMap(), limit = 80)
                         val customFiltered = customSymbols.filter { rec ->
                             q.isEmpty() || rec.symbol.contains(q, true) || rec.name.contains(q, true) ||
                                 rec.triggers.any { it.contains(q, true) }
@@ -626,7 +627,7 @@ fun SettingsLexiconSection(
                         val combined = (customFiltered.map { Triple(it.triggers.joinToString(", "), it.symbol, "${it.name} · 自定义") } +
                             builtInPool.filter { it.symbol !in customSet && it.symbol !in hiddenSymbols }
                                 .map { Triple(it.aliases.take(4).joinToString(", "), it.symbol, it.name) }
-                            ).take(40)
+                            ).take(80)
 
                         if (combined.isEmpty()) {
                             LexiconEmptyMascot("暂无匹配的符号")
@@ -670,46 +671,70 @@ private fun LexiconItemRow(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            // Line 1: Full-width content (kaomoji / symbol / phrase) — never squeezed into "..."
             Text(
-                text = code.ifEmpty { "-" },
-                style = MaterialTheme.typography.labelMedium,
-                fontFamily = FontFamily.Monospace,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .width(120.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
-                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                modifier = Modifier.fillMaxWidth()
             )
-            Column(modifier = Modifier.weight(1f)) {
+            // Line 2: Compact trigger code pill + tag + compact edit/delete action pills
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
-                    text = value,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
+                    text = code.ifEmpty { "-" },
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
                 )
-                if (tag.isNotEmpty()) {
-                    Text(
-                        text = tag,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Text(
+                    text = tag,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "改",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                        .clickable(onClick = onEdit)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+                Text(
+                    text = "删",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.error.copy(alpha = 0.10f))
+                        .clickable(onClick = onDelete)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                )
             }
-            TextButton(onClick = onEdit) { Text("改") }
-            TextButton(onClick = onDelete) { Text("删", color = MaterialTheme.colorScheme.error) }
         }
     }
 }

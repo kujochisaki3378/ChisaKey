@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
 """
-Builds two zero-GC, uncompressed mmap-ready binary assets for ChisaKey:
-  1. app/src/main/assets/pinyin_dict.bin   (magic "CKPD", v2)
+Builds two zero-GC, uncompressed mmap-ready binary assets for ChisaKey (~20 MB Release tier):
+  1. app/src/main/assets/pinyin_dict.bin   (magic "CKPD", v3)
   2. app/src/main/assets/pinyin_bigram.bin (magic "CKBG", v1)
 
-Both are stored uncompressed inside APK (noCompress += "bin") so Android maps
-them directly via AssetFileDescriptor + FileChannel.map(READ_ONLY) with zero
-JVM HashMap heap allocation and <2ms cold start.
+Supports compiling directly from CC-BY-4.0 Wanxiang Pinyin (`amzxyz/rime-wanxiang-data`)
+via `--wanxiang-dir <unpacked_dicts_dir>`, with automatic fallback to `scripts/pinyin_dict_source.tsv.gz`.
 """
 
 from __future__ import annotations
 
+import argparse
 import gzip
 import math
 import os
 import shutil
 import struct
+import unicodedata
 from collections import defaultdict
 from pathlib import Path
 
@@ -31,14 +32,13 @@ def ensure_source_backup() -> None:
     SCRIPTS.mkdir(parents=True, exist_ok=True)
     if SRC_GZ.exists():
         return
+    if not DICT_OUT.exists():
+        return
     with open(DICT_OUT, "rb") as f:
         magic = f.read(2)
-    if magic != b"\x1f\x8b":
-        raise RuntimeError(
-            f"{DICT_OUT} is already compiled binary and {SRC_GZ} does not exist!"
-        )
-    shutil.copy2(DICT_OUT, SRC_GZ)
-    print(f"Backed up original gzip dictionary to {SRC_GZ}")
+    if magic == b"\x1f\x8b":
+        shutil.copy2(DICT_OUT, SRC_GZ)
+        print(f"Backed up original gzip dictionary to {SRC_GZ}")
 
 
 def encode_weight_f16(weight: int) -> int:
@@ -88,8 +88,108 @@ def fnv1a_64_utf16(s: str) -> int:
     return h
 
 
-def load_source_entries():
+def normalize_syllable(raw_syl: str) -> str:
+    """Strips Unicode tone marks and normalizes ü -> v (after l/n) or u (after j/q/x/y)."""
+    s = raw_syl.strip().lower()
+    if not s:
+        return ""
+    if ";" in s:
+        s = s.split(";", 1)[0]
+    out = []
+    for ch in s:
+        if ch in "ǖǘǚǜü":
+            out.append("v")
+        elif "a" <= ch <= "z":
+            out.append(ch)
+        else:
+            decomp = unicodedata.normalize("NFD", ch)
+            for c in decomp:
+                if unicodedata.category(c) != "Mn" and "a" <= c <= "z":
+                    out.append(c)
+    res = "".join(out)
+    if res and res[0] in "jqxy" and "v" in res:
+        res = res.replace("v", "u")
+    if res == "ng" or res == "m" or res == "n":
+        return ""
+    return res
+
+
+def is_bmp_cjk_word(word: str) -> bool:
+    if not word or len(word) > 15:
+        return False
+    for ch in word:
+        cp = ord(ch)
+        if cp > 0xFFFF:
+            return False
+        if not (0x3400 <= cp <= 0x9FFF or 0xF900 <= cp <= 0xFAFF):
+            return False
+    return True
+
+
+def parse_yaml_dict(path: Path) -> list[tuple[str, list[str], int]]:
+    out: list[tuple[str, list[str], int]] = []
+    in_body = False
+    with path.open("r", encoding="utf-8") as f:
+        for line in f:
+            s = line.strip()
+            if not in_body:
+                if s == "...":
+                    in_body = True
+                continue
+            if not s or s.startswith("#"):
+                continue
+            parts = s.split("\t")
+            if len(parts) < 2:
+                continue
+            word = parts[0].strip()
+            if not is_bmp_cjk_word(word):
+                continue
+            raw_syls = [p for p in parts[1].strip().split(" ") if p]
+            if not raw_syls or len(raw_syls) > 6 or len(raw_syls) != len(word):
+                continue
+            syls = [normalize_syllable(p) for p in raw_syls]
+            if any(not x or len(x) > 6 or not x.isascii() or not x.isalpha() for x in syls):
+                continue
+            weight = 1
+            if len(parts) >= 3:
+                w_str = parts[2].strip().rstrip("%")
+                if w_str.isdigit():
+                    weight = int(w_str)
+            out.append((word, syls, max(1, weight)))
+    return out
+
+
+def load_wanxiang_curated_abbrs(wanxiang_dir: Path) -> dict[str, list[str]]:
+    """Loads curated high-frequency (abbr -> ordered list of words) from abbrev.dict.yaml."""
+    res: dict[str, list[str]] = defaultdict(list)
+    p = next(wanxiang_dir.rglob("abbrev.dict.yaml"), None)
+    if p is None:
+        return res
+    in_body = False
+    with p.open("r", encoding="utf-8") as f:
+        for line in f:
+            s = line.strip()
+            if not in_body:
+                if s == "...":
+                    in_body = True
+                continue
+            if not s or s.startswith("#"):
+                continue
+            parts = s.split("\t")
+            if len(parts) < 2:
+                continue
+            word = parts[0].strip()
+            abbr = parts[1].strip().lower()
+            if is_bmp_cjk_word(word) and 2 <= len(abbr) <= 6 and abbr.isascii() and abbr.isalpha():
+                if word not in res[abbr]:
+                    res[abbr].append(word)
+    return res
+
+
+def load_legacy_source_entries():
     entries = []
+    if not SRC_GZ.exists():
+        return entries
     with gzip.open(SRC_GZ, "rt", encoding="utf-8") as f:
         for line in f:
             line = line.rstrip("\r\n")
@@ -101,30 +201,99 @@ def load_source_entries():
             word = parts[0]
             py_field = parts[1]
             weight = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 1
-            syls = [p for p in py_field.split(" ") if p]
+            syls = [p.lower() for p in py_field.split(" ") if p]
             if not syls or len(syls) > 6 or len(word) > 15:
                 continue
             if any(len(s) > 6 or not s.isalpha() or not s.isascii() for s in syls):
                 continue
-            full_code = "".join(syls).lower()
-            abbr_code = "".join(s[0] for s in syls).lower()
-            entries.append((word, full_code, abbr_code, [s.lower() for s in syls], weight))
+            full_code = "".join(syls)
+            abbr_code = "".join(s[0] for s in syls)
+            entries.append((word, full_code, abbr_code, syls, weight))
     return entries
 
 
-def build_dict_binary(all_entries):
-    # Preserve 100% of 1..2-char entries + high-frequency 3..4-char phrases (wt>=500) & 5..6-char (wt>=1500)
-    # so the full signed release APK stays comfortably under 10 MB while keeping all everyday phrases intact.
-    entries = [
-        e for e in all_entries
-        if len(e[0]) <= 2 or (len(e[0]) in (3, 4) and e[4] >= 500) or (len(e[0]) >= 5 and e[4] >= 1500)
-    ]
+def load_wanxiang_entries(wanxiang_dir: Path):
+    """
+    Loads and merges CC-BY-4.0 Wanxiang tables:
+      - `zi.dict.yaml` (all clean BMP single characters, summed across tones)
+      - `jichu.dict.yaml` (full 1.56M phrase table for Bigram mining, filtered for CKPD v3 ~20MB tier)
+      - `diming.dict.yaml` (high-frequency place names)
+      - `cuoyin.dict.yaml` (common mispronunciation phrases)
+    Returns `(dict_entries, all_bigram_entries, curated_abbrs)`.
+    """
+    merged_all: dict[tuple[str, tuple[str, ...]], int] = {}
 
+    def ingest(items: list[tuple[str, list[str], int]], scale: float = 1.0) -> None:
+        for word, syls, wt in items:
+            key = (word, tuple(syls))
+            scaled = max(1, int(round(wt * scale)))
+            merged_all[key] = merged_all.get(key, 0) + scaled
+
+    zi_path = next(wanxiang_dir.rglob("zi.dict.yaml"), None)
+    jichu_path = next(wanxiang_dir.rglob("jichu.dict.yaml"), None)
+    diming_path = next(wanxiang_dir.rglob("diming.dict.yaml"), None)
+    cuoyin_path = next(wanxiang_dir.rglob("cuoyin.dict.yaml"), None)
+    assert zi_path and jichu_path, f"Missing zi.dict.yaml or jichu.dict.yaml in {wanxiang_dir}"
+
+    print(f"Parsing {zi_path.name}...")
+    ingest(parse_yaml_dict(zi_path), scale=1.0)
+    print(f"Parsing {jichu_path.name}...")
+    ingest(parse_yaml_dict(jichu_path), scale=1.0)
+    if diming_path:
+        print(f"Parsing {diming_path.name}...")
+        ingest([x for x in parse_yaml_dict(diming_path) if x[2] >= 60 and len(x[0]) <= 5], scale=1.0)
+    if cuoyin_path:
+        print(f"Parsing {cuoyin_path.name}...")
+        ingest(parse_yaml_dict(cuoyin_path), scale=0.6)
+
+    # Blend any missing common 1..2 char legacy entries at low fallback weight so zero regression
+    legacy = load_legacy_source_entries()
+    for word, _, _, syls, wt in legacy:
+        if len(word) <= 2 and is_bmp_cjk_word(word) and len(syls) == len(word):
+            key = (word, tuple(syls))
+            if key not in merged_all:
+                merged_all[key] = max(1, min(wt, 120))
+
+    curated_abbrs = load_wanxiang_curated_abbrs(wanxiang_dir)
+    curated_words = {w for lst in curated_abbrs.values() for w in lst}
+
+    all_bigram_entries = []
+    dict_entries = []
+    for (word, syl_tuple), weight in merged_all.items():
+        syls = list(syl_tuple)
+        full_code = "".join(syls)
+        abbr_code = "".join(s[0] for s in syls)
+        rec = (word, full_code, abbr_code, syls, weight)
+        all_bigram_entries.append(rec)
+
+        L = len(word)
+        keep = (
+            L == 1
+            or (word in curated_words)
+            or (L == 2 and weight >= 50)
+            or (L == 3 and weight >= 560)
+            or (L == 4 and weight >= 680)
+            or (L in (5, 6) and weight >= 1200)
+        )
+        if keep:
+            dict_entries.append(rec)
+
+    print(
+        f"Wanxiang merged: total_for_bigram={len(all_bigram_entries)}, "
+        f"kept_for_dict={len(dict_entries)}, curated_abbr_keys={len(curated_abbrs)}"
+    )
+    return dict_entries, all_bigram_entries, curated_abbrs
+
+
+def build_dict_binary(entries, curated_abbrs: dict[str, list[str]] | None = None):
     by_full: dict[str, list] = defaultdict(list)
     for item in entries:
         by_full[item[1]].append(item)
 
+    # Sort entries inside every fullCode bucket by weight DESC so lookupFull() is already ranked!
     sorted_full_keys = sorted(by_full.keys())
+    for code in sorted_full_keys:
+        by_full[code].sort(key=lambda x: (-x[4], len(x[0]), x[0]))
 
     # Deduplicated UTF-16LE word pool
     word_pool_chars: list[str] = []
@@ -148,7 +317,8 @@ def build_dict_binary(all_entries):
 
     packed_entries: list[int] = []
     full_key_records = []
-    abbr_map: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    # CRITICAL FIX: Collect ALL candidate postings per abbr (NO premature alphabetical truncation!)
+    abbr_map: dict[str, list[tuple[int, str, int]]] = defaultdict(list)
     initial_map: dict[str, list[tuple[int, str, int]]] = defaultdict(list)
     char_to_py_best: dict[tuple[int, int], int] = {}
 
@@ -164,20 +334,23 @@ def build_dict_binary(all_entries):
             syl_pack = syl_count & 0x7
             for k, s in enumerate(syls):
                 syl_pack |= (len(s) & 0x7) << (3 + k * 3)
-            assert w_off < (1 << 20), f"word pool exceeded 1M chars: {w_off}"
+            assert w_off < (1 << 23), f"word pool exceeded 8.38M chars: {w_off}"
+            # CKPD v3 entry packing (64-bit):
+            # bits 0..22  (23b): wOff
+            # bits 23..26 (4b):  wLen
+            # bits 27..42 (16b): wF16
+            # bits 43..63 (21b): sylPack
             packed = (
-                (w_off & 0xFFFFF)
-                | ((w_len & 0xF) << 20)
-                | ((w_f16 & 0xFFFF) << 24)
-                | ((syl_pack & 0x1FFFFF) << 40)
+                (w_off & 0x7FFFFF)
+                | ((w_len & 0xF) << 23)
+                | ((w_f16 & 0xFFFF) << 27)
+                | ((syl_pack & 0x1FFFFF) << 43)
             )
             e_idx = len(packed_entries)
             packed_entries.append(packed)
 
             if 2 <= syl_count <= 6:
-                lst = abbr_map[abbr_code]
-                if len(lst) < 24:
-                    lst.append((weight, e_idx))
+                abbr_map[abbr_code].append((weight, word, e_idx))
             if syl_count == 1 and len(full_code) > 0:
                 initial_map[full_code[0]].append((weight, word, e_idx))
                 if len(word) == 1:
@@ -189,53 +362,61 @@ def build_dict_binary(all_entries):
 
         full_key_records.append((code, entry_start, len(packed_entries) - entry_start))
 
-    # 5-bit packed code pool + 8-byte Long fullKeys & abbrKeys
+    assert len(packed_entries) < (1 << 24), f"entryCount exceeded 16.7M: {len(packed_entries)}"
+
+    # CKPD v3 5-bit packed code pool + 12-byte (<III) fullKeys & abbrKeys
     code_pool = bytearray()
     full_key_bin = bytearray()
     for code, e_start, e_count in full_key_records:
         c_bytes = pack_5bit_code(code)
         c_off = len(code_pool)
         code_pool.extend(c_bytes)
-        assert c_off < (1 << 21), f"code_pool overflow: {c_off}"
+        assert c_off < (1 << 26), f"code_pool overflow: {c_off}"
         assert len(code) < 64
-        assert e_count < 2048, f"entryCount overflow: {e_count}"
-        assert e_start < (1 << 18), f"entryStart overflow: {e_start}"
-        packed_fk = (
-            (c_off & 0x1FFFFF)
-            | ((len(code) & 0x3F) << 21)
-            | ((e_count & 0x7FF) << 27)
-            | ((e_start & 0x3FFFF) << 38)
-        )
-        full_key_bin.extend(struct.pack("<Q", packed_fk))
+        w0 = (c_off & 0x3FFFFFF) | ((len(code) & 0x3F) << 26)
+        full_key_bin.extend(struct.pack("<III", w0, e_start, e_count))
 
+    curated_abbrs = curated_abbrs or {}
     sorted_abbr_keys = sorted(abbr_map.keys())
     abbr_key_bin = bytearray()
     abbr_postings_bin = bytearray()
     posting_cursor = 0
     for abbr in sorted_abbr_keys:
-        postings = sorted(abbr_map[abbr], key=lambda x: -x[0])[:18]
+        raw_list = abbr_map[abbr]
+        curated_order = curated_abbrs.get(abbr)
+        if curated_order:
+            curated_set_for_abbr = set(curated_order)
+            # Mild 1.15x boost for curated abbreviations, always respecting real corpus frequency!
+            raw_list.sort(key=lambda x: -(x[0] * (1.15 if x[1] in curated_set_for_abbr else 1.0)))
+        else:
+            raw_list.sort(key=lambda x: -x[0])
+
+        # Deduplicate words inside each abbr bucket and keep up to 48 top postings!
+        seen_w = set()
+        postings = []
+        max_per_abbr = 48 if len(abbr) <= 3 else 24
+        for _, w, e_idx in raw_list:
+            if w in seen_w:
+                continue
+            seen_w.add(w)
+            postings.append(e_idx)
+            if len(postings) >= max_per_abbr:
+                break
+
         c_bytes = pack_5bit_code(abbr)
         c_off = len(code_pool)
         code_pool.extend(c_bytes)
-        assert c_off < (1 << 21)
-        assert len(abbr) < 16
-        assert len(postings) < 64
-        assert posting_cursor < (1 << 20)
-        packed_ak = (
-            (c_off & 0x1FFFFF)
-            | ((len(abbr) & 0xF) << 21)
-            | ((len(postings) & 0x3F) << 25)
-            | ((posting_cursor & 0xFFFFF) << 31)
-        )
-        abbr_key_bin.extend(struct.pack("<Q", packed_ak))
-        for _, e_idx in postings:
-            # 3-byte little-endian uint24 entry index
+        assert c_off < (1 << 26)
+        assert len(abbr) < 64
+        w0 = (c_off & 0x3FFFFFF) | ((len(abbr) & 0x3F) << 26)
+        abbr_key_bin.extend(struct.pack("<III", w0, posting_cursor, len(postings)))
+        for e_idx in postings:
             abbr_postings_bin.append(e_idx & 0xFF)
             abbr_postings_bin.append((e_idx >> 8) & 0xFF)
             abbr_postings_bin.append((e_idx >> 16) & 0xFF)
         posting_cursor += len(postings)
 
-    # 26 initial single-char buckets (top 18 distinct words per letter)
+    # 26 initial single-char buckets (top 36 distinct single chars per letter)
     init_offsets_bin = bytearray()
     init_postings_bin = bytearray()
     init_cursor = 0
@@ -245,10 +426,10 @@ def build_dict_binary(all_entries):
         seen_w = set()
         picked = []
         for _, w, e_idx in cand_list:
-            if w not in seen_w:
+            if len(w) == 1 and w not in seen_w:
                 seen_w.add(w)
                 picked.append(e_idx)
-                if len(picked) >= 18:
+                if len(picked) >= 36:
                     break
         init_offsets_bin.extend(struct.pack("<II", init_cursor, len(picked)))
         for e_idx in picked:
@@ -310,7 +491,7 @@ def build_dict_binary(all_entries):
     header = struct.pack(
         "<16I",
         0x44504B43,  # "CKPD"
-        2,  # version 2 (8B packed keys, 5-bit codes, 3B abbr postings)
+        3,           # version 3 (12B fullKey/abbrKey, 23b wOff, weight-sorted abbr buckets)
         len(packed_entries),
         len(sorted_full_keys),
         full_keys_off,
@@ -333,9 +514,9 @@ def build_dict_binary(all_entries):
         f.write(body)
 
     print(
-        f"Wrote {DICT_OUT.name}: {os.path.getsize(DICT_OUT)/1024/1024:.2f} MB "
+        f"Wrote {DICT_OUT.name} (CKPD v3): {os.path.getsize(DICT_OUT)/1024/1024:.2f} MB "
         f"(entries={len(packed_entries)}, fullKeys={len(sorted_full_keys)}, "
-        f"abbrKeys={len(sorted_abbr_keys)}, charToPy={len(c2p_items)})"
+        f"abbrKeys={len(sorted_abbr_keys)}, wordPoolChars={cur_char_off}, charToPy={len(c2p_items)})"
     )
 
 
@@ -379,6 +560,9 @@ CURATED_BIGRAMS: list[tuple[str, list[tuple[str, float]]]] = [
     ("为什么", [("要", 910), ("会", 900), ("不", 890), ("这么", 880), ("这样", 870), ("没有", 860), ("不能", 850)]),
     ("这个", [("问题", 930), ("方案", 910), ("时候", 900), ("功能", 890), ("东西", 880), ("版本", 870), ("地方", 860), ("软件", 850), ("效果", 840), ("键盘", 830), ("输入法", 820), ("设计", 810), ("人", 800)]),
     ("那个", [("时候", 920), ("人", 890), ("东西", 880), ("地方", 870), ("问题", 860), ("方案", 850), ("版本", 840)]),
+    ("方案", [("是", 960), ("的", 910), ("可以", 880), ("需要", 860), ("比较", 850), ("实施", 830), ("设计", 820), ("不错", 810)]),
+    ("解决方案", [("是", 970), ("就是", 910), ("可以", 880), ("的", 870), ("需要", 850)]),
+    ("会", [("让", 930), ("有", 920), ("是", 910), ("导致", 900), ("出现", 890), ("不会", 880), ("更", 870), ("比较", 860), ("增加", 850), ("影响", 840)]),
     ("很", [("好", 940), ("多", 910), ("大", 890), ("快", 880), ("方便", 870), ("舒服", 860), ("好用", 850), ("不错", 840), ("重要", 830), ("简单", 820), ("厉害", 810), ("开心", 800), ("高", 790), ("清楚", 780)]),
     ("太", [("好了", 940), ("棒了", 910), ("厉害", 900), ("快", 880), ("慢", 870), ("贵", 860), ("难", 850), ("强", 840), ("方便", 830), ("好用", 820), ("离谱", 810)]),
     ("比较", [("好", 910), ("多", 890), ("方便", 880), ("简单", 870), ("快", 860), ("大", 850), ("舒服", 840), ("喜欢", 830), ("容易", 820), ("清楚", 810)]),
@@ -403,7 +587,7 @@ CURATED_BIGRAMS: list[tuple[str, list[tuple[str, float]]]] = [
 ]
 
 
-def build_bigram_binary(entries):
+def build_bigram_binary(entries, max_vocab: int = 58_000, max_edges: int = 520_000):
     word_weight: dict[str, int] = {}
     for word, _, _, _, weight in entries:
         if weight > word_weight.get(word, 0):
@@ -417,7 +601,7 @@ def build_bigram_binary(entries):
             continue
         if L == 2:
             a, b = word[0], word[1]
-            if weight >= 250:
+            if weight >= 120:
                 pair_score[a][b] += math.sqrt(weight) * 0.65
         else:
             best_splits = []
@@ -454,7 +638,7 @@ def build_bigram_binary(entries):
     for prev_w, next_map in pair_score.items():
         if len(prev_w) > 4:
             continue
-        top_nexts = sorted(next_map.items(), key=lambda kv: -kv[1])[:20]
+        top_nexts = sorted(next_map.items(), key=lambda kv: -kv[1])[:24]
         total_out = sum(v for _, v in top_nexts) + 1e-6
         for rank, (next_w, raw_sc) in enumerate(top_nexts):
             if len(next_w) > 4:
@@ -484,23 +668,33 @@ def build_bigram_binary(entries):
         for _, n in lst:
             vocab_set.add(n)
 
-    MAX_EDGES = 120_000
-    MAX_VOCAB = 32_000
+    # Pass 1: admit top edges while growing vocab up to max_vocab
     for sc, p, n in candidate_edges:
-        if total_kept >= MAX_EDGES:
+        if total_kept >= max_edges:
             break
         if (p, n) in seen_pairs:
             continue
-        if len(kept_by_prev[p]) >= 18:
+        if len(kept_by_prev[p]) >= 24:
             continue
         new_words = (0 if p in vocab_set else 1) + (0 if n in vocab_set else 1)
-        if len(vocab_set) + new_words > MAX_VOCAB:
+        if len(vocab_set) + new_words > max_vocab:
             continue
         kept_by_prev[p].append((sc, n))
         seen_pairs.add((p, n))
         vocab_set.add(p)
         vocab_set.add(n)
         total_kept += 1
+
+    # Pass 2: densify edges among the already-admitted vocab
+    for sc, p, n in candidate_edges:
+        if total_kept >= max_edges:
+            break
+        if (p, n) in seen_pairs:
+            continue
+        if p in vocab_set and n in vocab_set and len(kept_by_prev[p]) < 24:
+            kept_by_prev[p].append((sc, n))
+            seen_pairs.add((p, n))
+            total_kept += 1
 
     sorted_vocab = sorted(vocab_set)
     assert len(sorted_vocab) <= 65535
@@ -599,17 +793,26 @@ def build_bigram_binary(entries):
         f.write(body)
 
     print(
-        f"Wrote {BIGRAM_OUT.name}: {os.path.getsize(BIGRAM_OUT)/1024/1024:.2f} MB "
+        f"Wrote {BIGRAM_OUT.name} (CKBG v1): {os.path.getsize(BIGRAM_OUT)/1024/1024:.2f} MB "
         f"(vocab={len(sorted_vocab)}, edges={edge_cursor})"
     )
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--wanxiang-dir", type=Path, default=None)
+    args = parser.parse_args()
+
     ensure_source_backup()
-    entries = load_source_entries()
-    print(f"Loaded {len(entries)} source entries from {SRC_GZ.name}")
-    build_dict_binary(entries)
-    build_bigram_binary(entries)
+    if args.wanxiang_dir is not None and args.wanxiang_dir.exists():
+        dict_entries, bigram_entries, curated_abbrs = load_wanxiang_entries(args.wanxiang_dir)
+        build_dict_binary(dict_entries, curated_abbrs=curated_abbrs)
+        build_bigram_binary(bigram_entries, max_vocab=58_000, max_edges=520_000)
+    else:
+        entries = load_legacy_source_entries()
+        print(f"Loaded {len(entries)} source entries from {SRC_GZ.name}")
+        build_dict_binary(entries)
+        build_bigram_binary(entries)
 
 
 if __name__ == "__main__":
