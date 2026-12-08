@@ -304,6 +304,17 @@ object PinyinDictIndex {
             return out
         }
 
+        /** Zero-allocation O(1) top-weight lookup (avoids unpacking entire entry bucket). */
+        fun lookupTopWeight(code: String): Int {
+            val fkIdx = findFullKeyIndex(code)
+            if (fkIdx < 0) return 0
+            val eCount = fkEntryCount(fkIdx)
+            if (eCount <= 0) return 0
+            val eStart = fkEntryStart(fkIdx)
+            val packed = buf.getLong(entriesOff + eStart * 8)
+            return decodeWeightF16(entryWF16(packed))
+        }
+
         fun lookupAbbr(abbr: String): List<DictWord> {
             var lo = 0
             var hi = abbrKeyCount - 1
@@ -759,6 +770,7 @@ object PinyinDictIndex {
             }
 
             val loaded = loadCachedHotwordsInternal(context)
+            richInitialCache.clear()
             _loadedCount.value = baseTotalCount + loaded
             AppPrefs.setLastHotwordSyncTime(System.currentTimeMillis())
             Log.i(TAG, "Synced $loaded hotwords cleanly")
@@ -771,6 +783,13 @@ object PinyinDictIndex {
         }
     }
 
+    fun lookupTopWeight(code: String): Int {
+        val m = mappedDict
+        val baseW = m?.lookupTopWeight(code) ?: legacyFullMap[code]?.firstOrNull()?.weight ?: 0
+        val hotW = hotFullMap[code]?.firstOrNull()?.weight ?: 0
+        return maxOf(baseW, hotW)
+    }
+
     fun lookupFull(code: String): List<DictWord> {
         val m = mappedDict
         val base = m?.lookupFull(code) ?: legacyFullMap[code]
@@ -778,7 +797,7 @@ object PinyinDictIndex {
         return when {
             hot == null -> base.orEmpty()
             base.isNullOrEmpty() -> hot
-            else -> base + hot
+            else -> (base + hot).sortedByDescending { it.weight }
         }
     }
 
@@ -789,7 +808,7 @@ object PinyinDictIndex {
         return when {
             hot == null -> base.orEmpty()
             base.isNullOrEmpty() -> hot
-            else -> base + hot
+            else -> (base + hot).sortedByDescending { it.weight }
         }
     }
 

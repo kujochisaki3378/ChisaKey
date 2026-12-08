@@ -1,5 +1,6 @@
 package com.padkeyext.ui
 
+import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -27,17 +28,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -64,11 +65,28 @@ class ClipboardEditActivity : ComponentActivity() {
         const val MAX_CHARS = 7000
     }
 
+    private var activeClipIdState by mutableLongStateOf(-1L)
+    private var incomingTextState by mutableStateOf("")
+    private var intentGeneration by mutableLongStateOf(0L)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        loadFromIntent(intent)
+    }
+
+    private fun loadFromIntent(src: Intent) {
+        val id = src.getLongExtra(EXTRA_CLIP_ID, -1L)
+        if (id < 0L) return
+        activeClipIdState = id
+        incomingTextState = src.getStringExtra(EXTRA_CLIP_TEXT).orEmpty().take(MAX_CHARS)
+        intentGeneration++
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val clipId = intent.getLongExtra(EXTRA_CLIP_ID, -1L)
-        val initialText = intent.getStringExtra(EXTRA_CLIP_TEXT).orEmpty().take(MAX_CHARS)
-        if (clipId < 0L) {
+        loadFromIntent(intent)
+        if (activeClipIdState < 0L) {
             finish()
             return
         }
@@ -76,13 +94,18 @@ class ClipboardEditActivity : ComponentActivity() {
         setContent {
             PadKeyExtTheme {
                 val scope = rememberCoroutineScope()
-                var tfv by remember {
-                    mutableStateOf(TextFieldValue(initialText, selection = TextRange(initialText.length)))
+                val clipId = activeClipIdState
+                val gen = intentGeneration
+                var tfv by rememberSaveable(clipId, gen, stateSaver = TextFieldValue.Saver) {
+                    mutableStateOf(
+                        TextFieldValue(incomingTextState, selection = TextRange(incomingTextState.length))
+                    )
                 }
+                var isSaving by remember { mutableStateOf(false) }
                 val focusRequester = remember { FocusRequester() }
                 val scrollState = rememberScrollState()
 
-                LaunchedEffect(Unit) {
+                LaunchedEffect(clipId, gen) {
                     focusRequester.requestFocus()
                 }
 
@@ -93,7 +116,7 @@ class ClipboardEditActivity : ComponentActivity() {
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                            onClick = { finish() }
+                            onClick = { if (!isSaving) finish() }
                         ),
                     contentAlignment = Alignment.BottomCenter
                 ) {
@@ -171,7 +194,7 @@ class ClipboardEditActivity : ComponentActivity() {
                                         .height(44.dp)
                                         .clip(RoundedCornerShape(22.dp))
                                         .background(MaterialTheme.colorScheme.surfaceVariant)
-                                        .clickable { finish() },
+                                        .clickable(enabled = !isSaving) { finish() },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
@@ -186,17 +209,14 @@ class ClipboardEditActivity : ComponentActivity() {
                                         .weight(1f)
                                         .height(44.dp)
                                         .clip(RoundedCornerShape(22.dp))
-                                        .background(
-                                            Brush.horizontalGradient(
-                                                listOf(Color(0xFF3B82F6), Color(0xFF60A5FA))
-                                            )
-                                        )
-                                        .clickable {
+                                        .background(MaterialTheme.colorScheme.primary)
+                                        .clickable(enabled = !isSaving) {
                                             val updated = tfv.text
-                                            if (updated.isEmpty()) {
-                                                Toast.makeText(this@ClipboardEditActivity, "内容不能为空", Toast.LENGTH_SHORT).show()
+                                            if (updated.isBlank()) {
+                                                Toast.makeText(this@ClipboardEditActivity, "内容不能为空或纯空白", Toast.LENGTH_SHORT).show()
                                                 return@clickable
                                             }
+                                            isSaving = true
                                             scope.launch(Dispatchers.IO) {
                                                 AppDatabase.getInstance(applicationContext)
                                                     .clipDao()
@@ -210,10 +230,10 @@ class ClipboardEditActivity : ComponentActivity() {
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = "确认",
+                                        text = if (isSaving) "保存中…" else "确认",
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = Color.White
+                                        color = MaterialTheme.colorScheme.onPrimary
                                     )
                                 }
                             }

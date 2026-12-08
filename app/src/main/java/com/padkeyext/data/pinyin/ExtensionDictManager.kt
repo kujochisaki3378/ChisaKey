@@ -309,7 +309,9 @@ object ExtensionDictManager {
 
     fun deletePack(packId: String) {
         val dir = appDir ?: return
-        File(dir, "$packId.tsv").delete()
+        synchronized(reloadLock) {
+            File(dir, "$packId.tsv").delete()
+        }
         val cur = AppPrefs.settings.value.enabledExtDictPacks
         if (packId in cur) AppPrefs.setEnabledExtDictPacks(cur - packId)
         reloadEnabledPacksFromDisk()
@@ -338,6 +340,7 @@ object ExtensionDictManager {
                 }
                 if (parsedMap.isEmpty()) error("下载成功但未解析到有效词条")
 
+                val writtenCount = parsedMap.size
                 val outFile = File(dir, "${spec.id}.tsv")
                 val tmpFile = File(dir, "${spec.id}.tsv.tmp")
                 tmpFile.bufferedWriter(Charsets.UTF_8).use { bw ->
@@ -352,13 +355,19 @@ object ExtensionDictManager {
                         bw.newLine()
                     }
                 }
-                if (outFile.exists()) outFile.delete()
-                tmpFile.renameTo(outFile)
+                // Free large parsedMap BEFORE reloading all packs from disk to cut peak heap by ~50%!
+                parsedMap.clear()
+                synchronized(reloadLock) {
+                    if (!tmpFile.renameTo(outFile)) {
+                        tmpFile.copyTo(outFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                }
 
                 val cur = AppPrefs.settings.value.enabledExtDictPacks
                 AppPrefs.setEnabledExtDictPacks(cur + spec.id)
                 reloadEnabledPacksFromDisk()
-                parsedMap.size
+                writtenCount
             }
         }
 
@@ -639,8 +648,10 @@ object ExtensionDictManager {
         return if (res.isNotEmpty() && res[0] in "jqxy" && 'v' in res) res.replace('v', 'u') else res
     }
 
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
     private fun parseNormalizedSyllables(raw: String): List<String> {
-        val tokens = raw.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val tokens = raw.trim().split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return emptyList()
         val out = ArrayList<String>(tokens.size)
         for (t in tokens) {

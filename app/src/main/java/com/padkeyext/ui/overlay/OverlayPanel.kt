@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.tappableElement
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -210,14 +211,19 @@ fun OverlayPanel(
         val showBottomChin = settings.softKeyboardBottomChinEnabled
         val isBottomBarCursorEnabled = settings.cursorGlideMode == CursorGlideMode.BOTTOM_BAR
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        val safeBottom = if (showBottomChin) maxOf(navBottom, 6.dp) else maxOf(navBottom, 10.dp)
+        val tappableBottom = WindowInsets.tappableElement.asPaddingValues().calculateBottomPadding()
+        val safeBottom = when {
+            showBottomChin && tappableBottom < 20.dp -> navBottom.coerceIn(6.dp, 16.dp)
+            showBottomChin -> maxOf(navBottom, 6.dp)
+            else -> maxOf(navBottom, 10.dp)
+        }
         val keyHeight = when (softProfile.heightLevel) {
             0 -> if (isCompactPhone) 46.dp else 42.dp
             2 -> if (isCompactPhone) 58.dp else 54.dp
             else -> if (isCompactPhone) 52.dp else 48.dp
         }
         val rowGap = if (isCompactPhone) 5.dp else 6.dp
-        val activeCnLayout = settings.effectiveChineseKeyLayout()
+        val activeCnLayout = settings.effectiveChineseKeyLayout(isLandscape)
         val numberRowExtra = if (settings.softShowNumberRow && activeCnLayout != ChineseKeyLayout.T9_9) {
             (keyHeight * 0.72f).coerceAtLeast(32.dp) + rowGap
         } else {
@@ -343,7 +349,12 @@ fun OverlayPanel(
                         )
                         val rightChinLabel = when (settings.softBottomChinRightAction) {
                             AppPrefs.CHIN_ACTION_CLIPBOARD -> "剪贴板" to { callbacks.onSwitchMode(PanelMode.CLIPBOARD) }
+                            AppPrefs.CHIN_ACTION_EMOJI -> "表情" to {
+                                callbacks.onSwitchMode(PanelMode.SYMBOL)
+                                callbacks.onSelectSymbolTab(SymbolRepository.CAT_EMOJI)
+                            }
                             AppPrefs.CHIN_ACTION_SYMBOL -> "符号" to { callbacks.onSwitchMode(PanelMode.SYMBOL) }
+                            AppPrefs.CHIN_ACTION_EDIT -> "返回" to { callbacks.onClose() }
                             else -> null
                         }
                         if (rightChinLabel != null) {
@@ -1285,7 +1296,7 @@ private fun ClipboardSplitContent(
                             color = subTextColor
                         )
 
-                        if (isDockedSoft && !isMultiSelect) {
+                        if (isDockedSoft && !isMultiSelect && !useSplit) {
                             Spacer(modifier = Modifier.width(4.dp))
                             Box(
                                 modifier = Modifier
@@ -1296,8 +1307,13 @@ private fun ClipboardSplitContent(
                                         else (palette?.fnBg?.copy(alpha = 0.7f) ?: MaterialTheme.colorScheme.surfaceVariant)
                                     )
                                     .clickable {
-                                        dockedSelectedIdx = index
-                                        phoneExpandedId = if (isRowExpanded) null else item.id
+                                        if (isRowExpanded) {
+                                            phoneExpandedId = null
+                                            if (isPhoneCompact && isSelected) dockedSelectedIdx = -1
+                                        } else {
+                                            dockedSelectedIdx = index
+                                            phoneExpandedId = item.id
+                                        }
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1312,8 +1328,8 @@ private fun ClipboardSplitContent(
                         }
                     }
 
-                    // Inline expanded preview & actions (triggered by right-side ⌄ button on any device, or selected row on phone)
-                    if (isDockedSoft && !isMultiSelect && (isRowExpanded || (isPhoneCompact && isSelected))) {
+                    // Inline expanded preview & actions on non-split (phone) mode
+                    if (isDockedSoft && !isMultiSelect && !useSplit && (isRowExpanded || (isPhoneCompact && isSelected))) {
                         val isTokenizingThis = isPhoneCompact && tokenizeClipId == item.id
                         if (isTokenizingThis) {
                             Spacer(modifier = Modifier.height(6.dp))
@@ -2040,7 +2056,7 @@ private fun SymbolGridContent(
         }
     }
 
-    LaunchedEffect(state.activeTabIndex, state.query, state.selectedIndex, items.size) {
+    LaunchedEffect(state.activeTabIndex, state.query, kaomojiSubIdx) {
         if (!isDockedSoft && state.selectedIndex in items.indices) {
             gridState.scrollToItem(state.selectedIndex)
         } else if (isDockedSoft) {
@@ -2907,8 +2923,8 @@ private fun ThumbSymbolTrackpad(
                                 dotNx = nx
                                 dotNy = ny
 
-                                // Check cancel bar above top fast-scroll strip (Mode A)
-                                if (latestRelease && y < -quickStripHeightPx) {
+                                // Check cancel bar above top fast-scroll strip (Mode A, normal send mode only)
+                                if (!latestEditMode && latestRelease && y < -quickStripHeightPx) {
                                     if (!isInCancelZone) {
                                         isInCancelZone = true
                                         SoftHapticFeedback.perform(view, SoftHapticKind.LONG_PRESS_OR_FLICK)

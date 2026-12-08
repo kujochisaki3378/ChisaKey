@@ -52,6 +52,7 @@ import com.padkeyext.data.pinyin.PinyinBigramIndex
 import com.padkeyext.data.pinyin.PinyinDictIndex
 import com.padkeyext.data.pinyin.ChemFormulaEngine
 import com.padkeyext.data.pinyin.PinyinEngine
+import com.padkeyext.data.pinyin.ShuangpinEngine
 import com.padkeyext.data.pinyin.T9PinyinEngine
 import com.padkeyext.data.pinyin.VModeEngine
 import com.padkeyext.data.prefs.AppPrefs
@@ -60,6 +61,7 @@ import com.padkeyext.data.prefs.ChineseKeyLayout
 import com.padkeyext.data.prefs.HwSoftKeyboardPolicy
 import com.padkeyext.data.prefs.InputLanguage
 import com.padkeyext.data.prefs.PostDeleteMode
+import com.padkeyext.data.pinyin.ShuangpinScheme
 import com.padkeyext.data.symbol.CustomLexiconStore
 import com.padkeyext.data.symbol.CustomSymbolRecord
 import com.padkeyext.data.symbol.RadicalDictIndex
@@ -120,6 +122,7 @@ class PadKeyImeService : InputMethodService() {
     private var isEditableFieldActive = false
     private val cursorPts = FloatArray(4)
     private var swipeDeleteAnchorEnd = -1
+    private var swipeClearedComposingLock = false
     private var editSelectionAnchor = -1
     private var lastDeletedUndoText = ""
     private var lastClipboardCommitText = ""
@@ -135,7 +138,7 @@ class PadKeyImeService : InputMethodService() {
     private var cachedSymbolUsage: Map<String, SymbolUsageEntity> = emptyMap()
 
     @Volatile
-    private var isInternalClipboardWrite = false
+    private var lastInternalClipWriteAtMs = 0L
 
     private var shiftAloneCandidate = false
     private var quoteOpenSingle = true
@@ -313,8 +316,7 @@ class PadKeyImeService : InputMethodService() {
     }
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
-        if (isInternalClipboardWrite) {
-            isInternalClipboardWrite = false
+        if (SystemClock.uptimeMillis() - lastInternalClipWriteAtMs < 600L) {
             return@OnPrimaryClipChangedListener
         }
         captureLiveClipboardAsync(showTopBarSuggestion = true)
@@ -402,7 +404,11 @@ class PadKeyImeService : InputMethodService() {
             }
         }
         serviceScope.launch {
+            var lastHwSig: String? = null
             AppPrefs.settings.collect { s ->
+                val hwSig = "${s.forceSoftKeyboardIgnoreHw}|${s.hwSoftKeyboardPolicy}|${s.autoSwitchImeWhenNoHardwareKeyboard}"
+                val hwChanged = lastHwSig != hwSig
+                lastHwSig = hwSig
                 mainHandler.post {
                     val prof = s.softProfile(isCurrentlyLandscape())
                     _uiState.update {
@@ -421,7 +427,10 @@ class PadKeyImeService : InputMethodService() {
                             enableFlickUpSubLabel = s.enableFlickUpSubLabel
                         )
                     }
-                    refreshHardwareKeyboardState()
+                    if (hwChanged) {
+                        refreshHardwareKeyboardState()
+                    }
+                    syncImeWindowChrome()
                     if (isEditableFieldActive || _uiState.value.composingRaw.isNotEmpty()) {
                         syncFloatingImeBar()
                     }
@@ -447,6 +456,7 @@ class PadKeyImeService : InputMethodService() {
             )
         }
         window?.window?.decorView?.requestLayout()
+        syncImeWindowChrome()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -456,6 +466,7 @@ class PadKeyImeService : InputMethodService() {
     }
 
     override fun onEvaluateInputViewShown(): Boolean {
+        super.onEvaluateInputViewShown()
         return _uiState.value.showSoftKeyboard ||
             !Settings.canDrawOverlays(this) ||
             _uiState.value.showInlineOverlay
@@ -466,6 +477,7 @@ class PadKeyImeService : InputMethodService() {
     override fun onWindowShown() {
         super.onWindowShown()
         applyTransparentImeWindow()
+        syncImeWindowChrome()
     }
 
     @Suppress("DEPRECATION")
@@ -485,6 +497,43 @@ class PadKeyImeService : InputMethodService() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 setDecorFitsSystemWindows(false)
             }
+        }
+    }
+
+    /**
+     * Keeps system navigationBarColor matched to the active keyboard background when docked,
+     * preventing OEM freeform/small-window ROMs from showing a translucent white floating gap
+     * beneath the keyboard; switches back to TRANSPARENT for floating keyboard & HW candidate bar.
+     */
+    @Suppress("DEPRECATION")
+    private fun syncImeWindowChrome() {
+        val win = window?.window ?: return
+        val st = _uiState.value
+        val dockedSoft = st.showSoftKeyboard && (!st.softKeyboardFloating || st.showInlineOverlay)
+        if (!dockedSoft) {
+            win.navigationBarColor = Color.TRANSPARENT
+            return
+        }
+        val sysDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val palette = KeyboardThemePresets.resolve(AppPrefs.settings.value, sysDark)
+        val argb = android.graphics.Color.argb(
+            (palette.panelBg.alpha * 255f).toInt().coerceIn(0, 255),
+            (palette.panelBg.red * 255f).toInt().coerceIn(0, 255),
+            (palette.panelBg.green * 255f).toInt().coerceIn(0, 255),
+            (palette.panelBg.blue * 255f).toInt().coerceIn(0, 255)
+        )
+        win.navigationBarColor = argb
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val appearance = if (!palette.isDark) {
+                android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            } else {
+                0
+            }
+            win.insetsController?.setSystemBarsAppearance(
+                appearance,
+                android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            )
         }
     }
 
@@ -554,6 +603,9 @@ class PadKeyImeService : InputMethodService() {
                         onDismissSuggestions = { clearIdleSuggestions() },
                         onForgetCandidate = { idx -> forgetCandidateAt(idx) },
                         onPinCandidateTop = { idx -> pinCandidateTopAt(idx) },
+                        onDemoteSymbolCandidate = { idx -> demoteSymbolCandidateAt(idx) },
+                        onBlockSymbolCandidate = { idx -> blockSymbolCandidateAt(idx) },
+                        onEditSymbolCandidate = { idx -> editSymbolCandidateAt(idx) },
                         onOpenClipboard = {
                             if (_uiState.value.overlayState.mode == PanelMode.CLIPBOARD) {
                                 closePanel()
@@ -620,7 +672,7 @@ class PadKeyImeService : InputMethodService() {
                         onT9Clear = { resetComposingOnly() },
                         onToggleT9 = {
                             resetComposingOnly()
-                            AppPrefs.cycleChineseKeyLayout()
+                            AppPrefs.cycleChineseKeyLayout(isCurrentlyLandscape())
                         },
                         onSetComposingRaw = { nextRaw ->
                             if (nextRaw.isEmpty()) resetComposingOnly() else updateComposing(nextRaw, nextRaw.length)
@@ -635,17 +687,36 @@ class PadKeyImeService : InputMethodService() {
         }
     }
 
+    private fun isEditableEditor(attribute: EditorInfo?, fromStartInputView: Boolean): Boolean {
+        if (attribute == null) return false
+        if (attribute.inputType != InputType.TYPE_NULL) return true
+        if (fromStartInputView) return true
+        if (attribute.packageName == "com.termux") return true
+        val action = attribute.imeOptions and EditorInfo.IME_MASK_ACTION
+        return action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED
+    }
+
+    private fun clearCrossSessionTransientState() {
+        swipeDeleteAnchorEnd = -1
+        swipeClearedComposingLock = false
+        editSelectionAnchor = -1
+        lastClipboardCommitText = ""
+        lastCommittedPinyinCode = ""
+        lastCommittedWord = ""
+        lastCommittedAtMs = 0L
+        swallowedKeyCodes.clear()
+    }
+
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         isSessionActive = true
-        isEditableFieldActive = attribute != null && attribute.inputType != InputType.TYPE_NULL
+        isEditableFieldActive = isEditableEditor(attribute, fromStartInputView = false)
         floatingImeBarManager.clearCursor()
         resetComposingOnly()
         closePanel()
         cancelLongPress()
-        swipeDeleteAnchorEnd = -1
-        editSelectionAnchor = -1
-        _uiState.update { it.copy(hasActiveSoftSelection = false) }
+        clearCrossSessionTransientState()
+        _uiState.update { it.copy(hasActiveSoftSelection = false, inlineLexiconDraft = null) }
         clearSoftUndo()
 
         val settings = AppPrefs.settings.value
@@ -704,7 +775,7 @@ class PadKeyImeService : InputMethodService() {
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
-        isEditableFieldActive = info != null && info.inputType != InputType.TYPE_NULL
+        isEditableFieldActive = isEditableEditor(info, fromStartInputView = true)
         refreshHardwareKeyboardState()
         com.padkeyext.data.prefs.CrashGuard.logEvent(
             "IME",
@@ -747,9 +818,8 @@ class PadKeyImeService : InputMethodService() {
         resetComposingOnly()
         closePanel()
         cancelLongPress()
-        swipeDeleteAnchorEnd = -1
-        editSelectionAnchor = -1
-        _uiState.update { it.copy(hasActiveSoftSelection = false) }
+        clearCrossSessionTransientState()
+        _uiState.update { it.copy(hasActiveSoftSelection = false, inlineLexiconDraft = null) }
         clearSoftUndo()
         super.onFinishInput()
     }
@@ -1030,6 +1100,54 @@ class PadKeyImeService : InputMethodService() {
             }
             swallowedKeyCodes.add(keyCode)
             return handleComposingKeyDown(keyCode, event)
+        }
+
+        // Route hardware keys cleanly into active InlineLexiconDraft so keys never leak into host App
+        if (currentState.inlineLexiconDraft != null) {
+            if (isModifierKey(keyCode)) return false
+            swallowedKeyCodes.add(keyCode)
+            when (keyCode) {
+                KeyEvent.KEYCODE_ESCAPE -> {
+                    cancelInlineLexiconDraft()
+                    return true
+                }
+                KeyEvent.KEYCODE_DEL -> {
+                    handleSoftBackspace()
+                    return true
+                }
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    handleSoftEnter()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    handleSoftCursorMove(-1, 0)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    handleSoftCursorMove(+1, 0)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    handleSoftCursorMove(0, -1)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    handleSoftCursorMove(0, +1)
+                    return true
+                }
+                KeyEvent.KEYCODE_TAB -> {
+                    handleSoftCursorMove(0, if (event.isShiftPressed) -1 else +1)
+                    return true
+                }
+                else -> {
+                    val u = event.unicodeChar
+                    if (u > 0 && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) {
+                        handleSoftChar(u.toChar())
+                        return true
+                    }
+                    return true
+                }
+            }
         }
 
         if (!isModifierKey(keyCode) && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) {
@@ -1555,7 +1673,7 @@ class PadKeyImeService : InputMethodService() {
         when (lang) {
             InputLanguage.CHINESE -> {
                 val ctxBefore = if (!currentState.isPasswordField) readContextBeforeCursor() else null
-                val activeLayout = settings.effectiveChineseKeyLayout()
+                val activeLayout = settings.effectiveChineseKeyLayout(isCurrentlyLandscape())
                 val isT9Input = raw.isNotEmpty() && raw[0] in '2'..'9'
                 val isCompactAlphaLayout = currentState.showSoftKeyboard &&
                     (activeLayout == ChineseKeyLayout.COMPACT_14 || activeLayout == ChineseKeyLayout.COMPACT_18) &&
@@ -1968,31 +2086,35 @@ class PadKeyImeService : InputMethodService() {
         val consumed = candidate.consumedLength.coerceIn(1, raw.length)
         val consumedCode = raw.substring(0, consumed)
         val remaining = raw.substring(consumed)
+        val canonicalCode = resolveCanonicalPinyinCode(consumedCode, state, isFullComposing = remaining.isEmpty())
+        val canLearn = !state.isPasswordField && state.inlineLexiconDraft == null
 
         val commitValue = candidate.commitText
         commitDirectText(commitValue)
         if (candidate.isRadical || candidate.isSymbol) {
             recordSymbolUsageAsync(commitValue)
-        } else if (state.inputLanguage == InputLanguage.CHINESE && !PinyinEngine.isUrlOrEmailRaw(consumedCode)) {
-            PinyinEngine.clearBackspaceDemotion(consumedCode, commitValue)
+        } else if (canLearn && state.inputLanguage == InputLanguage.CHINESE && !PinyinEngine.isUrlOrEmailRaw(consumedCode)) {
+            if (canonicalCode.isNotEmpty()) {
+                PinyinEngine.clearBackspaceDemotion(canonicalCode, commitValue)
+                PinyinEngine.recordSelectionAsync(canonicalCode, commitValue, serviceScope, database)
+            }
             if (prevCtxWord.isNotEmpty()) {
                 PinyinBigramIndex.recordUserBigram(prevCtxWord, commitValue, serviceScope, database)
-            }
-            if (consumedCode.isEmpty() || consumedCode[0] !in '2'..'9') {
-                PinyinEngine.recordSelectionAsync(consumedCode, commitValue, serviceScope, database)
             }
         }
 
         if (remaining.isNotEmpty()) {
-            pendingPhraseCode += consumedCode.replace("'", "")
-            pendingPhraseWord += commitValue
+            if (canonicalCode.isNotEmpty()) {
+                pendingPhraseCode += canonicalCode
+                pendingPhraseWord += commitValue
+            }
             if (trailingPunct != null) {
                 commitDirectText(remaining + trailingPunct)
                 resetComposingOnly()
             } else if (state.inputLanguage == InputLanguage.CHINESE &&
                 (remaining[0] in '2'..'9' ||
                     (state.showSoftKeyboard &&
-                        AppPrefs.settings.value.effectiveChineseKeyLayout() in setOf(ChineseKeyLayout.COMPACT_14, ChineseKeyLayout.COMPACT_18)))
+                        AppPrefs.settings.value.effectiveChineseKeyLayout(isCurrentlyLandscape()) in setOf(ChineseKeyLayout.COMPACT_14, ChineseKeyLayout.COMPACT_18)))
             ) {
                 updateComposing(remaining, remaining.length, lockedT9Syllables = emptyList())
             } else {
@@ -2029,9 +2151,11 @@ class PadKeyImeService : InputMethodService() {
                 syncFloatingImeBar()
             }
         } else {
-            val fullCode = pendingPhraseCode + consumedCode.replace("'", "")
+            val fullCode = pendingPhraseCode + canonicalCode
             val fullWord = pendingPhraseWord + commitValue
-            if (pendingPhraseWord.isNotEmpty() &&
+            if (canLearn &&
+                pendingPhraseWord.isNotEmpty() &&
+                fullCode.isNotEmpty() &&
                 !candidate.isRadical &&
                 !candidate.isSymbol &&
                 state.inputLanguage == InputLanguage.CHINESE &&
@@ -2042,8 +2166,8 @@ class PadKeyImeService : InputMethodService() {
                 }
             }
             val shouldPredictNext = trailingPunct == null &&
+                canLearn &&
                 state.inputLanguage == InputLanguage.CHINESE &&
-                !state.isPasswordField &&
                 !candidate.isRadical &&
                 !candidate.isSymbol &&
                 !PinyinEngine.isUrlOrEmailRaw(raw)
@@ -2059,6 +2183,30 @@ class PadKeyImeService : InputMethodService() {
                 showNextWordPredictions(fullWord)
             }
         }
+    }
+
+    /**
+     * Resolves canonical full pinyin code for user_words persistence so Shuangpin, T9, and 14/18-key
+     * never pollute user_words with raw compact/shuangpin key codes.
+     */
+    private fun resolveCanonicalPinyinCode(rawSegment: String, state: ImeUiState, isFullComposing: Boolean): String {
+        if (rawSegment.isEmpty() || PinyinEngine.isUrlOrEmailRaw(rawSegment)) return ""
+        val lower = rawSegment.lowercase().replace("'", "")
+        if (lower.isEmpty() || lower.startsWith("u") || lower.startsWith("v")) return ""
+        val settings = AppPrefs.settings.value
+        val isCompactOrT9 = lower.any { it in '2'..'9' } || (
+            state.showSoftKeyboard &&
+                settings.effectiveChineseKeyLayout(isCurrentlyLandscape()) != ChineseKeyLayout.QWERTY_26
+            )
+        if (isCompactOrT9) {
+            if (!isFullComposing) return ""
+            return state.composingDisplay.lowercase().filter { it in 'a'..'z' }
+        }
+        if (settings.shuangpinScheme != ShuangpinScheme.OFF) {
+            val sp = ShuangpinEngine.decode(rawSegment, settings.shuangpinScheme)
+            return sp.fullPinyin.lowercase().filter { it in 'a'..'z' }
+        }
+        return lower.filter { it in 'a'..'z' }
     }
 
     private fun moveCandidateSelection(delta: Int) {
@@ -2311,9 +2459,13 @@ class PadKeyImeService : InputMethodService() {
     }
 
     private fun pasteNextFromQueue() {
-        val nextItem = pasteQueue.removeFirstOrNull() ?: return
+        val nextRaw = pasteQueue.removeFirstOrNull() ?: return
+        val nextItem = cachedClips.firstOrNull { it.id == nextRaw.id } ?: nextRaw
         recordClipUsageAsync(nextItem.id)
         val remaining = pasteQueue.size
+        if (_uiState.value.inlineLexiconDraft == null) {
+            lastClipboardCommitText = nextItem.text
+        }
         commitDirectText(nextItem.text)
         closePanel()
         val msg = if (remaining > 0) "顺序粘贴完成，队列剩余 $remaining 项 (Alt+Q 继续)" else "顺序队列已全部粘贴完毕"
@@ -2338,11 +2490,11 @@ class PadKeyImeService : InputMethodService() {
     private fun copyTextToSystemClipboard(text: String, toastMsg: String) {
         if (text.isEmpty()) return
         try {
-            isInternalClipboardWrite = true
+            lastInternalClipWriteAtMs = SystemClock.uptimeMillis()
             clipboardManager.setPrimaryClip(ClipData.newPlainText("ChisaKey", text))
             Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show()
         } catch (_: Exception) {
-            isInternalClipboardWrite = false
+            lastInternalClipWriteAtMs = 0L
         }
     }
 
@@ -2351,23 +2503,27 @@ class PadKeyImeService : InputMethodService() {
         if (text.isEmpty()) return
         val ic = currentInputConnection ?: return
         val before = try {
-            ic.getTextBeforeCursor(text.length + 4, 0)?.toString().orEmpty()
+            ic.getTextBeforeCursor(text.length + 8, 0)?.toString().orEmpty()
         } catch (_: Exception) {
             ""
         }
+        val normalizedText = text.replace("\r\n", "\n")
+        val normalizedBefore = before.replace("\r\n", "\n")
         if (before.endsWith(text)) {
             ic.deleteSurroundingText(text.length, 0)
             lastClipboardCommitText = ""
             refreshClipboardUi()
             Toast.makeText(this, "已撤回上次剪贴板输出", Toast.LENGTH_SHORT).show()
-        } else {
-            // Cursor moved slightly or app reformatted newlines: delete by exact length fallback if non-empty
-            if (before.isNotEmpty()) {
-                ic.deleteSurroundingText(minOf(text.length, before.length), 0)
-            }
+        } else if (normalizedBefore.endsWith(normalizedText)) {
+            ic.deleteSurroundingText(normalizedText.length, 0)
             lastClipboardCommitText = ""
             refreshClipboardUi()
-            Toast.makeText(this, "已尝试撤回上次输出", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "已撤回上次剪贴板输出", Toast.LENGTH_SHORT).show()
+        } else {
+            // Never blindly delete mismatched host text when cursor moved or app switched!
+            lastClipboardCommitText = ""
+            refreshClipboardUi()
+            Toast.makeText(this, "光标位置已变动，无法安全撤回上次输出", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -2428,6 +2584,47 @@ class PadKeyImeService : InputMethodService() {
         }
     }
 
+    private fun demoteSymbolCandidateAt(index: Int) {
+        val state = _uiState.value
+        val cand = state.candidates.getOrNull(index) ?: return
+        AppPrefs.demoteSuggestSymbol(cand.commitText)
+        Toast.makeText(this, "已降低「${cand.text}」联想频率", Toast.LENGTH_SHORT).show()
+        if (state.composingRaw.isNotEmpty()) {
+            updateComposing(state.composingRaw, state.composingCursor)
+        }
+    }
+
+    private fun blockSymbolCandidateAt(index: Int) {
+        val state = _uiState.value
+        val cand = state.candidates.getOrNull(index) ?: return
+        AppPrefs.blockSuggestSymbol(cand.commitText)
+        Toast.makeText(this, "已屏蔽「${cand.text}」候选联想（可在通用设置恢复）", Toast.LENGTH_SHORT).show()
+        if (state.composingRaw.isNotEmpty()) {
+            updateComposing(state.composingRaw, state.composingCursor)
+        }
+    }
+
+    private fun editSymbolCandidateAt(index: Int) {
+        val state = _uiState.value
+        val cand = state.candidates.getOrNull(index) ?: return
+        val sym = cand.commitText
+        val existing = SymbolRepository.allSymbols.firstOrNull { it.symbol == sym }
+            ?: SymbolAssetsIndex.lookupBySymbol(sym)
+            ?: CustomLexiconStore.customSymbols.value.firstOrNull { it.symbol == sym }?.let {
+                SymbolEntry(it.symbol, it.name, SymbolRepository.CAT_MATH, it.triggers)
+            }
+            ?: CustomLexiconStore.customKaomojis.value.firstOrNull { it.symbol == sym }?.let {
+                SymbolEntry(it.symbol, it.name, SymbolRepository.CAT_KAOMOJI, it.triggers)
+            }
+            ?: SymbolEntry(
+                symbol = sym,
+                name = cand.annotation.ifEmpty { sym },
+                category = SymbolRepository.CAT_MATH,
+                aliases = listOfNotNull(state.composingRaw.lowercase().takeIf { it.isNotEmpty() })
+            )
+        startInlineLexiconEdit(existing)
+    }
+
     private fun startInlineLexiconEdit(entry: SymbolEntry) {
         val cat = when (entry.category) {
             SymbolRepository.CAT_KAOMOJI -> InlineLexiconCategory.KAOMOJI
@@ -2474,11 +2671,27 @@ class PadKeyImeService : InputMethodService() {
 
     private fun deleteSymbolEntryFromOverlay(entry: SymbolEntry) {
         val isKaomoji = entry.category == SymbolRepository.CAT_KAOMOJI
+        val removedFromVGroup = if (entry.category == SymbolRepository.CAT_CUSTOM) {
+            var hit = false
+            for (g in CustomLexiconStore.customVGroups.value) {
+                if (g.items.any { it.content == entry.symbol }) {
+                    CustomLexiconStore.removeVGroupItem(g.prefix, entry.symbol)
+                    hit = true
+                }
+            }
+            hit
+        } else false
+
         if (isKaomoji) {
             val isBuiltIn = SymbolAssetsIndex.kaomojiEntries.any { it.symbol == entry.symbol }
             CustomLexiconStore.removeOrHideKaomoji(entry.symbol, isBuiltIn)
-        } else {
-            CustomLexiconStore.removeOrHideSymbol(entry.symbol, isBuiltIn = true)
+        } else if (!removedFromVGroup) {
+            val isBuiltIn = SymbolRepository.allSymbols.any { it.symbol == entry.symbol }
+            CustomLexiconStore.removeOrHideSymbol(entry.symbol, isBuiltIn = isBuiltIn)
+            if (entry.category == SymbolRepository.CAT_CUSTOM) {
+                val isBuiltInKm = SymbolAssetsIndex.kaomojiEntries.any { it.symbol == entry.symbol }
+                CustomLexiconStore.removeOrHideKaomoji(entry.symbol, isBuiltIn = isBuiltInKm)
+            }
         }
         val ov = _uiState.value.overlayState
         if (ov.mode == PanelMode.SYMBOL) {
@@ -2526,21 +2739,26 @@ class PadKeyImeService : InputMethodService() {
             .distinct()
         val cleanNote = draft.note.trim().ifEmpty { cleanBody.take(10) }
 
+        // If the symbol body changed OR the category changed, cleanly remove/hide from the original store first
+        val origSym = draft.originalSymbol
+        val origCat = draft.originalCategory ?: draft.category
+        if (origSym != null && (origSym != cleanBody || origCat != draft.category)) {
+            when (origCat) {
+                InlineLexiconCategory.KAOMOJI -> CustomLexiconStore.removeOrHideKaomoji(origSym, draft.isBuiltIn)
+                InlineLexiconCategory.SYMBOL -> CustomLexiconStore.removeOrHideSymbol(origSym, draft.isBuiltIn)
+                InlineLexiconCategory.PHRASE -> Unit
+            }
+        }
+
         when (draft.category) {
             InlineLexiconCategory.KAOMOJI -> {
                 val triggers = rawTriggers.ifEmpty { listOf("zdy${System.currentTimeMillis() % 10000}") }
-                if (draft.originalSymbol != null && draft.originalSymbol != cleanBody) {
-                    CustomLexiconStore.removeOrHideKaomoji(draft.originalSymbol, draft.isBuiltIn)
-                }
                 CustomLexiconStore.upsertCustomKaomoji(
                     CustomSymbolRecord(symbol = cleanBody, name = cleanNote, triggers = triggers)
                 )
             }
             InlineLexiconCategory.SYMBOL -> {
                 val triggers = rawTriggers.ifEmpty { listOf("zdy${System.currentTimeMillis() % 10000}") }
-                if (draft.originalSymbol != null && draft.originalSymbol != cleanBody) {
-                    CustomLexiconStore.removeOrHideSymbol(draft.originalSymbol, draft.isBuiltIn)
-                }
                 CustomLexiconStore.upsertCustomSymbol(
                     CustomSymbolRecord(symbol = cleanBody, name = cleanNote, triggers = triggers)
                 )
@@ -2551,17 +2769,16 @@ class PadKeyImeService : InputMethodService() {
                     return
                 }
                 serviceScope.launch(Dispatchers.IO) {
-                    codes.forEach { code ->
-                        database.userWordDao().upsert(
-                            UserWordEntity(
-                                code = code,
-                                word = cleanBody,
-                                weight = 120_000,
-                                useCount = 1,
-                                isCustom = true
-                            )
+                    val entities = codes.map { code ->
+                        UserWordEntity(
+                            code = code,
+                            word = cleanBody,
+                            weight = 120_000,
+                            useCount = 1,
+                            isCustom = true
                         )
                     }
+                    database.userWordDao().upsertAll(entities)
                 }
             }
         }
@@ -2574,9 +2791,13 @@ class PadKeyImeService : InputMethodService() {
         val cand = state.candidates.getOrNull(index) ?: return
         val raw = state.composingRaw
         if (raw.isEmpty()) return
-        PinyinEngine.forgetLearnedWordAsync(raw, cand.commitText, serviceScope, database)
+        val canonical = resolveCanonicalPinyinCode(raw, state, isFullComposing = true)
+            .ifEmpty { raw.lowercase().replace("'", "") }
+        PinyinEngine.forgetLearnedWordAsync(canonical, cand.commitText, serviceScope, database)
         serviceScope.launch(Dispatchers.IO) {
-            database.userWordDao().deleteExact(raw.lowercase().replace("'", ""), cand.commitText)
+            database.userWordDao().deleteExact(canonical, cand.commitText)
+            val allWords = database.userWordDao().getAllWords()
+            PinyinEngine.updateUserWords(allWords)
             withContext(Dispatchers.Main) {
                 if (_uiState.value.composingRaw == raw) {
                     updateComposing(raw, _uiState.value.composingCursor)
@@ -2588,20 +2809,24 @@ class PadKeyImeService : InputMethodService() {
     private fun pinCandidateTopAt(index: Int) {
         val state = _uiState.value
         val cand = state.candidates.getOrNull(index) ?: return
-        val raw = state.composingRaw.lowercase().replace("'", "")
+        val raw = state.composingRaw
         if (raw.isEmpty()) return
+        val canonical = resolveCanonicalPinyinCode(raw, state, isFullComposing = true)
+        if (canonical.isEmpty()) return
         serviceScope.launch(Dispatchers.IO) {
             database.userWordDao().upsert(
                 UserWordEntity(
-                    code = raw,
+                    code = canonical,
                     word = cand.commitText,
                     weight = 140_000,
                     useCount = 10,
                     isCustom = true
                 )
             )
+            val allWords = database.userWordDao().getAllWords()
+            PinyinEngine.updateUserWords(allWords)
             withContext(Dispatchers.Main) {
-                if (_uiState.value.composingRaw.lowercase().replace("'", "") == raw) {
+                if (_uiState.value.composingRaw == raw) {
                     updateComposing(_uiState.value.composingRaw, _uiState.value.composingCursor)
                 }
             }
@@ -3023,8 +3248,12 @@ class PadKeyImeService : InputMethodService() {
         hwKeyboardActivelyTyping = false
         _uiState.update { it.copy(isIdleExpanded = false) }
         refreshHardwareKeyboardState()
-        @Suppress("DEPRECATION")
-        requestShowSelf(InputMethodManager.SHOW_FORCED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            @Suppress("DEPRECATION")
+            requestShowSelf(InputMethodManager.SHOW_FORCED)
+        } else {
+            updateInputViewShown()
+        }
         // Safety fallback: if OEM Android refuses to display IME window while a mechanical keyboard is attached
         // (e.g. system "Show virtual keyboard" toggle is off), gracefully restore the HW floating pill instead of
         // leaving both soft keyboard and mechanical keyboard stuck in limbo!
@@ -3052,11 +3281,15 @@ class PadKeyImeService : InputMethodService() {
             )
             _uiState.update { it.copy(showSoftKeyboard = showSoft) }
             updateInputViewShown()
+            syncImeWindowChrome()
             syncFloatingImeBar()
         }
     }
 
     private fun trySwitchImeOnDetach(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return false
+        }
         return try {
             if (switchToPreviousInputMethod()) {
                 true
@@ -3376,10 +3609,17 @@ class PadKeyImeService : InputMethodService() {
 
     private fun handleSoftBackspaceSwipePreview(steps: Int) {
         val state = _uiState.value
+        if (state.inlineLexiconDraft != null) return
         if (state.composingRaw.isNotEmpty()) {
-            if (steps > 0) resetComposingOnly()
+            if (steps > 0) {
+                resetComposingOnly()
+                // Pause after clearing composing pinyin: require lifting finger & starting a fresh swipe
+                // before deleting already-committed text in the host input box!
+                swipeClearedComposingLock = true
+            }
             return
         }
+        if (swipeClearedComposingLock) return
         val ic = currentInputConnection ?: return
         val extracted = try {
             ic.getExtractedText(ExtractedTextRequest(), 0)
@@ -3401,6 +3641,15 @@ class PadKeyImeService : InputMethodService() {
     }
 
     private fun handleSoftBackspaceSwipeCommit(steps: Int) {
+        if (swipeClearedComposingLock) {
+            swipeClearedComposingLock = false
+            swipeDeleteAnchorEnd = -1
+            return
+        }
+        if (_uiState.value.inlineLexiconDraft != null) {
+            swipeDeleteAnchorEnd = -1
+            return
+        }
         val ic = currentInputConnection
         val anchor = swipeDeleteAnchorEnd
         swipeDeleteAnchorEnd = -1
@@ -3441,6 +3690,8 @@ class PadKeyImeService : InputMethodService() {
 
     private fun rememberSoftUndo(deleted: String) {
         if (deleted.isEmpty()) return
+        val st = _uiState.value
+        if (st.isPasswordField || st.inlineLexiconDraft != null) return
         lastDeletedUndoText = deleted
         _uiState.update { it.copy(canUndoSoftDelete = true) }
         mainHandler.removeCallbacks(clearUndoRunnable)
@@ -3574,6 +3825,7 @@ class PadKeyImeService : InputMethodService() {
 
     private fun handleSoftSelectionDrag(dx: Int, dy: Int) {
         if (dx == 0 && dy == 0) return
+        if (_uiState.value.inlineLexiconDraft != null) return
         val ic = currentInputConnection ?: return
         if (_uiState.value.composingRaw.isNotEmpty()) {
             commitRawComposing()
@@ -3852,6 +4104,7 @@ class PadKeyImeService : InputMethodService() {
         AppPrefs.setSoftFloating(land, false)
         _uiState.update { it.copy(softKeyboardSplitLandscape = next, softKeyboardFloating = false) }
         window?.window?.decorView?.requestLayout()
+        syncImeWindowChrome()
     }
 
     private fun toggleSoftNumpadSide() {
@@ -3875,6 +4128,7 @@ class PadKeyImeService : InputMethodService() {
         AppPrefs.setSoftFloating(land, next)
         _uiState.update { it.copy(softKeyboardFloating = next) }
         window?.window?.decorView?.requestLayout()
+        syncImeWindowChrome()
     }
 
     private fun cycleSoftFloatingAlign() {
@@ -3890,6 +4144,7 @@ class PadKeyImeService : InputMethodService() {
         AppPrefs.setSoftHeightLevel(land, next)
         _uiState.update { it.copy(softKeyboardHeightLevel = next) }
         window?.window?.decorView?.requestLayout()
+        syncImeWindowChrome()
     }
 
     private fun handleSoftDismiss() {
@@ -3909,8 +4164,7 @@ class PadKeyImeService : InputMethodService() {
         isSessionActive = false
         _isImeRunning.value = false
         cancelLongPress()
-        mainHandler.removeCallbacks(clearUndoRunnable)
-        mainHandler.removeCallbacks(clearRecentClipRunnable)
+        mainHandler.removeCallbacksAndMessages(null)
         floatingImeBarManager.hide()
         overlayWindowManager.hide()
         try {
@@ -3958,19 +4212,6 @@ class PadKeyImeService : InputMethodService() {
             KeyEvent.KEYCODE_SLASH to "÷",
             KeyEvent.KEYCODE_SEMICOLON to "℃",
             KeyEvent.KEYCODE_APOSTROPHE to "「」"
-        )
-
-        private val LETTER_LONG_PRESS_MAP = mapOf(
-            KeyEvent.KEYCODE_A to "α",
-            KeyEvent.KEYCODE_B to "β",
-            KeyEvent.KEYCODE_D to "Δ",
-            KeyEvent.KEYCODE_P to "π",
-            KeyEvent.KEYCODE_O to "°",
-            KeyEvent.KEYCODE_C to "℃",
-            KeyEvent.KEYCODE_R to "→",
-            KeyEvent.KEYCODE_L to "←",
-            KeyEvent.KEYCODE_U to "↑",
-            KeyEvent.KEYCODE_J to "↓"
         )
     }
 }

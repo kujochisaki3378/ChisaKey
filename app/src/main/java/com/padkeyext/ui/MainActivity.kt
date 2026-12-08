@@ -501,11 +501,13 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                         )
                     }
                 } else {
+                    val tabletScrollState = rememberScrollState()
+                    LaunchedEffect(currentNav) { tabletScrollState.scrollTo(0) }
                     Column(
                         modifier = Modifier
                             .widthIn(max = 960.dp)
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
+                            .verticalScroll(tabletScrollState)
                             .padding(horizontal = 24.dp, vertical = 20.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
@@ -626,11 +628,13 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                         .padding(horizontal = 14.dp, vertical = 10.dp)
                 )
             } else {
+                val phoneScrollState = rememberScrollState()
+                LaunchedEffect(currentNav) { phoneScrollState.scrollTo(0) }
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(phoneScrollState)
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
@@ -742,29 +746,52 @@ private fun SettingsHomeDashboard(
     // 1. 30-second interactive onboarding playground (auto-expanded for first-time users, always replayable!)
     OnboardingPlaygroundCard(settings = settings, onJumpToPage = onJumpToPage)
 
-    // 2. Quick Search Bar
+    // 2. Quick Search Bar (Fuzzy + Pinyin + Synonyms + "你可能想找")
     OutlinedTextField(
         value = searchQuery,
         onValueChange = { searchQuery = it },
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
         shape = RoundedCornerShape(12.dp),
-        placeholder = { Text("搜索设置：如 候选大小、退格、18键、上滑、长按、导出...") }
+        placeholder = { Text("搜索设置（支持拼音/模糊）：震动、横竖屏、Moonlight、符号联想...") }
     )
-    val q = searchQuery.trim().lowercase()
-    if (q.isNotEmpty()) {
-        val hits = SETTINGS_SEARCH_INDEX.filter {
-            it.title.lowercase().contains(q) || it.keywords.lowercase().contains(q)
+    val q = searchQuery.trim()
+    val hits = remember(q) { searchSettingsIndex(q) }
+    if (q.isEmpty() || hits.size < 2) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "你可能想找",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                SETTINGS_SUGGESTED_QUERIES.forEach { tag ->
+                    FilterChip(
+                        selected = q.equals(tag, ignoreCase = true),
+                        onClick = { searchQuery = tag },
+                        label = { Text(tag) }
+                    )
+                }
+            }
         }
+    }
+    if (q.isNotEmpty()) {
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
         ) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (hits.isEmpty()) {
-                    Text("没找到相关设置项", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = "没找到完全匹配项，试试点上方「你可能想找」标签或换个关键词",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 } else {
-                    hits.forEach { entry ->
+                    hits.take(8).forEach { entry ->
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.surface,
@@ -784,7 +811,12 @@ private fun SettingsHomeDashboard(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(entry.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(
+                                    text = entry.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 Text("前往 →", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                             }
                         }
@@ -1199,7 +1231,7 @@ private fun SettingsCustomVGroupsCard() {
 
                 if (activeGroup.items.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        activeGroup.items.take(12).forEach { item ->
+                        activeGroup.items.forEach { item ->
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = MaterialTheme.colorScheme.surface,

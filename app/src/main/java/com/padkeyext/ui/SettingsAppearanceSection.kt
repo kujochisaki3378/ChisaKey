@@ -27,11 +27,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -188,9 +190,9 @@ fun SettingsAppearanceSection(
     }
 
     fun currentChannelColor(channel: ColorChannel): Int {
-        val base = when (settings.kbThemeId) {
-            KeyboardThemePresets.ID_CUSTOM -> null
-            KeyboardThemePresets.ID_SYSTEM -> if (systemDark) KeyboardThemePresets.DARK else KeyboardThemePresets.LIGHT
+        val base = when {
+            settings.kbThemeId == KeyboardThemePresets.ID_CUSTOM || settings.kbThemeId.startsWith("user_") -> null
+            settings.kbThemeId == KeyboardThemePresets.ID_SYSTEM -> if (systemDark) KeyboardThemePresets.DARK else KeyboardThemePresets.LIGHT
             else -> KeyboardThemePresets.presetById(settings.kbThemeId)
         }
         return when (channel) {
@@ -464,6 +466,127 @@ fun SettingsAppearanceSection(
                             },
                             label = { Text(preset.label) }
                         )
+                    }
+                }
+
+                // User Custom Theme Presets (Item 4: save / switch / rename / delete)
+                var showSavePresetBox by remember { mutableStateOf(false) }
+                var presetNameDraft by remember { mutableStateOf("") }
+                var renamingPresetId by remember { mutableStateOf<String?>(null) }
+                var renameDraft by remember { mutableStateOf("") }
+                val activeCustomPreset = settings.customThemePresets.firstOrNull { it.id == settings.kbThemeId }
+
+                HorizontalDivider(thickness = 0.5.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "我的自定义主题预设 (${settings.customThemePresets.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    TextButton(onClick = {
+                        showSavePresetBox = !showSavePresetBox
+                        if (showSavePresetBox && presetNameDraft.isBlank()) {
+                            presetNameDraft = "我的配色 ${settings.customThemePresets.size + 1}"
+                        }
+                    }) {
+                        Text(if (showSavePresetBox) "收起" else "+ 保存当前为预设")
+                    }
+                }
+
+                if (showSavePresetBox) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = presetNameDraft,
+                            onValueChange = { presetNameDraft = it.take(20) },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            label = { Text("预设名称") }
+                        )
+                        Button(onClick = {
+                            val saved = AppPrefs.saveCustomThemePreset(
+                                name = presetNameDraft,
+                                bgColor = currentChannelColor(ColorChannel.BG),
+                                keyColor = currentChannelColor(ColorChannel.KEY),
+                                fnColor = currentChannelColor(ColorChannel.FN),
+                                accentColor = currentChannelColor(ColorChannel.ACCENT),
+                                textColor = currentChannelColor(ColorChannel.TEXT),
+                                keyCornerDp = settings.kbKeyCornerDp
+                            )
+                            Toast.makeText(context, "已保存预设「${saved.name}」", Toast.LENGTH_SHORT).show()
+                            presetNameDraft = ""
+                            showSavePresetBox = false
+                        }) { Text("保存") }
+                    }
+                }
+
+                if (settings.customThemePresets.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        settings.customThemePresets.forEach { preset ->
+                            FilterChip(
+                                selected = settings.kbThemeId == preset.id,
+                                onClick = {
+                                    editingChannel = null
+                                    renamingPresetId = null
+                                    AppPrefs.applyCustomThemePreset(preset)
+                                },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(preset.accentColor))
+                                            .border(2.dp, Color(preset.bgColor), CircleShape)
+                                    )
+                                },
+                                label = { Text(preset.name) }
+                            )
+                        }
+                    }
+                    if (activeCustomPreset != null) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(onClick = {
+                                renamingPresetId = activeCustomPreset.id
+                                renameDraft = activeCustomPreset.name
+                            }) { Text("重命名「${activeCustomPreset.name}」") }
+                            OutlinedButton(onClick = {
+                                renamingPresetId = null
+                                AppPrefs.deleteCustomThemePreset(activeCustomPreset.id)
+                                Toast.makeText(context, "已删除预设「${activeCustomPreset.name}」", Toast.LENGTH_SHORT).show()
+                            }) { Text("删除预设") }
+                        }
+                    }
+                    if (renamingPresetId != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = renameDraft,
+                                onValueChange = { renameDraft = it.take(20) },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true,
+                                label = { Text("新预设名称") }
+                            )
+                            Button(onClick = {
+                                AppPrefs.renameCustomThemePreset(renamingPresetId!!, renameDraft)
+                                renamingPresetId = null
+                            }) { Text("确定") }
+                        }
                     }
                 }
 

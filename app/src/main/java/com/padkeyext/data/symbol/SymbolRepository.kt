@@ -654,16 +654,26 @@ object SymbolRepository {
         "yinfu" to entriesOf("♪", "♫")
     )
 
-    fun matchDirectSymbols(code: String, englishMode: Boolean): List<SymbolEntry> {
+    fun matchDirectSymbols(
+        code: String,
+        englishMode: Boolean,
+        settings: com.padkeyext.data.prefs.PadKeySettings = com.padkeyext.data.prefs.AppPrefs.settings.value
+    ): List<SymbolEntry> {
         val clean = code.trim().lowercase()
         if (clean.length < 2) return emptyList()
-        val customMatches = CustomLexiconStore.matchCustomDirectSymbols(clean)
-        if (customMatches.isNotEmpty()) return customMatches
-        englishDirectMap[clean]?.let { return it }
-        if (!englishMode) {
-            chineseDirectMap[clean]?.let { return it }
+        val blocked = settings.blockedSuggestSymbols
+        val disabledCats = settings.disabledSymbolSuggestCategories
+        val customMatches = if (CAT_CUSTOM !in disabledCats) {
+            CustomLexiconStore.matchCustomDirectSymbols(clean).filter { it.symbol !in blocked }
+        } else {
+            emptyList()
         }
-        return emptyList()
+        if (customMatches.isNotEmpty()) return customMatches
+        if (!settings.enableDirectSymbolSuggest) return emptyList()
+        val raw = englishDirectMap[clean]
+            ?: if (!englishMode) chineseDirectMap[clean] else null
+        if (raw.isNullOrEmpty()) return emptyList()
+        return raw.filter { it.category !in disabledCats && it.symbol !in blocked }
     }
 
     fun frecencyScore(useCount: Int, lastUsedAt: Long, now: Long): Double {

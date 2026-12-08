@@ -1,6 +1,9 @@
 package com.padkeyext.ime
 
+import com.padkeyext.data.pinyin.PinyinEngine
 import com.padkeyext.data.pinyin.PinyinSegmenter
+import com.padkeyext.data.prefs.AppPrefs
+import com.padkeyext.data.pinyin.ShuangpinScheme
 import kotlin.math.abs
 
 enum class TouchPosture {
@@ -104,12 +107,18 @@ object SoftTouchSpatialGuard {
             return tappedChar
         }
 
-        // Guardrail 2: Word-initial & non-Chinese-pinyin exemption
-        if (!isChinesePinyinMode || composingRaw.isEmpty() || composingRaw.startsWith("u") || composingRaw.startsWith("v", ignoreCase = true)) {
+        // Guardrail 2: Word-initial, Shuangpin, URL/email & non-Chinese-pinyin exemption
+        if (!isChinesePinyinMode ||
+            composingRaw.isEmpty() ||
+            composingRaw.startsWith("u") ||
+            composingRaw.startsWith("v", ignoreCase = true) ||
+            PinyinEngine.isUrlOrEmailRaw(composingRaw) ||
+            AppPrefs.settings.value.shuangpinScheme != ShuangpinScheme.OFF
+        ) {
             return tappedChar
         }
 
-        // Guardrail 3: First-order horizontal edge neighbor check
+        // Guardrail 3: First-order horizontal edge neighbor check (with split midline gap isolation)
         if (abs(adjNx) < EDGE_AMBIGUITY_THRESHOLD) {
             return tappedChar
         }
@@ -117,6 +126,14 @@ object SoftTouchSpatialGuard {
         val (leftNb, rightNb) = qwertyRowNeighbors[lower] ?: return tappedChar
         val edgeNeighbor = if (adjNx < 0f) leftNb else rightNb ?: return tappedChar
         if (edgeNeighbor == null) return tappedChar
+
+        // Prevent rescuing across the wide center gap of a split keyboard
+        if (posture == TouchPosture.TABLET_SPLIT_LEFT && adjNx > 0f && lower in "ytgb") {
+            return tappedChar
+        }
+        if (posture == TouchPosture.TABLET_SPLIT_RIGHT && adjNx < 0f && lower in "tyhvn") {
+            return tappedChar
+        }
 
         val clean = composingRaw.lowercase().replace("'", "")
         if (clean.isEmpty() || clean.length >= 24) return tappedChar

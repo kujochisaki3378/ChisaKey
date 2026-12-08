@@ -186,6 +186,41 @@ class ChisaV17Phase1Test {
         d = d.backspaceAtCursor()
         assertEquals("k", d.trigger)
         assertEquals(1, d.cursor)
+
+        // Surrogate-pair emoji alignment in focusField must never split UTF-16 pair
+        val emojiDraft = InlineLexiconDraft(body = "A😀B", activeField = InlineLexiconField.BODY)
+        val aligned = emojiDraft.focusField(InlineLexiconField.BODY, 2) // index 2 is low surrogate of 😀
+        assertEquals("focusField must snap back from low surrogate", 1, aligned.cursor)
+    }
+
+    @Test
+    fun `wave1 regressions - split midline isolation, topWeight O(1), and JSON curly-brace safety`() {
+        // 1. Split left-wing 't' right-edge must NEVER rescue across the center gap to 'y'
+        SoftTouchSpatialGuard.resetForTest()
+        val rescued = SoftTouchSpatialGuard.resolveLetterTap(
+            tappedChar = 't',
+            tapX = 95f,
+            tapY = 50f,
+            keyWidthPx = 100,
+            keyHeightPx = 100,
+            posture = TouchPosture.TABLET_SPLIT_LEFT,
+            composingRaw = "x",
+            isChinesePinyinMode = true,
+            enabled = true
+        )
+        assertEquals('t', rescued)
+
+        // 2. O(1) lookupTopWeight matches full lookup weight
+        val wTop = PinyinDictIndex.lookupTopWeight("shi")
+        val wFull = PinyinDictIndex.lookupFull("shi").firstOrNull()?.weight ?: 0
+        assertEquals(wFull, wTop)
+        assertTrue(wTop > 0)
+
+        // 3. JSON with curly braces in symbol/flick map must not truncate
+        val jsonSym = """[{"triggers":["br","kuohao"],"symbol":"{x}","name":"花括号"}]"""
+        val parsedSyms = CustomLexiconStore.parseSymbolText(jsonSym)
+        assertEquals(1, parsedSyms.size)
+        assertEquals("{x}", parsedSyms.first().symbol)
     }
 
     @Test
@@ -317,5 +352,95 @@ class ChisaV17Phase1Test {
         val customPanel = SymbolRepository.search("", SymbolRepository.CAT_CUSTOM, emptyMap()).map { it.symbol }
         assertTrue("test@chisakey.dev" in customPanel)
         CustomLexiconStore.clearInMemoryForTest()
+    }
+
+    @Test
+    fun `wave1b - independent orientation layout, 18-key English po, symbol filter, custom theme preset, and fuzzy settings search`() {
+        // 1. Portrait/Landscape independent ChineseKeyLayout & compactLeftSymbolRail
+        val s = com.padkeyext.data.prefs.PadKeySettings(
+            landscapeSoftProfile = com.padkeyext.data.prefs.AppPrefs.DEFAULT_LANDSCAPE_PROFILE.copy(
+                chineseKeyLayout = com.padkeyext.data.prefs.ChineseKeyLayout.COMPACT_18,
+                compactLeftSymbolRail = true
+            ),
+            portraitSoftProfile = com.padkeyext.data.prefs.AppPrefs.DEFAULT_PORTRAIT_PROFILE.copy(
+                chineseKeyLayout = com.padkeyext.data.prefs.ChineseKeyLayout.QWERTY_26,
+                compactLeftSymbolRail = false
+            )
+        )
+        assertEquals(com.padkeyext.data.prefs.ChineseKeyLayout.COMPACT_18, s.effectiveChineseKeyLayout(isLandscape = true))
+        assertEquals(com.padkeyext.data.prefs.ChineseKeyLayout.QWERTY_26, s.effectiveChineseKeyLayout(isLandscape = false))
+        assertTrue(s.effectiveCompactLeftSymbolRail(isLandscape = true))
+        assertFalse(s.effectiveCompactLeftSymbolRail(isLandscape = false))
+
+        // 2. 14/18-key duplicate comma cleanup
+        assertTrue(T9PinyinEngine.layout14Rows.flatten().none { it.defaultSub == "，" || it.defaultSub == "。" })
+        assertTrue(T9PinyinEngine.layout18Rows.flatten().none { it.defaultSub == "，" || it.defaultSub == "。" })
+
+        // 3. 18-key typing OP+OP ("oo") surfaces English "po" in candidates
+        val res18 = T9PinyinEngine.queryForLayout(
+            rawKeys = "oo",
+            layout = com.padkeyext.data.prefs.ChineseKeyLayout.COMPACT_18,
+            settings = s
+        )
+        val candTexts18 = res18.candidates.map { it.text }
+        assertTrue("Expected 'po' in 18-key candidates for 'oo', got: ${candTexts18.take(10)}", "po" in candTexts18)
+
+        // 4. Symbol suggestion master switch, category filter & block list
+        val alphaOn = SymbolRepository.matchDirectSymbols("alpha", englishMode = false, settings = s)
+        assertTrue(alphaOn.any { it.symbol == "α" })
+        val alphaMasterOff = SymbolRepository.matchDirectSymbols(
+            "alpha",
+            englishMode = false,
+            settings = s.copy(enableDirectSymbolSuggest = false)
+        )
+        assertTrue(alphaMasterOff.isEmpty())
+        val alphaCatOff = SymbolRepository.matchDirectSymbols(
+            "alpha",
+            englishMode = false,
+            settings = s.copy(disabledSymbolSuggestCategories = setOf(SymbolRepository.CAT_GREEK))
+        )
+        assertTrue(alphaCatOff.isEmpty())
+        val alphaBlocked = SymbolRepository.matchDirectSymbols(
+            "alpha",
+            englishMode = false,
+            settings = s.copy(blockedSuggestSymbols = setOf("α"))
+        )
+        assertTrue(alphaBlocked.none { it.symbol == "α" })
+
+        // 5. Custom Theme Preset JSON round-trip & palette resolution
+        val preset = com.padkeyext.data.prefs.CustomThemePreset(
+            id = "user_12345",
+            name = "霓虹紫",
+            bgColor = 0xFF1A1026.toInt(),
+            keyColor = 0xFF2D1E40.toInt(),
+            fnColor = 0xFF231633.toInt(),
+            accentColor = 0xFFC084FC.toInt(),
+            textColor = 0xFFF5F3FF.toInt(),
+            keyCornerDp = 12
+        )
+        val serialized = com.padkeyext.data.prefs.AppPrefs.serializeCustomThemePresetsJson(listOf(preset))
+        val restored = com.padkeyext.data.prefs.AppPrefs.parseCustomThemePresetsJson(serialized)
+        assertEquals(listOf(preset), restored)
+        val resolvedPalette = com.padkeyext.ime.KeyboardThemePresets.resolve(
+            s.copy(
+                kbThemeId = preset.id,
+                kbThemeBgColor = preset.bgColor,
+                kbThemeKeyColor = preset.keyColor,
+                kbThemeFnColor = preset.fnColor,
+                kbThemeAccentColor = preset.accentColor,
+                kbThemeTextColor = preset.textColor,
+                kbKeyCornerDp = preset.keyCornerDp
+            ),
+            systemDark = false
+        )
+        assertTrue(resolvedPalette.isDark)
+
+        // 6. Fuzzy + Pinyin + Synonym Settings Search
+        val zdHits = com.padkeyext.ui.searchSettingsIndex("zd")
+        assertTrue("Expected haptic hit for 'zd'", zdHits.any { it.title.contains("震动") })
+        val moonHits = com.padkeyext.ui.searchSettingsIndex("moonlight")
+        assertTrue("Expected ignore list hit for 'moonlight'", moonHits.any { it.targetPage == "hardware" && it.title.contains("屏蔽") })
+        val symHits = com.padkeyext.ui.searchSettingsIndex("fuhao")
+        assertTrue("Expected symbol suggest hit for 'fuhao'", symHits.any { it.title.contains("符号联想") })
     }
 }

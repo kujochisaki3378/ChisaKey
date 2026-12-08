@@ -476,9 +476,7 @@ fun SettingsLexiconSection(
                                     val oldId = editingWordId
                                     scope.launch(Dispatchers.IO) {
                                         if (oldId != null) {
-                                            customWords.firstOrNull { it.id == oldId }?.let {
-                                                database.userWordDao().deleteById(it.id)
-                                            }
+                                            database.userWordDao().deleteById(oldId)
                                         }
                                         database.userWordDao().upsert(
                                             UserWordEntity(code = cleanCode, word = rawVal, weight = 80_000, isCustom = true)
@@ -618,35 +616,48 @@ fun SettingsLexiconSection(
                         }
                     }
                     LexiconTab.SYMBOLS -> {
-                        val customSet = customSymbols.map { it.symbol }.toHashSet()
-                        val builtInPool = SymbolRepository.searchCuratedSymbols(q, emptyMap(), limit = 80)
-                        val customFiltered = customSymbols.filter { rec ->
-                            q.isEmpty() || rec.symbol.contains(q, true) || rec.name.contains(q, true) ||
-                                rec.triggers.any { it.contains(q, true) }
+                        val customSet = remember(customSymbols) { customSymbols.map { it.symbol }.toHashSet() }
+                        val builtInAllSet = remember { SymbolRepository.allSymbols.map { it.symbol }.toHashSet() }
+                        val builtInPool = remember(q) { SymbolRepository.searchCuratedSymbols(q, emptyMap(), limit = 80) }
+                        val customFiltered = remember(customSymbols, q) {
+                            customSymbols.filter { rec ->
+                                q.isEmpty() || rec.symbol.contains(q, true) || rec.name.contains(q, true) ||
+                                    rec.triggers.any { it.contains(q, true) }
+                            }
                         }
-                        val combined = (customFiltered.map { Triple(it.triggers.joinToString(", "), it.symbol, "${it.name} · 自定义") } +
-                            builtInPool.filter { it.symbol !in customSet && it.symbol !in hiddenSymbols }
-                                .map { Triple(it.aliases.take(4).joinToString(", "), it.symbol, it.name) }
-                            ).take(80)
+                        data class SymRowData(val displayTrigs: String, val fullTrigs: String, val sym: String, val tag: String)
+                        val combined = remember(customFiltered, builtInPool, customSet, hiddenSymbols) {
+                            (customFiltered.map {
+                                val full = it.triggers.joinToString(", ")
+                                SymRowData(full, full, it.symbol, "${it.name} · 自定义")
+                            } + builtInPool.filter { it.symbol !in customSet && it.symbol !in hiddenSymbols }.map {
+                                SymRowData(
+                                    displayTrigs = it.aliases.take(4).joinToString(", "),
+                                    fullTrigs = it.aliases.joinToString(", "),
+                                    sym = it.symbol,
+                                    tag = it.name
+                                )
+                            }).take(80)
+                        }
 
                         if (combined.isEmpty()) {
                             LexiconEmptyMascot("暂无匹配的符号")
                         } else {
-                            combined.forEach { (trigs, sym, tag) ->
-                                val isBuiltIn = builtInPool.any { it.symbol == sym }
+                            combined.forEach { row ->
+                                val isBuiltIn = row.sym in builtInAllSet
                                 LexiconItemRow(
-                                    code = trigs,
-                                    value = sym,
-                                    tag = tag,
+                                    code = row.displayTrigs,
+                                    value = row.sym,
+                                    tag = row.tag,
                                     onEdit = {
-                                        codeInput = trigs
-                                        valueInput = sym
-                                        nameInput = tag.substringBefore(" ·")
-                                        feedback = "已载入符号「$sym」，修改编码后保存即覆盖"
+                                        codeInput = row.fullTrigs
+                                        valueInput = row.sym
+                                        nameInput = row.tag.substringBefore(" ·")
+                                        feedback = "已载入符号「${row.sym}」，修改编码后保存即覆盖"
                                     },
                                     onDelete = {
-                                        CustomLexiconStore.removeOrHideSymbol(sym, isBuiltIn)
-                                        feedback = "已移除符号：$sym"
+                                        CustomLexiconStore.removeOrHideSymbol(row.sym, isBuiltIn)
+                                        feedback = "已移除符号：${row.sym}"
                                     }
                                 )
                             }

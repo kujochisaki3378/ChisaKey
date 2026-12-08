@@ -1184,15 +1184,18 @@ object PinyinEngine {
             addUnique(ImeCandidate(text = clean, consumedLength = rawInput.length))
         }
 
-        // 8. Direct non-v math / physics / Greek / unit symbol association
-        val directSymbols = SymbolRepository.matchDirectSymbols(clean, englishMode = false)
+        // 8. Direct non-v math / physics / Greek / unit symbol association (respects master switch, category filter, block & demote)
+        val directSymbols = SymbolRepository.matchDirectSymbols(clean, englishMode = false, settings = settings)
         if (directSymbols.isNotEmpty()) {
             val isNonChineseToken = PinyinSegmenter.countInvalidFragments(rawSeg) > 0
-            var insertIdx = if (isNonChineseToken) 0 else minOf(2, out.size)
+            val demotedSet = settings.demotedSuggestSymbols
+            var normalIdx = if (isNonChineseToken) 0 else minOf(2, out.size)
             for (sym in directSymbols.take(2)) {
                 if (seen.add(sym.symbol)) {
+                    val isDemoted = sym.symbol in demotedSet
+                    val targetIdx = if (isDemoted) minOf(8, out.size) else minOf(normalIdx, out.size)
                     out.add(
-                        insertIdx,
+                        targetIdx,
                         ImeCandidate(
                             text = sym.symbol,
                             commitText = sym.symbol,
@@ -1201,7 +1204,7 @@ object PinyinEngine {
                             isSymbol = true
                         )
                     )
-                    insertIdx++
+                    if (!isDemoted) normalIdx++
                 }
             }
             if (out.size > 160) {
@@ -1223,16 +1226,21 @@ object PinyinEngine {
             }
         }
 
-        // 9. Optional Pinyin -> Emoji secondary association (placed after top candidates)
-        if (settings.enablePinyinEmoji && clean.length >= 2) {
+        // 9. Optional Pinyin -> Emoji secondary association (respects category filter, block & demote)
+        if (settings.enablePinyinEmoji &&
+            SymbolRepository.CAT_EMOJI !in settings.disabledSymbolSuggestCategories &&
+            clean.length >= 2
+        ) {
             SymbolAssetsIndex.matchEmojiForPinyin(clean)?.let { emojiEntry ->
-                if (seen.add(emojiEntry.symbol)) {
-                    val insertIdx = minOf(4, out.size)
+                if (emojiEntry.symbol !in settings.blockedSuggestSymbols && seen.add(emojiEntry.symbol)) {
+                    val isDemoted = emojiEntry.symbol in settings.demotedSuggestSymbols
+                    val insertIdx = if (isDemoted) minOf(10, out.size) else minOf(4, out.size)
                     out.add(
                         insertIdx,
                         ImeCandidate(
                             text = emojiEntry.symbol,
                             commitText = emojiEntry.symbol,
+                            annotation = emojiEntry.name,
                             consumedLength = rawInput.length,
                             isSymbol = true
                         )

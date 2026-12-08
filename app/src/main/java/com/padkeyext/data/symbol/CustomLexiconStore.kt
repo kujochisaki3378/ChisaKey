@@ -378,15 +378,15 @@ object CustomLexiconStore {
 
     private fun parseWordsFromJson(json: String): List<CustomWordRecord> {
         val out = mutableListOf<CustomWordRecord>()
-        val objRegex = Regex("\\{[^{}]*\\}")
-        val codeRegex = Regex("\"code\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
-        val wordRegex = Regex("\"word\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
-        for (m in objRegex.findAll(json)) {
-            val block = m.value
-            val code = codeRegex.find(block)?.groupValues?.getOrNull(1)?.let { jsonUnesc(it) }?.trim()?.lowercase()
-            val word = wordRegex.find(block)?.groupValues?.getOrNull(1)?.let { jsonUnesc(it) }?.trim()
-            if (!code.isNullOrEmpty() && !word.isNullOrEmpty()) {
-                out.add(CustomWordRecord(code = code, word = word))
+        val arr = com.padkeyext.data.prefs.SimpleJson.parseArray(json) ?: return emptyList()
+        for (elem in arr) {
+            @Suppress("UNCHECKED_CAST")
+            val obj = elem as? Map<String, Any?> ?: continue
+            val code = (obj["code"] as? String).orEmpty().trim().lowercase()
+            val word = (obj["word"] as? String).orEmpty().trim()
+            val weight = (obj["weight"] as? Number)?.toInt() ?: 80_000
+            if (code.isNotEmpty() && word.isNotEmpty()) {
+                out.add(CustomWordRecord(code = code, word = word, weight = weight))
             }
         }
         return out.distinctBy { "${it.code}|${it.word}" }
@@ -394,42 +394,50 @@ object CustomLexiconStore {
 
     private fun parseSymbolsFromJson(json: String): List<CustomSymbolRecord> {
         val out = mutableListOf<CustomSymbolRecord>()
-        val objRegex = Regex("\\{[^{}]*\\}")
-        val symRegex = Regex("\"symbol\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
-        val nameRegex = Regex("\"name\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
-        val trigArrRegex = Regex("\"triggers\"\\s*:\\s*\\[([^\\]]*)\\]")
-        val strRegex = Regex("\"((?:\\\\.|[^\"\\\\])*)\"")
-        for (m in objRegex.findAll(json)) {
-            val block = m.value
-            val symbol = symRegex.find(block)?.groupValues?.getOrNull(1)?.let { jsonUnesc(it) }?.trim()
-            val name = nameRegex.find(block)?.groupValues?.getOrNull(1)?.let { jsonUnesc(it) }?.trim()
-            val arrBody = trigArrRegex.find(block)?.groupValues?.getOrNull(1)
-            val triggers = if (arrBody != null) {
-                strRegex.findAll(arrBody).map { jsonUnesc(it.groupValues[1]).trim().lowercase() }
-                    .filter { it.isNotEmpty() }.distinct().toList()
-            } else {
-                emptyList()
+        val arr = com.padkeyext.data.prefs.SimpleJson.parseArray(json) ?: return emptyList()
+        for (elem in arr) {
+            @Suppress("UNCHECKED_CAST")
+            val obj = elem as? Map<String, Any?> ?: continue
+            val symbol = (obj["symbol"] as? String).orEmpty().trim()
+            val name = (obj["name"] as? String).orEmpty().trim()
+            val trigArr = obj["triggers"] as? List<*>
+            val triggers = ArrayList<String>()
+            if (trigArr != null) {
+                for (item in trigArr) {
+                    val t = (item as? String).orEmpty().trim().lowercase()
+                    if (t.isNotEmpty()) triggers.add(t)
+                }
             }
-            if (!symbol.isNullOrEmpty() && triggers.isNotEmpty()) {
-                out.add(CustomSymbolRecord(symbol = symbol, name = name?.ifEmpty { symbol } ?: symbol, triggers = triggers))
+            val uniq = triggers.distinct()
+            if (symbol.isNotEmpty() && uniq.isNotEmpty()) {
+                out.add(CustomSymbolRecord(symbol = symbol, name = name.ifEmpty { symbol }, triggers = uniq))
             }
         }
         return out.distinctBy { it.symbol }
     }
 
+    private fun writeTextAtomic(file: File, content: String) {
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        tmp.writeText(content, Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            file.writeText(content, Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+
     private fun saveCustomKaomojis() {
         val dir = appFilesDir ?: return
         runCatching {
-            File(dir, FILE_CUSTOM_KAOMOJI).writeText(formatSymbolsTsv(_customKaomojis.value), Charsets.UTF_8)
+            writeTextAtomic(File(dir, FILE_CUSTOM_KAOMOJI), formatSymbolsTsv(_customKaomojis.value))
         }
     }
 
     private fun saveHiddenKaomojis() {
         val dir = appFilesDir ?: return
         runCatching {
-            File(dir, FILE_HIDDEN_KAOMOJI).writeText(
-                _hiddenKaomojis.value.joinToString("\n") { escape(it) },
-                Charsets.UTF_8
+            writeTextAtomic(
+                File(dir, FILE_HIDDEN_KAOMOJI),
+                _hiddenKaomojis.value.joinToString("\n") { escape(it) }
             )
         }
     }
@@ -437,16 +445,16 @@ object CustomLexiconStore {
     private fun saveCustomSymbols() {
         val dir = appFilesDir ?: return
         runCatching {
-            File(dir, FILE_CUSTOM_SYMBOLS).writeText(formatSymbolsTsv(_customSymbols.value), Charsets.UTF_8)
+            writeTextAtomic(File(dir, FILE_CUSTOM_SYMBOLS), formatSymbolsTsv(_customSymbols.value))
         }
     }
 
     private fun saveHiddenSymbols() {
         val dir = appFilesDir ?: return
         runCatching {
-            File(dir, FILE_HIDDEN_SYMBOLS).writeText(
-                _hiddenSymbols.value.joinToString("\n") { escape(it) },
-                Charsets.UTF_8
+            writeTextAtomic(
+                File(dir, FILE_HIDDEN_SYMBOLS),
+                _hiddenSymbols.value.joinToString("\n") { escape(it) }
             )
         }
     }
@@ -454,7 +462,7 @@ object CustomLexiconStore {
     private fun saveCustomVGroups() {
         val dir = appFilesDir ?: return
         runCatching {
-            File(dir, FILE_CUSTOM_V_GROUPS).writeText(formatCustomVGroupsTsv(_customVGroups.value), Charsets.UTF_8)
+            writeTextAtomic(File(dir, FILE_CUSTOM_V_GROUPS), formatCustomVGroupsTsv(_customVGroups.value))
         }
     }
 

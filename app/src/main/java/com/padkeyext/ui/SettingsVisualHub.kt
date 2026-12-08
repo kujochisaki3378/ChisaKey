@@ -3,6 +3,8 @@ package com.padkeyext.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -69,8 +71,10 @@ import com.padkeyext.data.prefs.HwSoftKeyboardPolicy
 import com.padkeyext.data.prefs.PadKeySettings
 import com.padkeyext.data.prefs.PostDeleteMode
 import com.padkeyext.data.prefs.SoftBottomKey
+import com.padkeyext.data.prefs.SoftCapsLockMode
 import com.padkeyext.data.prefs.SoftHapticStrength
 import com.padkeyext.data.prefs.TriggerHotkey
+import com.padkeyext.data.symbol.SymbolRepository
 import com.padkeyext.ime.KeyboardThemePresets
 import com.padkeyext.ime.SoftHapticFeedback
 import com.padkeyext.ime.SoftHapticKind
@@ -92,21 +96,65 @@ data class SettingsQuickSearchEntry(
 )
 
 val SETTINGS_SEARCH_INDEX: List<SettingsQuickSearchEntry> = listOf(
-    SettingsQuickSearchEntry("平板分体宽度、微触控板与悬浮窗", "平板 分体 宽度 微触控 悬浮 符号触控", "tablet"),
-    SettingsQuickSearchEntry("手机键盘布局（26 / 18 / 14 / 九键）与逐键上滑", "手机 26 18 14 九键 t9 布局 上滑", "phone", KeyboardHotspot.LETTERS),
-    SettingsQuickSearchEntry("顶部独立数字行 & 底行按键排布", "数字行 5行 底行 逗号 句号 垫高条", "phone", KeyboardHotspot.BOTTOM_ROW),
-    SettingsQuickSearchEntry("外接键盘候选条大小调整（80%–150%）", "外接 物理 候选条 大小 缩放 字号", "hardware"),
-    SettingsQuickSearchEntry("外接物理键盘时弹出虚拟键盘（智能按需切换）", "物理键盘 虚拟键盘 软键盘 一体壳 弹出", "hardware"),
-    SettingsQuickSearchEntry("外接键盘快捷键、浮条与字母长按", "实体 物理 蓝牙 快捷键 alt+v alt+s 浮条 角落 长按", "hardware"),
-    SettingsQuickSearchEntry("上滑 / 长按快捷输入独立开关", "上滑 长按 快捷 分开 开关", "general"),
-    SettingsQuickSearchEntry("退格删字后行为 & 软/硬键盘独立设置", "退格 删除 撤回 改选 切词 拼音 同步 联想 预测", "general", KeyboardHotspot.BACKSPACE),
-    SettingsQuickSearchEntry("滑移光标（仅空格 / 全键盘 / 触发距离）", "光标 滑动 空格 吞键 灵敏度 距离 跨行", "general", KeyboardHotspot.SPACE),
-    SettingsQuickSearchEntry("线性马达分级震动 & 外观皮肤", "震动 马达 轻柔 强劲 皮肤 主题 配色 圆角", "general"),
-    SettingsQuickSearchEntry("双拼方案与模糊音", "双拼 小鹤 自然码 微软 搜狗 模糊音 纠错 云拼音", "general"),
-    SettingsQuickSearchEntry("化学式 & 化合物快速输入 (vc 模式)", "化学 化学式 离子 上标 下标 化合物 vc", "general"),
-    SettingsQuickSearchEntry("空格键图形样式（极简线条 / 文字）", "空格 图形 图标 样式 space", "general"),
-    SettingsQuickSearchEntry("扩展专业词库（化学/地质/医学/萌娘/游戏/热词）与备份", "导出 导入 备份 词库 化学 物理 地质 医学 动漫 游戏 新番 热词 萌娘", "lexicon")
+    SettingsQuickSearchEntry("平板横屏布局（26 / 18 / 14 / 九键）与分体宽度、微触控板", "平板 横屏 分体 宽度 微触控 悬浮 符号触控 fenti pingban hengping 18 14 26", "tablet"),
+    SettingsQuickSearchEntry("手机竖屏布局（26 / 18 / 14 / 九键）与左侧符号栏、逐键上滑", "手机 竖屏 26 18 14 九键 t9 布局 上滑 符号栏 shouji shuping buju", "phone", KeyboardHotspot.LETTERS),
+    SettingsQuickSearchEntry("顶部独立数字行 & 底行按键排布 & 垫高条", "数字行 5行 底行 逗号 句号 垫高条 小窗 shuzi dihang xiaochuang", "phone", KeyboardHotspot.BOTTOM_ROW),
+    SettingsQuickSearchEntry("外接键盘候选条大小调整（80%–150%）", "外接 物理 候选条 大小 缩放 字号 waijie wuli houxuan daxiao", "hardware"),
+    SettingsQuickSearchEntry("外接物理键盘时弹出虚拟键盘（智能按需切换）", "物理键盘 虚拟键盘 软键盘 一体壳 弹出 ruanjianpan wuli", "hardware"),
+    SettingsQuickSearchEntry("应用屏蔽 / 直通列表（Moonlight 串流 / Termux 终端 / 密码管理器）", "屏蔽 直通 moonlight termux parsec steam 串流 终端 密码 pingbi zhitong", "hardware"),
+    SettingsQuickSearchEntry("外接键盘快捷键、浮条与字母长按", "实体 物理 蓝牙 快捷键 alt+v alt+s 浮条 角落 长按 kuaijiejian", "hardware"),
+    SettingsQuickSearchEntry("线性马达分级震动 & OriginOS 触感反馈检测 & 兼容通道", "震动 马达 触感反馈 originos vivo 轻柔 强劲 没震动 zhendong zd mada chugan", "general"),
+    SettingsQuickSearchEntry("外观皮肤 & 自定义主题预设（保存 / 重命名 / 切换）", "皮肤 主题 配色 圆角 预设 自定义主题 zhuti pifu yushe peise", "appearance"),
+    SettingsQuickSearchEntry("大写锁定开启方式（长按 Shift / 双击 Shift）", "大写 锁定 shift 双击 长按 caps daxie suoding", "general"),
+    SettingsQuickSearchEntry("拼音候选栏样式（独立顶出一行 / 悬浮拼音胶囊）", "拼音 候选 单独 一行 顶出 悬浮 遮挡 pinyin houxuan yihang", "general", KeyboardHotspot.TOOLBAR),
+    SettingsQuickSearchEntry("符号联想开关 & 分组白名单 & 长按降频/屏蔽", "符号 联想 屏蔽 降频 数学 希腊 箭头 颜文字 emoji fuhao lianxiang", "general"),
+    SettingsQuickSearchEntry("上滑 / 长按快捷输入独立开关", "上滑 长按 快捷 分开 开关 shanghua changan", "general"),
+    SettingsQuickSearchEntry("退格删字后行为 & 左滑快删 & 软/硬键盘独立设置", "退格 删除 撤回 改选 切词 拼音 同步 联想 预测 tuige shanchu", "general", KeyboardHotspot.BACKSPACE),
+    SettingsQuickSearchEntry("滑移光标（仅空格 / 全键盘 / 底部长条 / 触发距离）", "光标 滑动 空格 吞键 灵敏度 距离 跨行 底部长条 guangbiao huadong", "general", KeyboardHotspot.SPACE),
+    SettingsQuickSearchEntry("双拼方案与模糊音", "双拼 小鹤 自然码 微软 搜狗 模糊音 纠错 云拼音 shuangpin mohuyin", "general"),
+    SettingsQuickSearchEntry("化学式 & 化合物快速输入 (vc 模式)", "化学 化学式 离子 上标 下标 化合物 vc huaxue", "general"),
+    SettingsQuickSearchEntry("空格键图形样式（极简线条 / 文字）", "空格 图形 图标 样式 space kongge", "general"),
+    SettingsQuickSearchEntry("扩展专业词库（化学/地质/医学/萌娘/游戏/热词）与备份", "导出 导入 备份 词库 化学 物理 地质 医学 动漫 游戏 新番 热词 萌娘 ciku beifen", "lexicon")
 )
+
+val SETTINGS_SUGGESTED_QUERIES: List<String> = listOf(
+    "震动", "横竖屏", "主题预设", "Moonlight", "符号联想", "独立拼音行", "大写锁定", "退格"
+)
+
+fun searchSettingsIndex(rawQuery: String): List<SettingsQuickSearchEntry> {
+    val q = rawQuery.trim().lowercase()
+    if (q.isEmpty()) return emptyList()
+    val tokens = q.split(Regex("\\s+")).filter { it.isNotEmpty() }
+
+    fun isSubsequence(needle: String, haystack: String): Boolean {
+        if (needle.length < 2) return false
+        var ni = 0
+        for (ch in haystack) {
+            if (ch == needle[ni]) {
+                ni++
+                if (ni == needle.length) return true
+            }
+        }
+        return false
+    }
+
+    return SETTINGS_SEARCH_INDEX.mapNotNull { entry ->
+        val titleLow = entry.title.lowercase()
+        val kwLow = entry.keywords.lowercase()
+        val combined = "$titleLow $kwLow"
+        var score = 0
+        if (titleLow.contains(q)) score += 120
+        if (kwLow.contains(q)) score += 90
+        if (tokens.size >= 2 && tokens.all { combined.contains(it) }) score += 85
+        for (t in tokens) {
+            if (titleLow.contains(t)) score += 35
+            else if (kwLow.contains(t)) score += 25
+            else if (isSubsequence(t, titleLow) || isSubsequence(t, kwLow)) score += 12
+        }
+        if (score == 0 && isSubsequence(q, combined)) score = 10
+        if (score > 0) entry to score else null
+    }.sortedByDescending { it.second }.map { it.first }
+}
 
 /**
  * 30-second hands-on interactive onboarding playground:
@@ -630,7 +678,7 @@ private fun PreviewSpacebarGlyph(
 private fun TabletSoftLivePreview(settings: PadKeySettings) {
     val palette = KeyboardThemePresets.resolve(settings, isSystemInDarkTheme())
     val land = settings.landscapeSoftProfile
-    val layout = settings.effectiveChineseKeyLayout()
+    val layout = settings.effectiveChineseKeyLayout(isLandscape = true)
     val keyH = when (land.heightLevel) {
         0 -> 18.dp
         2 -> 24.dp
@@ -873,7 +921,7 @@ private fun TabletSoftLivePreview(settings: PadKeySettings) {
 @Composable
 fun SettingsTabletSoftSection(settings: PadKeySettings) {
     val land = settings.landscapeSoftProfile
-    val activeLayout = settings.effectiveChineseKeyLayout()
+    val activeLayout = settings.effectiveChineseKeyLayout(isLandscape = true)
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         TabletSoftLivePreview(settings = settings)
 
@@ -883,12 +931,12 @@ fun SettingsTabletSoftSection(settings: PadKeySettings) {
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("平板分体与布局形态", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text("中文分体/全宽按键布局", style = MaterialTheme.typography.labelLarge)
+                Text("横屏中文按键布局（与竖屏独立，旋转自动切换）", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     ChineseKeyLayout.entries.forEach { layout ->
                         FilterChip(
                             selected = activeLayout == layout,
-                            onClick = { AppPrefs.setChineseKeyLayout(layout) },
+                            onClick = { AppPrefs.setChineseKeyLayout(isLandscape = true, layout = layout) },
                             label = { Text(layout.label) }
                         )
                     }
@@ -947,10 +995,10 @@ fun SettingsTabletSoftSection(settings: PadKeySettings) {
                     onCheckedChange = { AppPrefs.setEnableSpatialTouchGuard(it) }
                 )
                 SettingSwitchRow(
-                    title = "14 / 18 键左侧快捷符号栏",
-                    subtitle = "在 14 键与 18 键左侧显示高频中文/英文标点竖栏，免切换面板一键输入",
-                    checked = settings.compactLeftSymbolRail,
-                    onCheckedChange = { AppPrefs.setCompactLeftSymbolRail(it) }
+                    title = "横屏 14 / 18 键左侧快捷符号栏",
+                    subtitle = "在横屏 14 键与 18 键左侧显示高频标点竖栏（与竖屏独立开关）",
+                    checked = land.compactLeftSymbolRail,
+                    onCheckedChange = { AppPrefs.setCompactLeftSymbolRail(isLandscape = true, enabled = it) }
                 )
                 Text("平板键盘高度", style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1199,7 +1247,7 @@ private fun SoftBottomRowOrderCard(
 fun SettingsPhoneSoftSection(settings: PadKeySettings) {
     val context = LocalContext.current
     val port = settings.portraitSoftProfile
-    val activeLayout = settings.effectiveChineseKeyLayout()
+    val activeLayout = settings.effectiveChineseKeyLayout(isLandscape = false)
     var editingKeyId by remember(activeLayout) { mutableStateOf<String?>(null) }
     var editingKeyDisplay by remember(activeLayout) { mutableStateOf("") }
     var draftFlick by remember { mutableStateOf("") }
@@ -1261,7 +1309,7 @@ fun SettingsPhoneSoftSection(settings: PadKeySettings) {
     fun PhoneSoftLivePreview(settings: PadKeySettings) {
         val palette = KeyboardThemePresets.resolve(settings, isSystemInDarkTheme())
         val port = settings.portraitSoftProfile
-        val layout = settings.effectiveChineseKeyLayout()
+        val layout = settings.effectiveChineseKeyLayout(isLandscape = false)
         val keyH = when (port.heightLevel) {
             0 -> 19.dp
             2 -> 25.dp
@@ -1413,12 +1461,12 @@ fun SettingsPhoneSoftSection(settings: PadKeySettings) {
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("中文按键布局", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("竖屏中文按键布局（与横屏独立，旋转自动切换）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     ChineseKeyLayout.entries.forEach { layout ->
                         FilterChip(
                             selected = activeLayout == layout,
-                            onClick = { AppPrefs.setChineseKeyLayout(layout) },
+                            onClick = { AppPrefs.setChineseKeyLayout(isLandscape = false, layout = layout) },
                             label = { Text(layout.label) }
                         )
                     }
@@ -1628,10 +1676,10 @@ fun SettingsPhoneSoftSection(settings: PadKeySettings) {
                     )
                 }
                 SettingSwitchRow(
-                    title = "14 / 18 键左侧快捷符号栏",
-                    subtitle = "在 14 键与 18 键左侧显示高频标点竖栏，一键直出日常符号",
-                    checked = settings.compactLeftSymbolRail,
-                    onCheckedChange = { AppPrefs.setCompactLeftSymbolRail(it) }
+                    title = "竖屏 14 / 18 键左侧快捷符号栏",
+                    subtitle = "手机窄屏默认关闭以留出更宽字母键，需要时可单独开启（与横屏独立）",
+                    checked = port.compactLeftSymbolRail,
+                    onCheckedChange = { AppPrefs.setCompactLeftSymbolRail(isLandscape = false, enabled = it) }
                 )
                 SettingSwitchRow(
                     title = "0.25 键心豁免 + 边缘邻键触控护栏",
@@ -1706,8 +1754,15 @@ fun SettingsGeneralSection(
     onOpenAppearanceDialog: () -> Unit
 ) {
     val view = LocalView.current
+    val genContext = LocalContext.current
     var editingSoft by remember { mutableStateOf(true) }
     var showAdvanced by remember { mutableStateOf(false) }
+    var hapticCheckTick by remember { mutableIntStateOf(0) }
+    val systemHapticEnabled = remember(genContext, hapticCheckTick) {
+        runCatching {
+            Settings.System.getInt(genContext.contentResolver, Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) != 0
+        }.getOrDefault(true)
+    }
 
     val effectivePred = if (settings.syncSoftHwInputSettings || editingSoft) {
         settings.enableNextWordPrediction
@@ -1777,7 +1832,62 @@ fun SettingsGeneralSection(
                             SoftHapticFeedback.perform(view, SoftHapticKind.CHAR_TAP)
                         }
                     )
+                    if (!systemHapticEnabled) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+                            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f))
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "检测到系统「触感反馈」未开启",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                Text(
+                                    text = "OriginOS / 部分定制系统在关闭系统触感反馈时会拦截所有输入法震动。请前往系统「声音与振动」打开「触感反馈 / 系统触感」。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = {
+                                        runCatching {
+                                            genContext.startActivity(
+                                                Intent(Settings.ACTION_SOUND_SETTINGS).apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                            )
+                                        }
+                                    }) { Text("去开启系统触感") }
+                                    OutlinedButton(onClick = { hapticCheckTick++ }) { Text("重新检测") }
+                                }
+                            }
+                        }
+                    }
                 }
+                HorizontalDivider(thickness = 0.5.dp)
+                Text("大写锁定开启方式", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SoftCapsLockMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.softCapsLockMode == mode,
+                            onClick = { AppPrefs.setSoftCapsLockMode(mode) },
+                            label = { Text(mode.label) }
+                        )
+                    }
+                }
+                SettingSwitchRow(
+                    title = "拼音候选条：拼音单独顶出一行",
+                    subtitle = "保留现有外观，开启后在候选条上方独立占一行显示拼音，绝不遮挡上方输入框",
+                    checked = settings.softPinnedPinyinRow,
+                    onCheckedChange = { AppPrefs.setSoftPinnedPinyinRow(it) }
+                )
                 SettingSwitchRow(
                     title = "按键按下气泡弹窗",
                     subtitle = "按下字符键时上方浮现放大的字母提示",
@@ -1918,6 +2028,60 @@ fun SettingsGeneralSection(
                     checked = settings.enableChemPinyinSuggest,
                     onCheckedChange = { AppPrefs.setEnableChemPinyinSuggest(it) }
                 )
+
+                HorizontalDivider(thickness = 0.5.dp)
+
+                SettingSwitchRow(
+                    title = "候选栏符号联想总开关",
+                    subtitle = "打 alpha/du/jiantou 等拼音时顺带推荐对应符号；候选栏长按任意符号可直接「降频 / 屏蔽 / 改触发词」",
+                    checked = settings.enableDirectSymbolSuggest,
+                    onCheckedChange = { AppPrefs.setEnableDirectSymbolSuggest(it) }
+                )
+                if (settings.enableDirectSymbolSuggest || settings.enablePinyinEmoji) {
+                    Text(
+                        text = "允许出现在候选中的符号分组（点亮=允许，熄灭=关闭）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val suggestCats = remember {
+                        listOf(
+                            SymbolRepository.CAT_PUNCT to "标点",
+                            SymbolRepository.CAT_MATH to "数学",
+                            SymbolRepository.CAT_GREEK to "希腊",
+                            SymbolRepository.CAT_UNIT to "单位",
+                            SymbolRepository.CAT_SHAPE to "图形",
+                            SymbolRepository.CAT_ARROW to "箭头",
+                            SymbolRepository.CAT_EMOJI to "Emoji",
+                            SymbolRepository.CAT_CUSTOM to "自定义"
+                        )
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        suggestCats.forEach { (catId, label) ->
+                            val enabled = catId !in settings.disabledSymbolSuggestCategories
+                            FilterChip(
+                                selected = enabled,
+                                onClick = { AppPrefs.toggleSymbolSuggestCategory(catId) },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                    if (settings.blockedSuggestSymbols.isNotEmpty() || settings.demotedSuggestSymbols.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "已屏蔽 ${settings.blockedSuggestSymbols.size} 个 · 已降频 ${settings.demotedSuggestSymbols.size} 个",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            TextButton(onClick = { AppPrefs.resetSymbolSuggestAdjustments() }) {
+                                Text("全部恢复")
+                            }
+                        }
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = MaterialTheme.colorScheme.surface
@@ -2254,6 +2418,65 @@ fun SettingsHardwareSection(
                     onCheckedChange = { AppPrefs.setAutoSwitchImeWhenNoHardwareKeyboard(it) }
                 )
                 TextButton(onClick = { AppPrefs.resetIdlePillPosition() }) { Text("重置角落浮标位置") }
+            }
+        }
+
+        // 2b. App Ignore / Passthrough List (Moonlight, Termux, Password Managers, custom packages)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+        ) {
+            var pkgDraft by remember { mutableStateOf("") }
+            val presetPkgSet = remember { AppPrefs.QUICK_TOGGLE_APPS.map { it.first }.toSet() }
+            val customIgnored = settings.ignoredPackages.filter { it !in presetPkgSet }.sorted()
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("应用屏蔽 / 键盘直通列表", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "选中应用时，外接键盘按键直接透传给宿主且跳过剪贴板监听，避免与串流（Moonlight/Parsec）、终端（Termux）或密码管理器冲突。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AppPrefs.QUICK_TOGGLE_APPS.forEach { (pkg, label) ->
+                        val active = pkg in settings.ignoredPackages
+                        FilterChip(
+                            selected = active,
+                            onClick = { AppPrefs.toggleIgnoredPackage(pkg) },
+                            label = { Text(if (active) "✓ $label" else label) }
+                        )
+                    }
+                }
+                if (customIgnored.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        customIgnored.forEach { pkg ->
+                            FilterChip(
+                                selected = true,
+                                onClick = { AppPrefs.toggleIgnoredPackage(pkg) },
+                                label = { Text("$pkg ✕") }
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = pkgDraft,
+                        onValueChange = { pkgDraft = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text("自定义包名（如 com.example.app）") }
+                    )
+                    Button(
+                        enabled = pkgDraft.trim().isNotEmpty(),
+                        onClick = {
+                            AppPrefs.addIgnoredPackage(pkgDraft.trim())
+                            pkgDraft = ""
+                        }
+                    ) { Text("添加") }
+                }
             }
         }
 

@@ -150,10 +150,10 @@ object KeyboardThemePresets {
         cornerDp: Int,
         systemDark: Boolean
     ): ResolvedKeyboardPalette {
-        val base = when (themeId) {
-            ID_SYSTEM -> if (systemDark) DARK else LIGHT
-            ID_CUSTOM -> KeyboardThemePreset(
-                id = ID_CUSTOM,
+        val base = when {
+            themeId == ID_SYSTEM -> if (systemDark) DARK else LIGHT
+            themeId == ID_CUSTOM || themeId.startsWith("user_") -> KeyboardThemePreset(
+                id = themeId,
                 label = "自定义",
                 bgArgb = bgArgb,
                 keyArgb = keyArgb,

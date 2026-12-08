@@ -7,6 +7,7 @@ import com.padkeyext.data.pinyin.ShuangpinScheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -164,6 +165,27 @@ enum class SoftHapticStrength(val code: Int, val label: String) {
     }
 }
 
+enum class SoftCapsLockMode(val code: Int, val label: String) {
+    LONG_PRESS(0, "长按 Shift"),
+    DOUBLE_TAP(1, "双击 Shift"),
+    BOTH(2, "长按或双击");
+
+    companion object {
+        fun fromCode(code: Int): SoftCapsLockMode = entries.firstOrNull { it.code == code } ?: BOTH
+    }
+}
+
+data class CustomThemePreset(
+    val id: String,
+    val name: String,
+    val bgColor: Int,
+    val keyColor: Int,
+    val fnColor: Int,
+    val accentColor: Int,
+    val textColor: Int,
+    val keyCornerDp: Int = 9
+)
+
 data class BackupExportSelection(
     val includeAppearance: Boolean = true,
     val includeSoftLayout: Boolean = true,
@@ -190,7 +212,9 @@ data class SoftKeyboardOrientationProfile(
     val symbolTrackpadReleaseToCommit: Boolean,
     val symbolTrackpadOnLeft: Boolean,
     val symbolSidebarWidthDp: Int,
-    val symbolTrackpadWidthDp: Int
+    val symbolTrackpadWidthDp: Int,
+    val chineseKeyLayout: ChineseKeyLayout = ChineseKeyLayout.QWERTY_26,
+    val compactLeftSymbolRail: Boolean = true
 )
 
 data class PadKeySettings(
@@ -298,7 +322,15 @@ data class PadKeySettings(
     val splitRepeatExtraMidlineKeys: Boolean = true,
     val splitVerticalRaiseDp: Int = 0,
     val compactLeftSymbolRail: Boolean = true,
-    val enableSpatialTouchGuard: Boolean = true
+    val enableSpatialTouchGuard: Boolean = true,
+    // v1.7.1: Caps lock trigger mode, custom theme presets, symbol suggestion filter/demote/block, pinned pinyin row
+    val softCapsLockMode: SoftCapsLockMode = SoftCapsLockMode.BOTH,
+    val customThemePresets: List<CustomThemePreset> = emptyList(),
+    val enableDirectSymbolSuggest: Boolean = true,
+    val disabledSymbolSuggestCategories: Set<Int> = emptySet(),
+    val blockedSuggestSymbols: Set<String> = emptySet(),
+    val demotedSuggestSymbols: Set<String> = emptySet(),
+    val softPinnedPinyinRow: Boolean = false
 ) {
     fun effectiveNextWordPrediction(isSoft: Boolean): Boolean =
         if (syncSoftHwInputSettings || isSoft) enableNextWordPrediction else hwNextWordPrediction
@@ -310,6 +342,12 @@ data class PadKeySettings(
         if (chineseKeyLayout != ChineseKeyLayout.QWERTY_26) chineseKeyLayout
         else if (enableChineseT9) ChineseKeyLayout.T9_9
         else ChineseKeyLayout.QWERTY_26
+
+    fun effectiveChineseKeyLayout(isLandscape: Boolean): ChineseKeyLayout =
+        softProfile(isLandscape).chineseKeyLayout
+
+    fun effectiveCompactLeftSymbolRail(isLandscape: Boolean): Boolean =
+        softProfile(isLandscape).compactLeftSymbolRail
 
     fun softProfile(isLandscape: Boolean): SoftKeyboardOrientationProfile =
         if (isLandscape) landscapeSoftProfile else portraitSoftProfile
@@ -378,7 +416,9 @@ object AppPrefs {
         symbolTrackpadReleaseToCommit = true,
         symbolTrackpadOnLeft = false,
         symbolSidebarWidthDp = DEFAULT_SYMBOL_SIDEBAR_WIDTH_DP,
-        symbolTrackpadWidthDp = DEFAULT_SYMBOL_TRACKPAD_WIDTH_DP
+        symbolTrackpadWidthDp = DEFAULT_SYMBOL_TRACKPAD_WIDTH_DP,
+        chineseKeyLayout = ChineseKeyLayout.QWERTY_26,
+        compactLeftSymbolRail = true
     )
 
     val DEFAULT_PORTRAIT_PROFILE = SoftKeyboardOrientationProfile(
@@ -391,7 +431,9 @@ object AppPrefs {
         symbolTrackpadReleaseToCommit = true,
         symbolTrackpadOnLeft = false,
         symbolSidebarWidthDp = 82,
-        symbolTrackpadWidthDp = 148
+        symbolTrackpadWidthDp = 148,
+        chineseKeyLayout = ChineseKeyLayout.QWERTY_26,
+        compactLeftSymbolRail = false
     )
 
     val DEFAULT_LETTER_LONG_PRESS_MAP: Map<Char, String> = linkedMapOf(
@@ -521,6 +563,17 @@ object AppPrefs {
     private const val KEY_SPLIT_VERTICAL_RAISE_DP = "split_vertical_raise_dp"
     private const val KEY_COMPACT_LEFT_SYMBOL_RAIL = "compact_left_symbol_rail"
     private const val KEY_ENABLE_SPATIAL_TOUCH_GUARD = "enable_spatial_touch_guard"
+    private const val KEY_LANDSCAPE_CHINESE_LAYOUT = "landscape_chinese_key_layout"
+    private const val KEY_PORTRAIT_CHINESE_LAYOUT = "portrait_chinese_key_layout"
+    private const val KEY_LANDSCAPE_COMPACT_RAIL = "landscape_compact_left_symbol_rail"
+    private const val KEY_PORTRAIT_COMPACT_RAIL = "portrait_compact_left_symbol_rail"
+    private const val KEY_SOFT_CAPS_LOCK_MODE = "soft_caps_lock_mode"
+    private const val KEY_CUSTOM_THEME_PRESETS = "custom_theme_presets_json"
+    private const val KEY_ENABLE_DIRECT_SYMBOL_SUGGEST = "enable_direct_symbol_suggest"
+    private const val KEY_DISABLED_SYMBOL_SUGGEST_CATS = "disabled_symbol_suggest_cats"
+    private const val KEY_BLOCKED_SUGGEST_SYMBOLS = "blocked_suggest_symbols"
+    private const val KEY_DEMOTED_SUGGEST_SYMBOLS = "demoted_suggest_symbols"
+    private const val KEY_SOFT_PINNED_PINYIN_ROW = "soft_pinned_pinyin_row"
 
     val DEFAULT_IGNORED_PACKAGES = setOf(
         "com.x8bit.bitwarden",
@@ -531,8 +584,10 @@ object AppPrefs {
     )
 
     val QUICK_TOGGLE_APPS: List<Pair<String, String>> = listOf(
-        "com.termux" to "Termux 终端",
         "com.limelight" to "Moonlight 串流",
+        "com.termux" to "Termux 终端",
+        "tv.parsec.client" to "Parsec 串流",
+        "com.valvesoftware.steamlink" to "Steam Link",
         "com.x8bit.bitwarden" to "Bitwarden",
         "com.agilebits.onepassword" to "1Password"
     )
@@ -549,6 +604,31 @@ object AppPrefs {
             if (prefs != null) return
             val sp = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             prefs = sp
+            val legacyLayout = run {
+                val savedLayout = sp.getString(KEY_CHINESE_KEY_LAYOUT, null)
+                if (savedLayout != null) {
+                    ChineseKeyLayout.fromId(savedLayout)
+                } else if (sp.getBoolean(KEY_ENABLE_CHINESE_T9, false)) {
+                    ChineseKeyLayout.T9_9
+                } else {
+                    ChineseKeyLayout.QWERTY_26
+                }
+            }
+            val legacyRail = sp.getBoolean(KEY_COMPACT_LEFT_SYMBOL_RAIL, true)
+            val landLayout = sp.getString(KEY_LANDSCAPE_CHINESE_LAYOUT, null)
+                ?.let { ChineseKeyLayout.fromId(it) } ?: legacyLayout
+            val portLayout = sp.getString(KEY_PORTRAIT_CHINESE_LAYOUT, null)
+                ?.let { ChineseKeyLayout.fromId(it) } ?: legacyLayout
+            val landRail = if (sp.contains(KEY_LANDSCAPE_COMPACT_RAIL)) {
+                sp.getBoolean(KEY_LANDSCAPE_COMPACT_RAIL, DEFAULT_LANDSCAPE_PROFILE.compactLeftSymbolRail)
+            } else {
+                legacyRail
+            }
+            val portRail = if (sp.contains(KEY_PORTRAIT_COMPACT_RAIL)) {
+                sp.getBoolean(KEY_PORTRAIT_COMPACT_RAIL, DEFAULT_PORTRAIT_PROFILE.compactLeftSymbolRail)
+            } else {
+                DEFAULT_PORTRAIT_PROFILE.compactLeftSymbolRail
+            }
             _settings.value = PadKeySettings(
                 clipboardHotkey = TriggerHotkey.fromId(
                     sp.getString(KEY_CLIPBOARD_HOTKEY, null),
@@ -594,7 +674,9 @@ object AppPrefs {
                     symbolTrackpadWidthDp = sp.getInt(
                         KEY_SYMBOL_TRACKPAD_WIDTH_DP,
                         DEFAULT_LANDSCAPE_PROFILE.symbolTrackpadWidthDp
-                    ).coerceIn(MIN_SYMBOL_TRACKPAD_WIDTH_DP, MAX_SYMBOL_TRACKPAD_WIDTH_DP)
+                    ).coerceIn(MIN_SYMBOL_TRACKPAD_WIDTH_DP, MAX_SYMBOL_TRACKPAD_WIDTH_DP),
+                    chineseKeyLayout = landLayout,
+                    compactLeftSymbolRail = landRail
                 ),
                 portraitSoftProfile = SoftKeyboardOrientationProfile(
                     splitEnabled = sp.getBoolean(KEY_PORTRAIT_SPLIT, DEFAULT_PORTRAIT_PROFILE.splitEnabled),
@@ -619,7 +701,9 @@ object AppPrefs {
                     symbolTrackpadWidthDp = sp.getInt(
                         KEY_PORTRAIT_SYM_TRACKPAD_W,
                         DEFAULT_PORTRAIT_PROFILE.symbolTrackpadWidthDp
-                    ).coerceIn(MIN_SYMBOL_TRACKPAD_WIDTH_DP, MAX_SYMBOL_TRACKPAD_WIDTH_DP)
+                    ).coerceIn(MIN_SYMBOL_TRACKPAD_WIDTH_DP, MAX_SYMBOL_TRACKPAD_WIDTH_DP),
+                    chineseKeyLayout = portLayout,
+                    compactLeftSymbolRail = portRail
                 ),
                 enableFlickUpSubLabel = sp.getBoolean(KEY_ENABLE_FLICK_UP_SUB, true),
                 enableSmartDigitPunct = sp.getBoolean(KEY_ENABLE_SMART_DIGIT_PUNCT, true),
@@ -751,75 +835,85 @@ object AppPrefs {
                 softHapticCompatChannel = sp.getBoolean(KEY_SOFT_HAPTIC_COMPAT_CHANNEL, false),
                 splitRepeatExtraMidlineKeys = sp.getBoolean(KEY_SPLIT_REPEAT_EXTRA_MIDLINE, true),
                 splitVerticalRaiseDp = sp.getInt(KEY_SPLIT_VERTICAL_RAISE_DP, 0).coerceIn(0, 160),
-                compactLeftSymbolRail = sp.getBoolean(KEY_COMPACT_LEFT_SYMBOL_RAIL, true),
-                enableSpatialTouchGuard = sp.getBoolean(KEY_ENABLE_SPATIAL_TOUCH_GUARD, true)
+                compactLeftSymbolRail = landRail,
+                enableSpatialTouchGuard = sp.getBoolean(KEY_ENABLE_SPATIAL_TOUCH_GUARD, true),
+                softCapsLockMode = SoftCapsLockMode.fromCode(
+                    sp.getInt(KEY_SOFT_CAPS_LOCK_MODE, SoftCapsLockMode.BOTH.code)
+                ),
+                customThemePresets = parseCustomThemePresetsJson(sp.getString(KEY_CUSTOM_THEME_PRESETS, null)),
+                enableDirectSymbolSuggest = sp.getBoolean(KEY_ENABLE_DIRECT_SYMBOL_SUGGEST, true),
+                disabledSymbolSuggestCategories = sp.getStringSet(KEY_DISABLED_SYMBOL_SUGGEST_CATS, emptySet())
+                    ?.mapNotNull { it.toIntOrNull() }?.toSet() ?: emptySet(),
+                blockedSuggestSymbols = sp.getStringSet(KEY_BLOCKED_SUGGEST_SYMBOLS, emptySet())?.toSet() ?: emptySet(),
+                demotedSuggestSymbols = sp.getStringSet(KEY_DEMOTED_SUGGEST_SYMBOLS, emptySet())?.toSet() ?: emptySet(),
+                softPinnedPinyinRow = sp.getBoolean(KEY_SOFT_PINNED_PINYIN_ROW, false)
             )
         }
     }
 
     fun setClipboardHotkey(hotkey: TriggerHotkey) {
         prefs?.edit()?.putString(KEY_CLIPBOARD_HOTKEY, hotkey.id)?.apply()
-        _settings.value = _settings.value.copy(clipboardHotkey = hotkey)
+        _settings.update { it.copy(clipboardHotkey = hotkey) }
     }
 
     fun setSymbolHotkey(hotkey: TriggerHotkey) {
         prefs?.edit()?.putString(KEY_SYMBOL_HOTKEY, hotkey.id)?.apply()
-        _settings.value = _settings.value.copy(symbolHotkey = hotkey)
+        _settings.update { it.copy(symbolHotkey = hotkey) }
     }
 
     fun setIgnoreSensitiveClips(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_IGNORE_SENSITIVE, enabled)?.apply()
-        _settings.value = _settings.value.copy(ignoreSensitiveClips = enabled)
+        _settings.update { it.copy(ignoreSensitiveClips = enabled) }
     }
 
     fun setEnableSymbolLongPress(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_SYMBOL_LONG_PRESS, enabled)?.apply()
-        _settings.value = _settings.value.copy(enableSymbolLongPress = enabled)
+        _settings.update { it.copy(enableSymbolLongPress = enabled) }
     }
 
     fun setEnableLetterLongPress(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_LETTER_LONG_PRESS, enabled)?.apply()
-        _settings.value = _settings.value.copy(enableLetterLongPress = enabled)
+        _settings.update { it.copy(enableLetterLongPress = enabled) }
     }
 
     fun setChinesePunctuation(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_CHINESE_PUNCT, enabled)?.apply()
-        _settings.value = _settings.value.copy(chinesePunctuation = enabled)
+        _settings.update { it.copy(chinesePunctuation = enabled) }
     }
 
     fun setFuzzyRetroflex(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_FUZZY_RETROFLEX, enabled)?.apply()
-        _settings.value = _settings.value.copy(fuzzyRetroflex = enabled)
+        _settings.update { it.copy(fuzzyRetroflex = enabled) }
     }
 
     fun setFuzzyNasal(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_FUZZY_NASAL, enabled)?.apply()
-        _settings.value = _settings.value.copy(fuzzyNasal = enabled)
+        _settings.update { it.copy(fuzzyNasal = enabled) }
     }
 
     fun setFuzzyInitialNLFR(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_FUZZY_NLFR, enabled)?.apply()
-        _settings.value = _settings.value.copy(fuzzyInitialNLFR = enabled)
+        _settings.update { it.copy(fuzzyInitialNLFR = enabled) }
     }
 
     fun setEnableCloudPinyin(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_CLOUD_PINYIN, enabled)?.apply()
-        _settings.value = _settings.value.copy(enableCloudPinyin = enabled)
+        _settings.update { it.copy(enableCloudPinyin = enabled) }
     }
 
     fun setEnableEnglishPrediction(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_ENGLISH_PREDICTION, enabled)?.apply()
-        _settings.value = _settings.value.copy(enableEnglishPrediction = enabled)
+        _settings.update { it.copy(enableEnglishPrediction = enabled) }
     }
 
     fun setEnablePinyinEmoji(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_PINYIN_EMOJI, enabled)?.apply()
-        _settings.value = _settings.value.copy(enablePinyinEmoji = enabled)
+        _settings.update { it.copy(enablePinyinEmoji = enabled) }
     }
 
     fun setAutoSwitchImeWhenNoHardwareKeyboard(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_AUTO_SWITCH_NO_HW_KB, enabled)?.apply()
-        _settings.value = _settings.value.copy(autoSwitchImeWhenNoHardwareKeyboard = enabled)
+        _settings.update { it.copy(autoSwitchImeWhenNoHardwareKeyboard = enabled) }
     }
 
     private fun updateSoftProfile(
@@ -878,76 +972,76 @@ object AppPrefs {
 
     fun setEnableFlickUpSubLabel(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_ENABLE_FLICK_UP_SUB, enabled)?.apply()
-        _settings.value = _settings.value.copy(enableFlickUpSubLabel = enabled)
+        _settings.update { it.copy(enableFlickUpSubLabel = enabled) }
     }
 
     fun setEnableSmartDigitPunct(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_ENABLE_SMART_DIGIT_PUNCT, enabled)?.apply()
-        _settings.value = _settings.value.copy(enableSmartDigitPunct = enabled)
+        _settings.update { it.copy(enableSmartDigitPunct = enabled) }
     }
 
     fun setEnableAutoPairBrackets(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_ENABLE_AUTO_PAIR, enabled)?.apply()
-        _settings.value = _settings.value.copy(enableAutoPairBrackets = enabled)
+        _settings.update { it.copy(enableAutoPairBrackets = enabled) }
     }
 
     fun setEnableAutoSpaceCjkLatin(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_ENABLE_AUTO_SPACE_CJK_LATIN, enabled)?.apply()
-        _settings.value = _settings.value.copy(enableAutoSpaceCjkLatin = enabled)
+        _settings.update { it.copy(enableAutoSpaceCjkLatin = enabled) }
     }
 
     fun setEnableAutoSpaceMathOperators(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_ENABLE_AUTO_SPACE_MATH_OPS, enabled)?.apply()
-        _settings.value = _settings.value.copy(enableAutoSpaceMathOperators = enabled)
+        _settings.update { it.copy(enableAutoSpaceMathOperators = enabled) }
     }
 
     fun setEnableCandidateTrackpad(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_ENABLE_CANDIDATE_TRACKPAD, enabled)?.apply()
-        _settings.value = _settings.value.copy(enableCandidateTrackpad = enabled)
+        _settings.update { it.copy(enableCandidateTrackpad = enabled) }
     }
 
     fun setCandidateTrackpadOnLeft(onLeft: Boolean) {
         prefs?.edit()?.putBoolean(KEY_CANDIDATE_TRACKPAD_ON_LEFT, onLeft)?.apply()
-        _settings.value = _settings.value.copy(candidateTrackpadOnLeft = onLeft)
+        _settings.update { it.copy(candidateTrackpadOnLeft = onLeft) }
     }
 
     fun setCandidateTrackpadWidthDp(widthDp: Int) {
         val clamped = widthDp.coerceIn(MIN_CANDIDATE_TRACKPAD_WIDTH_DP, MAX_CANDIDATE_TRACKPAD_WIDTH_DP)
         prefs?.edit()?.putInt(KEY_CANDIDATE_TRACKPAD_WIDTH_DP, clamped)?.apply()
-        _settings.value = _settings.value.copy(candidateTrackpadWidthDp = clamped)
+        _settings.update { it.copy(candidateTrackpadWidthDp = clamped) }
     }
 
     fun setEnableSoftHapticFeedback(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_ENABLE_SOFT_HAPTIC, enabled)?.apply()
-        _settings.value = _settings.value.copy(enableSoftHapticFeedback = enabled)
+        _settings.update { it.copy(enableSoftHapticFeedback = enabled) }
     }
 
     fun setEnableSoftKeyPopup(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_ENABLE_SOFT_KEY_POPUP, enabled)?.apply()
-        _settings.value = _settings.value.copy(enableSoftKeyPopup = enabled)
+        _settings.update { it.copy(enableSoftKeyPopup = enabled) }
     }
 
     fun setSoftFloatingWidthLevel(level: Int) {
         val clamped = level.coerceIn(0, 2)
         prefs?.edit()?.putInt(KEY_SOFT_FLOATING_WIDTH_LEVEL, clamped)?.apply()
-        _settings.value = _settings.value.copy(softFloatingWidthLevel = clamped)
+        _settings.update { it.copy(softFloatingWidthLevel = clamped) }
     }
 
     fun setSoftFloatingOpacityPercent(percent: Int) {
         val clamped = percent.coerceIn(MIN_FLOATING_OPACITY_PERCENT, MAX_FLOATING_OPACITY_PERCENT)
         prefs?.edit()?.putInt(KEY_SOFT_FLOATING_OPACITY_PCT, clamped)?.apply()
-        _settings.value = _settings.value.copy(softFloatingOpacityPercent = clamped)
+        _settings.update { it.copy(softFloatingOpacityPercent = clamped) }
     }
 
     fun setEnableMixedCnEnInput(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_ENABLE_MIXED_CN_EN, enabled)?.apply()
-        _settings.value = _settings.value.copy(enableMixedCnEnInput = enabled)
+        _settings.update { it.copy(enableMixedCnEnInput = enabled) }
     }
 
     fun setSoftToolbarOrder(orderIds: List<String>) {
         val norm = SoftToolbarItem.normalizeOrder(orderIds)
         prefs?.edit()?.putString(KEY_SOFT_TOOLBAR_ORDER, norm.joinToString(","))?.apply()
-        _settings.value = _settings.value.copy(softToolbarOrder = norm)
+        _settings.update { it.copy(softToolbarOrder = norm) }
     }
 
     fun moveSoftToolbarItem(id: String, delta: Int) {
@@ -965,13 +1059,13 @@ object AppPrefs {
         val cur = _settings.value.softToolbarHidden
         val updated = if (visible) cur - id else cur + id
         prefs?.edit()?.putStringSet(KEY_SOFT_TOOLBAR_HIDDEN, updated)?.apply()
-        _settings.value = _settings.value.copy(softToolbarHidden = updated)
+        _settings.update { it.copy(softToolbarHidden = updated) }
     }
 
     fun setSoftToolbarAlign(align: Int) {
         val clamped = align.coerceIn(0, 3)
         prefs?.edit()?.putInt(KEY_SOFT_TOOLBAR_ALIGN, clamped)?.apply()
-        _settings.value = _settings.value.copy(softToolbarAlign = clamped)
+        _settings.update { it.copy(softToolbarAlign = clamped) }
     }
 
     fun resetSoftToolbarDefaults() {
@@ -989,22 +1083,22 @@ object AppPrefs {
 
     fun setEnableShiftRightSwipeSelect(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_ENABLE_SHIFT_RIGHT_SWIPE_SELECT, enabled)?.apply()
-        _settings.value = _settings.value.copy(enableShiftRightSwipeSelect = enabled)
+        _settings.update { it.copy(enableShiftRightSwipeSelect = enabled) }
     }
 
     fun setEnableSplitSpaceSelect(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_ENABLE_SPLIT_SPACE_SELECT, enabled)?.apply()
-        _settings.value = _settings.value.copy(enableSplitSpaceSelect = enabled)
+        _settings.update { it.copy(enableSplitSpaceSelect = enabled) }
     }
 
     fun setSplitSpaceSelectOnRight(onRight: Boolean) {
         prefs?.edit()?.putBoolean(KEY_SPLIT_SPACE_SELECT_ON_RIGHT, onRight)?.apply()
-        _settings.value = _settings.value.copy(splitSpaceSelectOnRight = onRight)
+        _settings.update { it.copy(splitSpaceSelectOnRight = onRight) }
     }
 
     fun setEnableTopBarClipboardSuggestion(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_ENABLE_TOPBAR_CLIP_SUGGESTION, enabled)?.apply()
-        _settings.value = _settings.value.copy(enableTopBarClipboardSuggestion = enabled)
+        _settings.update { it.copy(enableTopBarClipboardSuggestion = enabled) }
     }
 
     fun setLetterLongPressMapping(letter: Char, value: String) {
@@ -1018,13 +1112,13 @@ object AppPrefs {
             updated[key] = trimmed
         }
         prefs?.edit()?.putString(KEY_LETTER_LONG_PRESS_MAP, serializeLetterLongPressMap(updated))?.apply()
-        _settings.value = _settings.value.copy(letterLongPressMap = updated)
+        _settings.update { it.copy(letterLongPressMap = updated) }
     }
 
     fun resetLetterLongPressMappings() {
         val defaults = LinkedHashMap(DEFAULT_LETTER_LONG_PRESS_MAP)
         prefs?.edit()?.putString(KEY_LETTER_LONG_PRESS_MAP, serializeLetterLongPressMap(defaults))?.apply()
-        _settings.value = _settings.value.copy(letterLongPressMap = defaults)
+        _settings.update { it.copy(letterLongPressMap = defaults) }
     }
 
     private fun serializeLetterLongPressMap(map: Map<Char, String>): String {
@@ -1079,13 +1173,13 @@ object AppPrefs {
     fun setKeyboardKeyCornerDp(cornerDp: Int) {
         val clamped = cornerDp.coerceIn(4, 14)
         prefs?.edit()?.putInt(KEY_KB_KEY_CORNER_DP, clamped)?.apply()
-        _settings.value = _settings.value.copy(kbKeyCornerDp = clamped)
+        _settings.update { it.copy(kbKeyCornerDp = clamped) }
     }
 
     fun setLauncherIconStyle(style: String) {
         val normalized = if (style == "pink") "pink" else "dark"
         prefs?.edit()?.putString(KEY_LAUNCHER_ICON_STYLE, normalized)?.apply()
-        _settings.value = _settings.value.copy(launcherIconStyle = normalized)
+        _settings.update { it.copy(launcherIconStyle = normalized) }
     }
 
     fun setSymbolTrackpadReleaseToCommit(isLandscape: Boolean, releaseToCommit: Boolean) {
@@ -1129,19 +1223,19 @@ object AppPrefs {
 
     fun setLastHotwordSyncTime(timestamp: Long) {
         prefs?.edit()?.putLong(KEY_HOTWORD_SYNC_TIME, timestamp)?.apply()
-        _settings.value = _settings.value.copy(lastHotwordSyncTime = timestamp)
+        _settings.update { it.copy(lastHotwordSyncTime = timestamp) }
     }
 
     fun setOverlaySize(widthDp: Int, heightDp: Int) {
         val w = widthDp.coerceIn(MIN_OVERLAY_WIDTH_DP, MAX_OVERLAY_WIDTH_DP)
         val h = heightDp.coerceIn(MIN_OVERLAY_HEIGHT_DP, MAX_OVERLAY_HEIGHT_DP)
         prefs?.edit()?.putInt(KEY_OVERLAY_WIDTH, w)?.putInt(KEY_OVERLAY_HEIGHT, h)?.apply()
-        _settings.value = _settings.value.copy(overlayWidthDp = w, overlayHeightDp = h)
+        _settings.update { it.copy(overlayWidthDp = w, overlayHeightDp = h) }
     }
 
     fun setOverlayPosition(xPx: Int, yPx: Int) {
         prefs?.edit()?.putInt(KEY_OVERLAY_POS_X, xPx)?.putInt(KEY_OVERLAY_POS_Y, yPx)?.apply()
-        _settings.value = _settings.value.copy(overlayPosX = xPx, overlayPosY = yPx)
+        _settings.update { it.copy(overlayPosX = xPx, overlayPosY = yPx) }
     }
 
     fun resetOverlayBounds() {
@@ -1161,12 +1255,12 @@ object AppPrefs {
 
     fun setCandidatePositionMode(mode: CandidatePositionMode) {
         prefs?.edit()?.putString(KEY_CANDIDATE_POS_MODE, mode.id)?.apply()
-        _settings.value = _settings.value.copy(candidatePositionMode = mode)
+        _settings.update { it.copy(candidatePositionMode = mode) }
     }
 
     fun setIdlePillCompact(compact: Boolean) {
         prefs?.edit()?.putBoolean(KEY_IDLE_PILL_COMPACT, compact)?.apply()
-        _settings.value = _settings.value.copy(idlePillCompact = compact)
+        _settings.update { it.copy(idlePillCompact = compact) }
     }
 
     fun setIdlePillPosition(edgeMarginPx: Int, yPx: Int, dockedRight: Boolean = _settings.value.idlePillDockedRight) {
@@ -1201,7 +1295,7 @@ object AppPrefs {
         val current = _settings.value.ignoredPackages
         val updated = if (pkg in current) current - pkg else current + pkg
         prefs?.edit()?.putStringSet(KEY_IGNORED_PACKAGES, updated)?.apply()
-        _settings.value = _settings.value.copy(ignoredPackages = updated)
+        _settings.update { it.copy(ignoredPackages = updated) }
     }
 
     fun addIgnoredPackage(packageName: String) {
@@ -1209,7 +1303,7 @@ object AppPrefs {
         if (pkg.isEmpty()) return
         val updated = _settings.value.ignoredPackages + pkg
         prefs?.edit()?.putStringSet(KEY_IGNORED_PACKAGES, updated)?.apply()
-        _settings.value = _settings.value.copy(ignoredPackages = updated)
+        _settings.update { it.copy(ignoredPackages = updated) }
     }
 
     private fun profileToJson(p: SoftKeyboardOrientationProfile): JSONObject = JSONObject().apply {
@@ -1223,6 +1317,8 @@ object AppPrefs {
         put("symbolTrackpadOnLeft", p.symbolTrackpadOnLeft)
         put("symbolSidebarWidthDp", p.symbolSidebarWidthDp)
         put("symbolTrackpadWidthDp", p.symbolTrackpadWidthDp)
+        put("chineseKeyLayout", p.chineseKeyLayout.id)
+        put("compactLeftSymbolRail", p.compactLeftSymbolRail)
     }
 
     private fun profileFromJson(obj: JSONObject?, fallback: SoftKeyboardOrientationProfile): SoftKeyboardOrientationProfile {
@@ -1243,7 +1339,9 @@ object AppPrefs {
             symbolSidebarWidthDp = obj.optInt("symbolSidebarWidthDp", fallback.symbolSidebarWidthDp)
                 .coerceIn(MIN_SYMBOL_SIDEBAR_WIDTH_DP, MAX_SYMBOL_SIDEBAR_WIDTH_DP),
             symbolTrackpadWidthDp = obj.optInt("symbolTrackpadWidthDp", fallback.symbolTrackpadWidthDp)
-                .coerceIn(MIN_SYMBOL_TRACKPAD_WIDTH_DP, MAX_SYMBOL_TRACKPAD_WIDTH_DP)
+                .coerceIn(MIN_SYMBOL_TRACKPAD_WIDTH_DP, MAX_SYMBOL_TRACKPAD_WIDTH_DP),
+            chineseKeyLayout = ChineseKeyLayout.fromId(obj.optString("chineseKeyLayout", fallback.chineseKeyLayout.id)),
+            compactLeftSymbolRail = obj.optBoolean("compactLeftSymbolRail", fallback.compactLeftSymbolRail)
         )
     }
 
@@ -1360,12 +1458,19 @@ object AppPrefs {
             put("kbKeyCornerDp", s.kbKeyCornerDp)
             put("launcherIconStyle", s.launcherIconStyle)
             put("softSpacebarGraphic", s.softSpacebarGraphic)
+            put("customThemePresetsJson", serializeCustomThemePresetsJson(s.customThemePresets))
         }
         if (selection.includeSoftLayout) {
             put("softBottomChinHorizontalPaddingDp", s.softBottomChinHorizontalPaddingDp)
+            put("softCapsLockMode", s.softCapsLockMode.code)
+            put("softPinnedPinyinRow", s.softPinnedPinyinRow)
         }
         if (selection.includeInputPrefs) {
             put("enableChemPinyinSuggest", s.enableChemPinyinSuggest)
+            put("enableDirectSymbolSuggest", s.enableDirectSymbolSuggest)
+            put("disabledSymbolSuggestCategories", JSONArray(s.disabledSymbolSuggestCategories.map { it.toString() }))
+            put("blockedSuggestSymbols", JSONArray(s.blockedSuggestSymbols.toList()))
+            put("demotedSuggestSymbols", JSONArray(s.demotedSuggestSymbols.toList()))
         }
         if (selection.includeKaomojiAndSymbols) {
             put("pinnedSymbols", JSONArray(s.pinnedSymbols))
@@ -1519,7 +1624,35 @@ object AppPrefs {
                         if (v.isNotEmpty() && v !in this) add(v)
                     }
                 }.take(60)
-            } ?: cur.pinnedSymbols
+            } ?: cur.pinnedSymbols,
+            softCapsLockMode = SoftCapsLockMode.fromCode(obj.optInt("softCapsLockMode", cur.softCapsLockMode.code)),
+            customThemePresets = obj.optString("customThemePresetsJson", "").takeIf { it.isNotBlank() }
+                ?.let { parseCustomThemePresetsJson(it) } ?: cur.customThemePresets,
+            enableDirectSymbolSuggest = obj.optBoolean("enableDirectSymbolSuggest", cur.enableDirectSymbolSuggest),
+            disabledSymbolSuggestCategories = obj.optJSONArray("disabledSymbolSuggestCategories")?.let { arr ->
+                buildSet {
+                    for (i in 0 until arr.length()) {
+                        arr.optString(i).toIntOrNull()?.let { add(it) }
+                    }
+                }
+            } ?: cur.disabledSymbolSuggestCategories,
+            blockedSuggestSymbols = obj.optJSONArray("blockedSuggestSymbols")?.let { arr ->
+                buildSet {
+                    for (i in 0 until arr.length()) {
+                        val v = arr.optString(i).trim()
+                        if (v.isNotEmpty()) add(v)
+                    }
+                }
+            } ?: cur.blockedSuggestSymbols,
+            demotedSuggestSymbols = obj.optJSONArray("demotedSuggestSymbols")?.let { arr ->
+                buildSet {
+                    for (i in 0 until arr.length()) {
+                        val v = arr.optString(i).trim()
+                        if (v.isNotEmpty()) add(v)
+                    }
+                }
+            } ?: cur.demotedSuggestSymbols,
+            softPinnedPinyinRow = obj.optBoolean("softPinnedPinyinRow", cur.softPinnedPinyinRow)
         )
         prefs?.edit()?.apply {
             putString(KEY_CLIPBOARD_HOTKEY, updated.clipboardHotkey.id)
@@ -1627,6 +1760,17 @@ object AppPrefs {
             putBoolean(KEY_FORCE_SOFT_IGNORE_HW, updated.forceSoftKeyboardIgnoreHw)
             putInt(KEY_SOFT_BOTTOM_CHIN_HORIZ_PADDING_DP, updated.softBottomChinHorizontalPaddingDp)
             putString(KEY_PINNED_SYMBOLS, updated.pinnedSymbols.joinToString("\u001F"))
+            putString(KEY_LANDSCAPE_CHINESE_LAYOUT, land.chineseKeyLayout.id)
+            putString(KEY_PORTRAIT_CHINESE_LAYOUT, port.chineseKeyLayout.id)
+            putBoolean(KEY_LANDSCAPE_COMPACT_RAIL, land.compactLeftSymbolRail)
+            putBoolean(KEY_PORTRAIT_COMPACT_RAIL, port.compactLeftSymbolRail)
+            putInt(KEY_SOFT_CAPS_LOCK_MODE, updated.softCapsLockMode.code)
+            putString(KEY_CUSTOM_THEME_PRESETS, serializeCustomThemePresetsJson(updated.customThemePresets))
+            putBoolean(KEY_ENABLE_DIRECT_SYMBOL_SUGGEST, updated.enableDirectSymbolSuggest)
+            putStringSet(KEY_DISABLED_SYMBOL_SUGGEST_CATS, updated.disabledSymbolSuggestCategories.map { it.toString() }.toSet())
+            putStringSet(KEY_BLOCKED_SUGGEST_SYMBOLS, updated.blockedSuggestSymbols)
+            putStringSet(KEY_DEMOTED_SUGGEST_SYMBOLS, updated.demotedSuggestSymbols)
+            putBoolean(KEY_SOFT_PINNED_PINYIN_ROW, updated.softPinnedPinyinRow)
             apply()
         }
         _settings.value = updated
@@ -1634,49 +1778,49 @@ object AppPrefs {
 
     fun setSymbolTrackpadSameSideAsTabs(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_SYM_TRACKPAD_SAME_SIDE, enabled)?.apply()
-        _settings.value = _settings.value.copy(symbolTrackpadSameSideAsTabs = enabled)
+        _settings.update { it.copy(symbolTrackpadSameSideAsTabs = enabled) }
     }
 
     fun setSymbolShowTrackpadOnPhone(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_SYM_SHOW_TRACKPAD_PHONE, enabled)?.apply()
-        _settings.value = _settings.value.copy(symbolShowTrackpadOnPhone = enabled)
+        _settings.update { it.copy(symbolShowTrackpadOnPhone = enabled) }
     }
 
     fun setPhoneClipboardPreviewExpanded(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_PHONE_CLIP_PREVIEW_EXPANDED, enabled)?.apply()
-        _settings.value = _settings.value.copy(phoneClipboardPreviewExpanded = enabled)
+        _settings.update { it.copy(phoneClipboardPreviewExpanded = enabled) }
     }
 
     fun setSoftKeyboardBottomChinEnabled(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_SOFT_BOTTOM_CHIN_ENABLED, enabled)?.apply()
-        _settings.value = _settings.value.copy(softKeyboardBottomChinEnabled = enabled)
+        _settings.update { it.copy(softKeyboardBottomChinEnabled = enabled) }
     }
 
     fun setSoftKeyboardBottomChinHeightDp(heightDp: Int) {
         val clamped = heightDp.coerceIn(MIN_BOTTOM_CHIN_HEIGHT_DP, MAX_BOTTOM_CHIN_HEIGHT_DP)
         prefs?.edit()?.putInt(KEY_SOFT_BOTTOM_CHIN_HEIGHT_DP, clamped)?.apply()
-        _settings.value = _settings.value.copy(softKeyboardBottomChinHeightDp = clamped)
+        _settings.update { it.copy(softKeyboardBottomChinHeightDp = clamped) }
     }
 
     fun setSoftBottomChinRightAction(action: String) {
         val safe = action.takeIf { it in VALID_CHIN_ACTIONS } ?: CHIN_ACTION_CLIPBOARD
         prefs?.edit()?.putString(KEY_SOFT_BOTTOM_CHIN_RIGHT_ACTION, safe)?.apply()
-        _settings.value = _settings.value.copy(softBottomChinRightAction = safe)
+        _settings.update { it.copy(softBottomChinRightAction = safe) }
     }
 
     fun setEnableDynamicKeyHitTarget(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_ENABLE_DYNAMIC_KEY_HIT, enabled)?.apply()
-        _settings.value = _settings.value.copy(enableDynamicKeyHitTarget = enabled)
+        _settings.update { it.copy(enableDynamicKeyHitTarget = enabled) }
     }
 
     fun setEnableDynamicKeyHitAutoLearn(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_ENABLE_DYNAMIC_KEY_AUTOLEARN, enabled)?.apply()
-        _settings.value = _settings.value.copy(enableDynamicKeyHitAutoLearn = enabled)
+        _settings.update { it.copy(enableDynamicKeyHitAutoLearn = enabled) }
     }
 
     fun setKeyTouchOffsetJson(json: String) {
         prefs?.edit()?.putString(KEY_TOUCH_OFFSET_JSON, json)?.apply()
-        _settings.value = _settings.value.copy(keyTouchOffsetJson = json)
+        _settings.update { it.copy(keyTouchOffsetJson = json) }
     }
 
     fun resetKeyTouchOffsets() {
@@ -1685,7 +1829,7 @@ object AppPrefs {
 
     fun setShuangpinScheme(scheme: ShuangpinScheme) {
         prefs?.edit()?.putString(KEY_SHUANGPIN_SCHEME, scheme.id)?.apply()
-        _settings.value = _settings.value.copy(shuangpinScheme = scheme)
+        _settings.update { it.copy(shuangpinScheme = scheme) }
     }
 
     fun setEnableChineseT9(enabled: Boolean) {
@@ -1697,17 +1841,274 @@ object AppPrefs {
         val isT9 = layout == ChineseKeyLayout.T9_9
         prefs?.edit()
             ?.putString(KEY_CHINESE_KEY_LAYOUT, layout.id)
+            ?.putString(KEY_LANDSCAPE_CHINESE_LAYOUT, layout.id)
+            ?.putString(KEY_PORTRAIT_CHINESE_LAYOUT, layout.id)
             ?.putBoolean(KEY_ENABLE_CHINESE_T9, isT9)
             ?.apply()
-        _settings.value = _settings.value.copy(chineseKeyLayout = layout, enableChineseT9 = isT9)
+        _settings.update {
+            it.copy(
+                chineseKeyLayout = layout,
+                enableChineseT9 = isT9,
+                landscapeSoftProfile = it.landscapeSoftProfile.copy(chineseKeyLayout = layout),
+                portraitSoftProfile = it.portraitSoftProfile.copy(chineseKeyLayout = layout)
+            )
+        }
     }
 
-    fun cycleChineseKeyLayout(): ChineseKeyLayout {
+    fun setChineseKeyLayout(isLandscape: Boolean, layout: ChineseKeyLayout) {
+        val isT9 = layout == ChineseKeyLayout.T9_9
+        val key = if (isLandscape) KEY_LANDSCAPE_CHINESE_LAYOUT else KEY_PORTRAIT_CHINESE_LAYOUT
+        prefs?.edit()
+            ?.putString(key, layout.id)
+            ?.putString(KEY_CHINESE_KEY_LAYOUT, layout.id)
+            ?.putBoolean(KEY_ENABLE_CHINESE_T9, isT9)
+            ?.apply()
+        _settings.update { cur ->
+            val nextLand = if (isLandscape) cur.landscapeSoftProfile.copy(chineseKeyLayout = layout) else cur.landscapeSoftProfile
+            val nextPort = if (!isLandscape) cur.portraitSoftProfile.copy(chineseKeyLayout = layout) else cur.portraitSoftProfile
+            cur.copy(
+                chineseKeyLayout = layout,
+                enableChineseT9 = isT9,
+                landscapeSoftProfile = nextLand,
+                portraitSoftProfile = nextPort
+            )
+        }
+    }
+
+    fun cycleChineseKeyLayout(isLandscape: Boolean? = null): ChineseKeyLayout {
         val order = ChineseKeyLayout.entries
-        val cur = _settings.value.effectiveChineseKeyLayout()
+        val cur = if (isLandscape != null) {
+            _settings.value.effectiveChineseKeyLayout(isLandscape)
+        } else {
+            _settings.value.effectiveChineseKeyLayout()
+        }
         val next = order[(order.indexOf(cur) + 1) % order.size]
-        setChineseKeyLayout(next)
+        if (isLandscape != null) {
+            setChineseKeyLayout(isLandscape, next)
+        } else {
+            setChineseKeyLayout(next)
+        }
         return next
+    }
+
+    fun setCompactLeftSymbolRail(isLandscape: Boolean, enabled: Boolean) {
+        val key = if (isLandscape) KEY_LANDSCAPE_COMPACT_RAIL else KEY_PORTRAIT_COMPACT_RAIL
+        prefs?.edit()?.putBoolean(key, enabled)?.apply()
+        _settings.update { cur ->
+            val nextLand = if (isLandscape) cur.landscapeSoftProfile.copy(compactLeftSymbolRail = enabled) else cur.landscapeSoftProfile
+            val nextPort = if (!isLandscape) cur.portraitSoftProfile.copy(compactLeftSymbolRail = enabled) else cur.portraitSoftProfile
+            cur.copy(
+                compactLeftSymbolRail = nextLand.compactLeftSymbolRail,
+                landscapeSoftProfile = nextLand,
+                portraitSoftProfile = nextPort
+            )
+        }
+    }
+
+    fun setSoftCapsLockMode(mode: SoftCapsLockMode) {
+        prefs?.edit()?.putInt(KEY_SOFT_CAPS_LOCK_MODE, mode.code)?.apply()
+        _settings.update { it.copy(softCapsLockMode = mode) }
+    }
+
+    fun setSoftPinnedPinyinRow(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_SOFT_PINNED_PINYIN_ROW, enabled)?.apply()
+        _settings.update { it.copy(softPinnedPinyinRow = enabled) }
+    }
+
+    fun setEnableDirectSymbolSuggest(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_ENABLE_DIRECT_SYMBOL_SUGGEST, enabled)?.apply()
+        _settings.update { it.copy(enableDirectSymbolSuggest = enabled) }
+    }
+
+    fun toggleSymbolSuggestCategory(categoryId: Int) {
+        _settings.update { cur ->
+            val next = if (categoryId in cur.disabledSymbolSuggestCategories) {
+                cur.disabledSymbolSuggestCategories - categoryId
+            } else {
+                cur.disabledSymbolSuggestCategories + categoryId
+            }
+            prefs?.edit()?.putStringSet(KEY_DISABLED_SYMBOL_SUGGEST_CATS, next.map { it.toString() }.toSet())?.apply()
+            cur.copy(disabledSymbolSuggestCategories = next)
+        }
+    }
+
+    fun blockSuggestSymbol(symbol: String) {
+        val s = symbol.trim()
+        if (s.isEmpty()) return
+        _settings.update { cur ->
+            val next = cur.blockedSuggestSymbols + s
+            prefs?.edit()?.putStringSet(KEY_BLOCKED_SUGGEST_SYMBOLS, next)?.apply()
+            cur.copy(blockedSuggestSymbols = next)
+        }
+    }
+
+    fun unblockSuggestSymbol(symbol: String) {
+        _settings.update { cur ->
+            val next = cur.blockedSuggestSymbols - symbol
+            prefs?.edit()?.putStringSet(KEY_BLOCKED_SUGGEST_SYMBOLS, next)?.apply()
+            cur.copy(blockedSuggestSymbols = next)
+        }
+    }
+
+    fun demoteSuggestSymbol(symbol: String) {
+        val s = symbol.trim()
+        if (s.isEmpty()) return
+        _settings.update { cur ->
+            val next = cur.demotedSuggestSymbols + s
+            prefs?.edit()?.putStringSet(KEY_DEMOTED_SUGGEST_SYMBOLS, next)?.apply()
+            cur.copy(demotedSuggestSymbols = next)
+        }
+    }
+
+    fun resetSymbolSuggestAdjustments() {
+        prefs?.edit()
+            ?.putStringSet(KEY_DISABLED_SYMBOL_SUGGEST_CATS, emptySet())
+            ?.putStringSet(KEY_BLOCKED_SUGGEST_SYMBOLS, emptySet())
+            ?.putStringSet(KEY_DEMOTED_SUGGEST_SYMBOLS, emptySet())
+            ?.apply()
+        _settings.update {
+            it.copy(
+                disabledSymbolSuggestCategories = emptySet(),
+                blockedSuggestSymbols = emptySet(),
+                demotedSuggestSymbols = emptySet()
+            )
+        }
+    }
+
+    fun saveCustomThemePreset(
+        name: String,
+        bgColor: Int,
+        keyColor: Int,
+        fnColor: Int,
+        accentColor: Int,
+        textColor: Int,
+        keyCornerDp: Int
+    ): CustomThemePreset {
+        val cleanName = name.trim().ifEmpty { "自定义预设" }.take(20)
+        val id = "user_${System.currentTimeMillis()}"
+        val preset = CustomThemePreset(
+            id = id,
+            name = cleanName,
+            bgColor = bgColor,
+            keyColor = keyColor,
+            fnColor = fnColor,
+            accentColor = accentColor,
+            textColor = textColor,
+            keyCornerDp = keyCornerDp.coerceIn(4, 14)
+        )
+        _settings.update { cur ->
+            val next = (listOf(preset) + cur.customThemePresets.filterNot { it.name == cleanName }).take(24)
+            prefs?.edit()?.putString(KEY_CUSTOM_THEME_PRESETS, serializeCustomThemePresetsJson(next))?.apply()
+            cur.copy(
+                customThemePresets = next,
+                kbThemeId = preset.id,
+                kbThemeBgColor = preset.bgColor,
+                kbThemeKeyColor = preset.keyColor,
+                kbThemeFnColor = preset.fnColor,
+                kbThemeAccentColor = preset.accentColor,
+                kbThemeTextColor = preset.textColor,
+                kbKeyCornerDp = preset.keyCornerDp
+            )
+        }
+        prefs?.edit()
+            ?.putString(KEY_KB_THEME_ID, preset.id)
+            ?.putInt(KEY_KB_THEME_BG, preset.bgColor)
+            ?.putInt(KEY_KB_THEME_KEY, preset.keyColor)
+            ?.putInt(KEY_KB_THEME_FN, preset.fnColor)
+            ?.putInt(KEY_KB_THEME_ACCENT, preset.accentColor)
+            ?.putInt(KEY_KB_THEME_TEXT, preset.textColor)
+            ?.putInt(KEY_KB_KEY_CORNER_DP, preset.keyCornerDp)
+            ?.apply()
+        return preset
+    }
+
+    fun applyCustomThemePreset(preset: CustomThemePreset) {
+        prefs?.edit()
+            ?.putString(KEY_KB_THEME_ID, preset.id)
+            ?.putInt(KEY_KB_THEME_BG, preset.bgColor)
+            ?.putInt(KEY_KB_THEME_KEY, preset.keyColor)
+            ?.putInt(KEY_KB_THEME_FN, preset.fnColor)
+            ?.putInt(KEY_KB_THEME_ACCENT, preset.accentColor)
+            ?.putInt(KEY_KB_THEME_TEXT, preset.textColor)
+            ?.putInt(KEY_KB_KEY_CORNER_DP, preset.keyCornerDp)
+            ?.apply()
+        _settings.update {
+            it.copy(
+                kbThemeId = preset.id,
+                kbThemeBgColor = preset.bgColor,
+                kbThemeKeyColor = preset.keyColor,
+                kbThemeFnColor = preset.fnColor,
+                kbThemeAccentColor = preset.accentColor,
+                kbThemeTextColor = preset.textColor,
+                kbKeyCornerDp = preset.keyCornerDp
+            )
+        }
+    }
+
+    fun renameCustomThemePreset(id: String, newName: String) {
+        val clean = newName.trim().take(20)
+        if (clean.isEmpty()) return
+        _settings.update { cur ->
+            val next = cur.customThemePresets.map { if (it.id == id) it.copy(name = clean) else it }
+            prefs?.edit()?.putString(KEY_CUSTOM_THEME_PRESETS, serializeCustomThemePresetsJson(next))?.apply()
+            cur.copy(customThemePresets = next)
+        }
+    }
+
+    fun deleteCustomThemePreset(id: String) {
+        _settings.update { cur ->
+            val next = cur.customThemePresets.filterNot { it.id == id }
+            prefs?.edit()?.putString(KEY_CUSTOM_THEME_PRESETS, serializeCustomThemePresetsJson(next))?.apply()
+            val nextThemeId = if (cur.kbThemeId == id) "custom" else cur.kbThemeId
+            if (nextThemeId != cur.kbThemeId) {
+                prefs?.edit()?.putString(KEY_KB_THEME_ID, nextThemeId)?.apply()
+            }
+            cur.copy(customThemePresets = next, kbThemeId = nextThemeId)
+        }
+    }
+
+    internal fun serializeCustomThemePresetsJson(presets: List<CustomThemePreset>): String {
+        val sb = StringBuilder("[")
+        presets.forEachIndexed { idx, p ->
+            if (idx > 0) sb.append(',')
+            sb.append("{\"id\":\"").append(SimpleJson.escapeString(p.id))
+                .append("\",\"name\":\"").append(SimpleJson.escapeString(p.name))
+                .append("\",\"bg\":").append(p.bgColor)
+                .append(",\"key\":").append(p.keyColor)
+                .append(",\"fn\":").append(p.fnColor)
+                .append(",\"accent\":").append(p.accentColor)
+                .append(",\"text\":").append(p.textColor)
+                .append(",\"corner\":").append(p.keyCornerDp)
+                .append('}')
+        }
+        sb.append(']')
+        return sb.toString()
+    }
+
+    internal fun parseCustomThemePresetsJson(raw: String?): List<CustomThemePreset> {
+        if (raw.isNullOrBlank()) return emptyList()
+        val arr = SimpleJson.parseArray(raw) ?: return emptyList()
+        val out = ArrayList<CustomThemePreset>(arr.size)
+        for (item in arr) {
+            @Suppress("UNCHECKED_CAST")
+            val obj = item as? Map<String, Any?> ?: continue
+            val id = (obj["id"] as? String).orEmpty().trim()
+            val name = (obj["name"] as? String).orEmpty().trim()
+            if (id.isEmpty() || name.isEmpty()) continue
+            out.add(
+                CustomThemePreset(
+                    id = id,
+                    name = name,
+                    bgColor = (obj["bg"] as? Number)?.toInt() ?: 0xFF14161B.toInt(),
+                    keyColor = (obj["key"] as? Number)?.toInt() ?: 0xFF2D3038.toInt(),
+                    fnColor = (obj["fn"] as? Number)?.toInt() ?: 0xFF22252D.toInt(),
+                    accentColor = (obj["accent"] as? Number)?.toInt() ?: 0xFF3B82F6.toInt(),
+                    textColor = (obj["text"] as? Number)?.toInt() ?: 0xFFF2F4F8.toInt(),
+                    keyCornerDp = ((obj["corner"] as? Number)?.toInt() ?: 9).coerceIn(4, 14)
+                )
+            )
+        }
+        return out
     }
 
     fun setSyncSoftHwInputSettings(sync: Boolean) {
@@ -1779,85 +2180,85 @@ object AppPrefs {
 
     fun setCursorGlideMode(mode: CursorGlideMode) {
         prefs?.edit()?.putInt(KEY_CURSOR_GLIDE_MODE, mode.code)?.apply()
-        _settings.value = _settings.value.copy(cursorGlideMode = mode)
+        _settings.update { it.copy(cursorGlideMode = mode) }
     }
 
     fun setCursorGlideTriggerDp(dp: Int) {
         val clamped = dp.coerceIn(MIN_CURSOR_GLIDE_TRIGGER_DP, MAX_CURSOR_GLIDE_TRIGGER_DP)
         prefs?.edit()?.putInt(KEY_CURSOR_GLIDE_TRIGGER_DP, clamped)?.apply()
-        _settings.value = _settings.value.copy(cursorGlideTriggerDp = clamped)
+        _settings.update { it.copy(cursorGlideTriggerDp = clamped) }
     }
 
     fun setSoftShowNumberRow(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_SOFT_SHOW_NUMBER_ROW, enabled)?.apply()
-        _settings.value = _settings.value.copy(softShowNumberRow = enabled)
+        _settings.update { it.copy(softShowNumberRow = enabled) }
     }
 
     fun setEnableLongPressSubLabel(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_ENABLE_LONG_PRESS_SUB, enabled)?.apply()
-        _settings.value = _settings.value.copy(enableLongPressSubLabel = enabled)
+        _settings.update { it.copy(enableLongPressSubLabel = enabled) }
     }
 
     fun setHwCandidateBarScalePercent(percent: Int) {
         val clamped = percent.coerceIn(MIN_HW_BAR_SCALE_PERCENT, MAX_HW_BAR_SCALE_PERCENT)
         prefs?.edit()?.putInt(KEY_HW_BAR_SCALE_PERCENT, clamped)?.apply()
-        _settings.value = _settings.value.copy(hwCandidateBarScalePercent = clamped)
+        _settings.update { it.copy(hwCandidateBarScalePercent = clamped) }
     }
 
     fun setHwSoftKeyboardPolicy(policy: HwSoftKeyboardPolicy) {
         prefs?.edit()?.putInt(KEY_HW_SOFT_KB_POLICY, policy.code)?.apply()
-        _settings.value = _settings.value.copy(hwSoftKeyboardPolicy = policy)
+        _settings.update { it.copy(hwSoftKeyboardPolicy = policy) }
     }
 
     fun setSoftHapticStrength(strength: SoftHapticStrength) {
         prefs?.edit()?.putInt(KEY_SOFT_HAPTIC_STRENGTH, strength.code)?.apply()
-        _settings.value = _settings.value.copy(softHapticStrength = strength)
+        _settings.update { it.copy(softHapticStrength = strength) }
     }
 
     fun setSoftHapticCompatChannel(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_SOFT_HAPTIC_COMPAT_CHANNEL, enabled)?.apply()
-        _settings.value = _settings.value.copy(softHapticCompatChannel = enabled)
+        _settings.update { it.copy(softHapticCompatChannel = enabled) }
     }
 
     fun setSplitRepeatExtraMidlineKeys(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_SPLIT_REPEAT_EXTRA_MIDLINE, enabled)?.apply()
-        _settings.value = _settings.value.copy(splitRepeatExtraMidlineKeys = enabled)
+        _settings.update { it.copy(splitRepeatExtraMidlineKeys = enabled) }
     }
 
     fun setSplitVerticalRaiseDp(dp: Int) {
         val clamped = dp.coerceIn(0, 160)
         prefs?.edit()?.putInt(KEY_SPLIT_VERTICAL_RAISE_DP, clamped)?.apply()
-        _settings.value = _settings.value.copy(splitVerticalRaiseDp = clamped)
+        _settings.update { it.copy(splitVerticalRaiseDp = clamped) }
     }
 
     fun setCompactLeftSymbolRail(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_COMPACT_LEFT_SYMBOL_RAIL, enabled)?.apply()
-        _settings.value = _settings.value.copy(compactLeftSymbolRail = enabled)
+        _settings.update { it.copy(compactLeftSymbolRail = enabled) }
     }
 
     fun setEnableSpatialTouchGuard(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_ENABLE_SPATIAL_TOUCH_GUARD, enabled)?.apply()
-        _settings.value = _settings.value.copy(enableSpatialTouchGuard = enabled)
+        _settings.update { it.copy(enableSpatialTouchGuard = enabled) }
     }
 
     fun setOnboardingPlaygroundCompleted(completed: Boolean) {
         prefs?.edit()?.putBoolean(KEY_ONBOARDING_PLAYGROUND_DONE, completed)?.apply()
-        _settings.value = _settings.value.copy(onboardingPlaygroundCompleted = completed)
+        _settings.update { it.copy(onboardingPlaygroundCompleted = completed) }
     }
 
     fun setSoftSpacebarGraphic(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_SOFT_SPACEBAR_GRAPHIC, enabled)?.apply()
-        _settings.value = _settings.value.copy(softSpacebarGraphic = enabled)
+        _settings.update { it.copy(softSpacebarGraphic = enabled) }
     }
 
     fun setEnableChemPinyinSuggest(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_ENABLE_CHEM_PINYIN_SUGGEST, enabled)?.apply()
-        _settings.value = _settings.value.copy(enableChemPinyinSuggest = enabled)
+        _settings.update { it.copy(enableChemPinyinSuggest = enabled) }
     }
 
     fun setEnabledExtDictPacks(packIds: Set<String>) {
         prefs?.edit()?.putStringSet(KEY_ENABLED_EXT_DICT_PACKS, packIds)?.apply()
-        _settings.value = _settings.value.copy(enabledExtDictPacks = packIds)
+        _settings.update { it.copy(enabledExtDictPacks = packIds) }
     }
 
     /** Toggles pin status for a symbol/kaomoji/emoji. Returns true if now pinned, false if unpinned. */
@@ -1873,19 +2274,19 @@ object AppPrefs {
             (listOf(symbol) + cur).take(60)
         }
         prefs?.edit()?.putString(KEY_PINNED_SYMBOLS, next.joinToString("\u001F"))?.apply()
-        _settings.value = _settings.value.copy(pinnedSymbols = next)
+        _settings.update { it.copy(pinnedSymbols = next) }
         return nowPinned
     }
 
     fun setForceSoftKeyboardIgnoreHw(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_FORCE_SOFT_IGNORE_HW, enabled)?.apply()
-        _settings.value = _settings.value.copy(forceSoftKeyboardIgnoreHw = enabled)
+        _settings.update { it.copy(forceSoftKeyboardIgnoreHw = enabled) }
     }
 
     fun setSoftBottomChinHorizontalPaddingDp(paddingDp: Int) {
         val clamped = paddingDp.coerceIn(MIN_BOTTOM_CHIN_HORIZ_PADDING_DP, MAX_BOTTOM_CHIN_HORIZ_PADDING_DP)
         prefs?.edit()?.putInt(KEY_SOFT_BOTTOM_CHIN_HORIZ_PADDING_DP, clamped)?.apply()
-        _settings.value = _settings.value.copy(softBottomChinHorizontalPaddingDp = clamped)
+        _settings.update { it.copy(softBottomChinHorizontalPaddingDp = clamped) }
     }
 
     fun setSoftKeyFlickOutput(keyId: String, output: String?) {
@@ -1898,18 +2299,18 @@ object AppPrefs {
             updated[normKey] = output.take(24)
         }
         prefs?.edit()?.putString(KEY_SOFT_KEY_FLICK_MAP, serializeStringMap(updated))?.apply()
-        _settings.value = _settings.value.copy(softKeyFlickMap = updated)
+        _settings.update { it.copy(softKeyFlickMap = updated) }
     }
 
     fun resetSoftKeyFlickMap() {
         prefs?.edit()?.putString(KEY_SOFT_KEY_FLICK_MAP, "{}")?.apply()
-        _settings.value = _settings.value.copy(softKeyFlickMap = emptyMap())
+        _settings.update { it.copy(softKeyFlickMap = emptyMap()) }
     }
 
     fun setSoftBottomRowOrder(orderIds: List<String>) {
         val normalized = SoftBottomKey.normalizeOrder(orderIds)
         prefs?.edit()?.putString(KEY_SOFT_BOTTOM_ROW_ORDER, normalized.joinToString(","))?.apply()
-        _settings.value = _settings.value.copy(softBottomRowOrder = normalized)
+        _settings.update { it.copy(softBottomRowOrder = normalized) }
     }
 
     fun toggleSoftBottomKeyVisible(keyId: String) {
@@ -1918,7 +2319,7 @@ object AppPrefs {
         val cur = _settings.value.softBottomRowHidden
         val next = if (keyId in cur) cur - keyId else cur + keyId
         prefs?.edit()?.putStringSet(KEY_SOFT_BOTTOM_ROW_HIDDEN, next)?.apply()
-        _settings.value = _settings.value.copy(softBottomRowHidden = next)
+        _settings.update { it.copy(softBottomRowHidden = next) }
     }
 
     fun resetSoftBottomRow() {
@@ -1988,51 +2389,40 @@ object AppPrefs {
         append("}")
     }
 
+    /** Persists learned touch offsets to disk without emitting a hot StateFlow recomposition across the entire keyboard. */
+    fun setKeyTouchOffsetJsonSilent(json: String) {
+        prefs?.edit()?.putString(KEY_TOUCH_OFFSET_JSON, json)?.apply()
+    }
+
     fun importSoftLayoutProfileJson(rawJson: String): Boolean {
         val trimmed = rawJson.trim()
         if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return false
         return try {
+            val obj = SimpleJson.parseObject(trimmed) ?: return false
             val cur = _settings.value
 
-            fun optStr(key: String, fallback: String): String {
-                val m = Regex("\"$key\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"").find(trimmed)
-                return m?.groupValues?.get(1)?.let(::jsonUnescape) ?: fallback
-            }
-
-            fun optBool(key: String, fallback: Boolean): Boolean {
-                val m = Regex("\"$key\"\\s*:\\s*(true|false)").find(trimmed)
-                return m?.groupValues?.get(1)?.toBooleanStrictOrNull() ?: fallback
-            }
-
-            fun optInt(key: String, fallback: Int): Int {
-                val m = Regex("\"$key\"\\s*:\\s*(-?\\d+)").find(trimmed)
-                return m?.groupValues?.get(1)?.toIntOrNull() ?: fallback
-            }
-
             fun optStrList(key: String): List<String>? {
-                val m = Regex("\"$key\"\\s*:\\s*\\[(.*?)\\]", RegexOption.DOT_MATCHES_ALL).find(trimmed) ?: return null
-                return Regex("\"((?:\\\\.|[^\"\\\\])*)\"").findAll(m.groupValues[1])
-                    .map { jsonUnescape(it.groupValues[1]) }
-                    .toList()
+                val arr = obj[key] as? List<*> ?: return null
+                return arr.mapNotNull { it as? String }
             }
 
             fun optStrMap(key: String): Map<String, String>? {
-                val m = Regex("\"$key\"\\s*:\\s*\\{(.*?)\\}", RegexOption.DOT_MATCHES_ALL).find(trimmed) ?: return null
+                @Suppress("UNCHECKED_CAST")
+                val mObj = obj[key] as? Map<String, Any?> ?: return null
                 val out = LinkedHashMap<String, String>()
-                val pairRx = Regex("\"((?:\\\\.|[^\"\\\\])*)\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
-                pairRx.findAll(m.groupValues[1]).forEach { pm ->
-                    val k = jsonUnescape(pm.groupValues[1]).trim().lowercase()
-                    val v = jsonUnescape(pm.groupValues[2]).take(24)
+                for ((rawK, rawV) in mObj) {
+                    val k = rawK.trim().lowercase()
+                    val v = (rawV as? String).orEmpty().take(24)
                     if (k.isNotEmpty()) out[k] = v
                 }
                 return out
             }
 
-            val layout = ChineseKeyLayout.fromId(optStr("chineseKeyLayout", cur.chineseKeyLayout.id))
-            val showNum = optBool("softShowNumberRow", cur.softShowNumberRow)
-            val flickOn = optBool("enableFlickUpSubLabel", cur.enableFlickUpSubLabel)
-            val glideMode = CursorGlideMode.fromCode(optInt("cursorGlideMode", cur.cursorGlideMode.code))
-            val glideDp = optInt("cursorGlideTriggerDp", cur.cursorGlideTriggerDp)
+            val layout = ChineseKeyLayout.fromId((obj["chineseKeyLayout"] as? String) ?: cur.chineseKeyLayout.id)
+            val showNum = (obj["softShowNumberRow"] as? Boolean) ?: cur.softShowNumberRow
+            val flickOn = (obj["enableFlickUpSubLabel"] as? Boolean) ?: cur.enableFlickUpSubLabel
+            val glideMode = CursorGlideMode.fromCode((obj["cursorGlideMode"] as? Number)?.toInt() ?: cur.cursorGlideMode.code)
+            val glideDp = ((obj["cursorGlideTriggerDp"] as? Number)?.toInt() ?: cur.cursorGlideTriggerDp)
                 .coerceIn(MIN_CURSOR_GLIDE_TRIGGER_DP, MAX_CURSOR_GLIDE_TRIGGER_DP)
             val bottomOrder = optStrList("softBottomRowOrder")?.let { SoftBottomKey.normalizeOrder(it) }
                 ?: cur.softBottomRowOrder
@@ -2052,17 +2442,19 @@ object AppPrefs {
                 putString(KEY_SOFT_KEY_FLICK_MAP, serializeStringMap(flickMap))
                 apply()
             }
-            _settings.value = cur.copy(
-                chineseKeyLayout = layout,
-                enableChineseT9 = layout == ChineseKeyLayout.T9_9,
-                softShowNumberRow = showNum,
-                enableFlickUpSubLabel = flickOn,
-                cursorGlideMode = glideMode,
-                cursorGlideTriggerDp = glideDp,
-                softBottomRowOrder = bottomOrder,
-                softBottomRowHidden = bottomHidden,
-                softKeyFlickMap = flickMap
-            )
+            _settings.update {
+                it.copy(
+                    chineseKeyLayout = layout,
+                    enableChineseT9 = layout == ChineseKeyLayout.T9_9,
+                    softShowNumberRow = showNum,
+                    enableFlickUpSubLabel = flickOn,
+                    cursorGlideMode = glideMode,
+                    cursorGlideTriggerDp = glideDp,
+                    softBottomRowOrder = bottomOrder,
+                    softBottomRowHidden = bottomHidden,
+                    softKeyFlickMap = flickMap
+                )
+            }
             true
         } catch (_: Exception) {
             false
@@ -2071,11 +2463,11 @@ object AppPrefs {
 
     internal fun parseStringMapJson(raw: String?): Map<String, String> {
         if (raw.isNullOrBlank()) return emptyMap()
+        val obj = SimpleJson.parseObject(raw) ?: return emptyMap()
         val out = LinkedHashMap<String, String>()
-        val pairRx = Regex("\"((?:\\\\.|[^\"\\\\])*)\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
-        pairRx.findAll(raw).forEach { pm ->
-            val k = jsonUnescape(pm.groupValues[1]).trim().lowercase()
-            val v = jsonUnescape(pm.groupValues[2]).take(24)
+        for ((rawK, rawV) in obj) {
+            val k = rawK.trim().lowercase()
+            val v = (rawV as? String).orEmpty().take(24)
             if (k.isNotEmpty()) out[k] = v
         }
         return out

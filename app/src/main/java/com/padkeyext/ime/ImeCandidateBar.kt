@@ -130,12 +130,18 @@ data class InlineLexiconDraft(
     }
 
     fun focusField(field: InlineLexiconField, cursorPos: Int? = null): InlineLexiconDraft {
-        val targetLen = when (field) {
-            InlineLexiconField.TRIGGER -> trigger.length
-            InlineLexiconField.BODY -> body.length
-            InlineLexiconField.NOTE -> note.length
+        val targetText = when (field) {
+            InlineLexiconField.TRIGGER -> trigger
+            InlineLexiconField.BODY -> body
+            InlineLexiconField.NOTE -> note
         }
-        val clamped = (cursorPos ?: targetLen).coerceIn(0, targetLen)
+        var clamped = (cursorPos ?: targetText.length).coerceIn(0, targetText.length)
+        if (clamped > 0 && clamped < targetText.length &&
+            Character.isLowSurrogate(targetText[clamped]) &&
+            Character.isHighSurrogate(targetText[clamped - 1])
+        ) {
+            clamped--
+        }
         return copy(activeField = field, cursor = clamped)
     }
 
@@ -272,6 +278,9 @@ fun ImeRootView(
     onDismissSuggestions: () -> Unit = {},
     onForgetCandidate: (Int) -> Unit = {},
     onPinCandidateTop: (Int) -> Unit = {},
+    onDemoteSymbolCandidate: (Int) -> Unit = {},
+    onBlockSymbolCandidate: (Int) -> Unit = {},
+    onEditSymbolCandidate: (Int) -> Unit = {},
     onOpenClipboard: () -> Unit,
     onOpenSymbol: () -> Unit,
     onOpenEmoji: () -> Unit = {},
@@ -390,7 +399,7 @@ fun ImeRootView(
                     OverlayPanel(
                         state = state.overlayState,
                         callbacks = overlayCallbacks,
-                        isDockedSoftKeyboard = !state.softKeyboardFloating
+                        isDockedSoftKeyboard = true
                     )
                 } else {
                     ImeSoftKeyboard(
@@ -416,6 +425,9 @@ fun ImeRootView(
                         onDismissSuggestions = onDismissSuggestions,
                         onForgetCandidate = onForgetCandidate,
                         onPinCandidateTop = onPinCandidateTop,
+                        onDemoteSymbolCandidate = onDemoteSymbolCandidate,
+                        onBlockSymbolCandidate = onBlockSymbolCandidate,
+                        onEditSymbolCandidate = onEditSymbolCandidate,
                         onPrevPage = onPrevPage,
                         onNextPage = onNextPage,
                         onToggleChineseMode = onToggleChineseMode,
@@ -828,6 +840,7 @@ fun IdleFloatingPill(
     onBarDrag: (Int, Int) -> Unit,
     onBarDragEnd: () -> Unit,
     onToggleChineseMode: () -> Unit,
+    onToggleJapaneseMode: () -> Unit = {},
     onOpenClipboard: () -> Unit,
     onOpenSymbol: () -> Unit,
     onSwitchIme: () -> Unit,
@@ -839,6 +852,7 @@ fun IdleFloatingPill(
         IdleStatusBarInline(
             state = state,
             onToggleChineseMode = onToggleChineseMode,
+            onToggleJapaneseMode = onToggleJapaneseMode,
             onOpenClipboard = onOpenClipboard,
             onOpenSymbol = onOpenSymbol,
             onSwitchIme = onSwitchIme,
@@ -1014,7 +1028,12 @@ private fun IdleStatusBarInline(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            ModePill(language = state.inputLanguage, palette = palette, onClick = onToggleChineseMode)
+            ModePill(
+                language = state.inputLanguage,
+                isCapsLockOn = state.isCapsLockOn,
+                palette = palette,
+                onClick = onToggleChineseMode
+            )
             StripButton(label = "软键盘", palette = palette, onClick = onSummonSoftKeyboard)
             StripButton(label = "剪贴板 ${state.clipboardHotkeyLabel}", palette = palette, onClick = onOpenClipboard)
             StripButton(label = "符号 ${state.symbolHotkeyLabel}", palette = palette, onClick = onOpenSymbol)
