@@ -8,9 +8,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.InputStreamReader
+import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
@@ -177,7 +178,8 @@ object ExtensionDictManager {
         )
     )
 
-    private const val MAX_ACTIVE_WORDS = 450_000
+    private const val MAX_ACTIVE_WORDS = 600_000
+    private const val MAX_DOWNLOAD_TEXT_BYTES = 24 * 1024 * 1024
     private val reloadLock = Any()
 
     @Volatile
@@ -216,7 +218,7 @@ object ExtensionDictManager {
 
     fun lookupAbbr(abbr: String): List<Pair<String, Int>> {
         val map = activeWordsByAbbr
-        if (map.isEmpty() || abbr.length !in 2..6) return emptyList()
+        if (map.isEmpty() || abbr.length !in 2..8) return emptyList()
         return map[abbr] ?: emptyList()
     }
 
@@ -251,12 +253,12 @@ object ExtensionDictManager {
                         val abbr = parts.getOrNull(3).orEmpty()
                         if (code.isNotEmpty() && word.isNotEmpty()) {
                             val bucket = merged.getOrPut(code) { ArrayList(2) }
-                            if (bucket.none { it.first == word } && bucket.size < 16) {
+                            if (bucket.none { it.first == word } && bucket.size < 24) {
                                 bucket.add(word to weight)
                             }
-                            if (abbr.length in 2..6) {
+                            if (abbr.length in 2..8) {
                                 val aBucket = mergedAbbr.getOrPut(abbr) { ArrayList(4) }
-                                if (aBucket.none { it.first == word } && aBucket.size < 16) {
+                                if (aBucket.none { it.first == word } && aBucket.size < 32) {
                                     aBucket.add(word to weight)
                                 }
                             }
@@ -327,15 +329,24 @@ object ExtensionDictManager {
                 }
                 val urls = ArrayList<String>(spec.rawUrls)
                 if (spec.githubReleaseApiUrl != null && spec.releaseAssetName != null) {
-                    val resolved = resolveGithubReleaseAssetUrl(spec.githubReleaseApiUrl, spec.releaseAssetName)
-                        ?: error("未找到最新 Release 词库资源")
-                    urls.add(resolved)
+                    val resolved = runCatching {
+                        resolveGithubReleaseAssetUrl(spec.githubReleaseApiUrl, spec.releaseAssetName)
+                    }.getOrNull()
+                    if (resolved != null) {
+                        urls.add(resolved)
+                    } else {
+                        // Direct `/releases/latest/download/<asset>` fallback (works via domestic mirrors even if api.github.com is blocked)
+                        val repoPath = spec.githubReleaseApiUrl
+                            .removePrefix("https://api.github.com/repos/")
+                            .removeSuffix("/releases/latest")
+                        urls.add("https://github.com/$repoPath/releases/latest/download/${spec.releaseAssetName}")
+                    }
                 }
                 if (urls.isEmpty()) error("未配置下载地址")
 
                 val parsedMap = LinkedHashMap<String, Pair<Int, String>>(4096) // "code\tword" -> (weight, abbr)
                 for (u in urls) {
-                    val rawText = downloadText(u)
+                    val rawText = downloadTextWithMirrors(u)
                     parseRimeOrWordListIntoWithAbbr(rawText, parsedMap)
                 }
                 if (parsedMap.isEmpty()) error("下载成功但未解析到有效词条")
@@ -348,7 +359,7 @@ object ExtensionDictManager {
                         bw.write(key)
                         bw.write('\t'.code)
                         bw.write(pair.first.toString())
-                        if (pair.second.length in 2..6) {
+                        if (pair.second.length in 2..8) {
                             bw.write('\t'.code)
                             bw.write(pair.second)
                         }
@@ -426,7 +437,7 @@ object ExtensionDictManager {
                 bw.write(key)
                 bw.write('\t'.code)
                 bw.write(pair.first.toString())
-                if (pair.second.length in 2..6) {
+                if (pair.second.length in 2..8) {
                     bw.write('\t'.code)
                     bw.write(pair.second)
                 }
@@ -510,7 +521,7 @@ object ExtensionDictManager {
             pos += pyIdxBytes
 
             val fullCode = if (validPy) syls.joinToString("") else ""
-            val abbrCode = if (validPy && syls.size in 2..6) {
+            val abbrCode = if (validPy && syls.size in 2..8) {
                 buildString(syls.size) { syls.forEach { append(it[0]) } }
             } else ""
 
@@ -529,7 +540,7 @@ object ExtensionDictManager {
                 val freq = if (extLen >= 2) (buf.getShort(pos).toInt() and 0xFFFF) else 100
                 pos += extLen
 
-                if (validPy && fullCode.length in 2..36 && word.length in 1..16 && word.any { it.code in 0x4E00..0x9FFF }) {
+                if (validPy && fullCode.length in 2..64 && word.length in 1..24 && word.any { it.code in 0x4E00..0x9FFF }) {
                     val weight = (freq * 12 + 8000).coerceIn(1000, 300_000)
                     val key = "$fullCode\t$word"
                     val prev = out[key]
@@ -583,12 +594,12 @@ object ExtensionDictManager {
 
             val parts = line.split('\t')
             val col0 = parts[0].trim()
-            if (col0.isEmpty() || col0.length > 16) continue
+            if (col0.isEmpty() || col0.length > 24) continue
             if (!col0.any { it.code in 0x4E00..0x9FFF }) continue
 
             var pinyinCode = ""
             var abbrCode = ""
-            var weight = 12_000
+            var weight = 15_000
 
             if (parts.size >= 2) {
                 val col1 = parts[1].trim()
@@ -599,12 +610,12 @@ object ExtensionDictManager {
                     val syls = parseNormalizedSyllables(col1)
                     if (syls.isNotEmpty()) {
                         pinyinCode = syls.joinToString("")
-                        if (syls.size in 2..6) {
+                        if (syls.size in 2..8) {
                             abbrCode = buildString(syls.size) { syls.forEach { append(it[0]) } }
                         }
                     }
                     if (parts.size >= 3) {
-                        weight = parts[2].trim().replace("%", "").toIntOrNull()?.coerceIn(100, 500_000) ?: 12_000
+                        weight = parts[2].trim().replace("%", "").toIntOrNull()?.coerceIn(100, 500_000) ?: 15_000
                     }
                 }
             }
@@ -613,12 +624,12 @@ object ExtensionDictManager {
                 val synth = synthesizePinyinSyllables(col0, charPinyinLookup)
                 if (synth.isNotEmpty()) {
                     pinyinCode = synth.joinToString("")
-                    if (synth.size in 2..6) {
+                    if (synth.size in 2..8) {
                         abbrCode = buildString(synth.size) { synth.forEach { append(it[0]) } }
                     }
                 }
             }
-            if (pinyinCode.length in 2..36) {
+            if (pinyinCode.length in 2..64) {
                 val key = "$pinyinCode\t$col0"
                 val prev = out[key]
                 if (prev == null || weight > prev.first) {
@@ -687,11 +698,45 @@ object ExtensionDictManager {
         return null
     }
 
-    private fun downloadText(urlStr: String): String {
+    internal fun buildMirrorCandidates(urlStr: String): List<String> {
+        val out = ArrayList<String>(4)
+        // For raw.githubusercontent.com/<user>/<repo>/<branch>/<path>, jsDelivr CDN works reliably inside China without VPN
+        val rawPrefix = "https://raw.githubusercontent.com/"
+        if (urlStr.startsWith(rawPrefix)) {
+            val rest = urlStr.removePrefix(rawPrefix)
+            val segs = rest.split('/', limit = 4)
+            if (segs.size == 4) {
+                out.add("https://cdn.jsdelivr.net/gh/${segs[0]}/${segs[1]}@${segs[2]}/${segs[3]}")
+            }
+        }
+        if (urlStr.startsWith("https://github.com/") || urlStr.startsWith(rawPrefix)) {
+            out.add("https://ghfast.top/$urlStr")
+            out.add("https://gh-proxy.com/$urlStr")
+        }
+        out.add(urlStr)
+        return out.distinct()
+    }
+
+    private fun downloadTextWithMirrors(urlStr: String): String {
+        val candidates = buildMirrorCandidates(urlStr)
+        var lastErr: Throwable? = null
+        for (cand in candidates) {
+            val res = runCatching { downloadText(cand, connectTimeoutMs = 7_500, readTimeoutMs = 22_000) }
+            if (res.isSuccess) return res.getOrThrow()
+            lastErr = res.exceptionOrNull()
+        }
+        throw (lastErr ?: IllegalStateException("所有镜像源均下载失败"))
+    }
+
+    private fun downloadText(
+        urlStr: String,
+        connectTimeoutMs: Int = 8_000,
+        readTimeoutMs: Int = 22_000
+    ): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 12_000
-            readTimeout = 25_000
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", "ChisaKey-IME/1.7")
             setRequestProperty("Accept", "application/vnd.github+json, text/plain, */*")
@@ -701,7 +746,7 @@ object ExtensionDictManager {
             if (code !in 200..299) {
                 error("HTTP $code")
             }
-            return BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+            return readTextBounded(conn.inputStream, MAX_DOWNLOAD_TEXT_BYTES)
         } finally {
             conn.disconnect()
         }
@@ -712,4 +757,23 @@ object ExtensionDictManager {
         file.bufferedReader(Charsets.UTF_8).useLines { lines -> lines.forEach { n++ } }
         n
     }.getOrDefault(0)
+}
+
+/**
+ * Reads at most [maxBytes] bytes from [input] and decodes them as UTF-8 text.
+ * Aborts with a clear [IOException] as soon as the cap is exceeded instead of buffering
+ * an unbounded / hostile HTTP response into memory.
+ */
+internal fun readTextBounded(input: InputStream, maxBytes: Int): String {
+    val buffer = ByteArray(16 * 1024)
+    val out = ByteArrayOutputStream(32 * 1024)
+    var total = 0
+    while (true) {
+        val read = input.read(buffer)
+        if (read < 0) break
+        total += read
+        if (total > maxBytes) throw IOException("响应内容超过 ${maxBytes} 字节上限，已中止读取")
+        out.write(buffer, 0, read)
+    }
+    return out.toByteArray().toString(Charsets.UTF_8)
 }

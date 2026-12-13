@@ -8,8 +8,8 @@
 
 readme是之前生成的，我抽时间慢慢手动改一版
 
-[![Version](https://img.shields.io/badge/version-v1.6.6-F29BB3?style=flat-square)](CHANGELOG.md)
-[![APK Size](https://img.shields.io/badge/APK-~10%20MB-3E313B?style=flat-square)](../../releases)
+[![Version](https://img.shields.io/badge/version-v1.7.1--beta.1-F29BB3?style=flat-square)](CHANGELOG.md)
+[![APK Size](https://img.shields.io/badge/APK-~21.7%20MB-3E313B?style=flat-square)](../../releases)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026--34)-E26D8A?style=flat-square)](#安装与上手)
 [![Offline First](https://img.shields.io/badge/Engine-零%20GC%20mmap%20离线引擎%20·%20无广告-281F26?style=flat-square)](#隐私与权限说明)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
@@ -24,7 +24,7 @@ readme是之前生成的，我抽时间慢慢手动改一版
 
 主流安卓输入法要么只给手机做、在平板横屏上大拇指满屏乱飞；要么包体动辄上百 MB、充斥广告与臃肿插件；接上蓝牙/一体壳键盘时更是频繁误弹软键盘、找不到顺手的剪贴板和公式工具。
 
-**ChisaKey** 在约 **10 MB** 的极简体积内，集成了 **零 GC `mmap` 离线拼音引擎（52 万+ 词库 + 离线 Bigram + Lattice DAG）** 与一整套围绕平板与效率打磨的特色功能：
+**ChisaKey** 在约 **21.7 MB** 的极简体积内，集成了 **零 GC `mmap` 离线拼音引擎（45 万+ 万象词库 + 离线 Bigram + Lattice DAG）** 与一整套围绕平板与效率打磨的特色功能：
 
 | 核心特色 | ChisaKey 做到了什么 |
 | :--- | :--- |
@@ -33,7 +33,7 @@ readme是之前生成的，我抽时间慢慢手动改一版
 | **3. 外接一体壳键盘「智能按需切换」+ 候选条 80%–150% 缩放** | 专门针对平板键盘一体壳优化：手指点输入框照常可弹虚拟键盘，**一旦物理键盘敲下任意按键立刻自动收起切回实体浮条**；角落微胶囊随时一键唤起软键盘；实体候选条支持 `80%–150%` 自由缩放、光标跟随、`Alt+V` 秒搜剪贴板与 `Alt+S` 符号面板。 |
 | **4. 万能化学式 `vc` 模式 + 快捷运算符条 + 化合物拼音直出** | 无需切符号板或记编码：`vch2so4`→`H₂SO₄`、`vccuso4.5h2o`→`CuSO₄·5H₂O`、`vcso42-`→`SO₄²⁻`、`vcfe3+`→`Fe³⁺`、加 `^` 精确区分电荷/角标/同位素（`vco2^-`→`O₂⁻`、`vco^2-`→`O²⁻`、`vc^14c`→`¹⁴C`），直接打整条方程式 `vc2h2+o2->2h2o`→`2H₂ + O₂ ⟶ 2H₂O`；软键盘进入 `vc` 自动弹出 `+ - ^ ( ) ⟶ ⇌ · 0-9` 快捷条，日常打 `liusuan` 顺带出 `H₂SO₄`。 |
 | **5. 软/硬键盘独立输入策略 + 三段式精细删字修正** | 联想下词与退格行为支持**软键盘 / 实体键盘分开配置或同步**；退格支持「普通删字 / 单字同音+多字切词改选 / 还原拼音」三选一；单字母声母误选（如 `l` 误选「乐」）删字后自动还原 `l` 并降权「乐」，无缝接着拼 `lai`。 |
-| **6. 10 MB 轻量本体 + 按需专业词库商店（兼容 Rime）** | 本体常驻 52 万+ 中英日三语离线词库 + 四大双拼 + 零缝隙自学习动态触控热区；需要**化学、地质、医学、计算机、萌娘百科（新番/动漫/声优）、游戏（含原神/星铁）、网络热词**或任意本地 Rime `.dict.yaml` 时按需下载启用，平时不占基础包体积。 |
+| **6. 21.7 MB 轻量本体 + 按需专业词库商店（兼容 Rime）** | 本体常驻 45 万+ 万象词库（中英日三语离线）+ 四大双拼 + 零缝隙自学习动态触控热区；需要**化学、地质、医学、计算机、萌娘百科（新番/动漫/声优）、游戏（含原神/星铁）、网络热词**或任意本地 Rime `.dict.yaml` 时按需下载启用，平时不占基础包体积。 |
 | **7. 逐键自定义 + 底部长条光标 + `u` 拆字音形联查 + 全机型清脆震动** | 切 26/18/14/九键时逐键上滑/长按实时同步；新增**底部长条光标触控**（不占主字母区，轻点两端还能单字微调）；`u` 拆字支持**部件模糊拼写**和 **`u部件v读音` 音形联查**（如 `umuvlin` 秒出林/淋/霖）；剪贴板支持洗链、验证码直提与**跨行连选分词**；震动全收口且针对 vivo OriginOS 等系统默认走兼容震动通道。 |
 
 ![为什么安卓平板需要 ChisaKey](docs/images/comparison_card.png)
@@ -107,8 +107,8 @@ readme是之前生成的，我抽时间慢慢手动改一版
 - **完整化学方程式与符号**：`vc2h2+o2->2h2o` → `2H₂ + O₂ ⟶ 2H₂O`、`vcn2+3h2==2nh3` → `N₂ + 3H₂ ⇌ 2NH₃`、`vc->` → `⟶`、`vc==` → `⇌`、`vc^` → `↑`、`vcv` → `↓`。
 - **高频化合物拼音直出**：内置 ~140 个常用化合物，打 `liusuan` 候选附带 `H₂SO₄`、`eryanghuatan` 附带 `CO₂`、`putaotang` 附带 `C₆H₁₂O₆`（可在通用设置自由开关）。
 
-### 按需扩展专业词库（基础包稳守 ~10 MB）
-- **核心内置引擎**：52 万+ 零 GC `mmap` 离线三语词库 + 0.74 MB 量化 Bigram 二元模型 + 全切分 Lattice DAG + 四大双拼（小鹤/自然码/微软/搜狗）+ 自动学习词库可视化管理。
+### 按需扩展专业词库（基础包稳守 ~21.7 MB）
+- **核心内置引擎**：45 万+ 万象词库（零 GC `mmap` 离线三语）+ 1.73 MB 量化 Bigram 二元模型 + 全切分 Lattice DAG + 四大双拼（小鹤/自然码/微软/搜狗）+ 自动学习词库可视化管理。
 - **扩展词库商店（按需下载）**：在「词库与备份」顶部一键按需下载启停开源词库：
   - **理工与医学**：化学化工、地质地理、医学医药、计算机理工
   - **动漫游戏与热词**：萌娘百科（自动拉最新 Release，覆盖新番/动漫/声优/热词）、动漫轻享、游戏综合 + 原神/星铁、网络热词、雾凇全学科扩展大词库
@@ -139,7 +139,7 @@ readme是之前生成的，我抽时间慢慢手动改一版
 
 ## 📥 安装与上手
 
-1. 前往 [**Releases 页面**](../../releases) 下载最新正式签名包 `ChisaKey-v1.6.6-release.apk`（`~10 MB`，Android 8.0+）。
+1. 前往 [**Releases 页面**](../../releases) 下载最新正式签名包 `ChisaKey-v1.7.1-beta.1-release.apk`（`~21.7 MB`，Android 8.0+）。
 2. 打开 **ChisaKey**，按首页指引启用输入法并设为默认，可在首页花 30 秒体验「新手演练场」。
 3. **权限提示**：手机端与平板触控端**无需悬浮窗权限**；仅平板外接实体键盘希望启用「光标跟随悬浮条」时，按需授权悬浮窗即可。
 
@@ -181,12 +181,12 @@ cd ChisaKey
 <details>
 <summary>🌐 English Summary — Lightweight Dual-Mode Android Tablet &amp; Phone IME</summary>
 
-**ChisaKey** is a lightweight (`~10 MB`), offline-first Chinese / English / Japanese Input Method Editor built specifically for **Android tablets (touch + physical keyboard cases) and phones** (Android 8.0+).
+**ChisaKey** is a lightweight (`~21.7 MB`), offline-first Chinese / English / Japanese Input Method Editor built specifically for **Android tablets (touch + physical keyboard cases) and phones** (Android 8.0+).
 
 - **Zero-Reach Split Tablet Ergonomics (26 / 18 / 14 / Dual-T9)**: Overlapping split layouts for 26/18/14-key plus a **dual-thumb split T9** (full 3×3 T9 keypad on both halves), adjustable split width (`26%–44%`), continuous **Candidate Micro-Trackpad**, **2D Symbol Thumb Trackpad**, and dual-spacebar cursor/2D-selection split.
 - **Smart On-Demand Physical Keyboard Workflow**: Tap an input box to use touch typing on a tablet keyboard case, and the soft keyboard automatically collapses the moment you press any physical key; resizable floating candidate bar (`80%–150%`), cursor-following bar + non-overlapping corner micro-pill, searchable clipboard/symbol overlays (`Alt+V` / `Alt+S` / `Alt+Q` / URL tracking cleaner), and customizable `0.4s A–Z` long-press symbols.
 - **Universal Chemical Formula Mode (`vc`) & Compound Assist**: Conflict-free automatic capitalization, subscripts, superscript charges (`vch2so4` → `H₂SO₄`, `vcso42-` → `SO₄²⁻`, `vco2^-` vs `vco^2-`, `vc^14c` → `¹⁴C`, equations `vc2h2+o2->2h2o` → `2H₂ + O₂ ⟶ 2H₂O`) plus ~140 common Chinese compound pinyin suggestions.
-- **Zero-GC `mmap` Engine + On-Demand Domain Dict Packs**: 520K+ offline CN/EN/JP dictionary, quantized Bigram LM, Lattice DAG, 4 Shuangpin schemes, plus on-demand downloadable Rime packs (Chemistry, Geology, Medicine, CS, Moegirlpedia Anime/Gaming, Internet Slang) and local `.dict.yaml` import.
+- **Zero-GC `mmap` Engine + On-Demand Domain Dict Packs**: 450K+ Wanxiang offline CN/EN/JP dictionary, quantized Bigram LM, Lattice DAG, 4 Shuangpin schemes, plus on-demand downloadable Rime packs (Chemistry, Geology, Medicine, CS, Moegirlpedia Anime/Gaming, Internet Slang) and local `.dict.yaml` import.
 - **Live-Preview Settings & Deep Customization**: Real-time previews for Tablet, Phone, External Keyboard, and Theme Workshop; layout-synced per-key flick/long-press editor, minimalist graphic spacebar, graded linear-motor haptics, selective modular JSON backup, 30s interactive onboarding playground, and zero-permission GitHub Releases update checker.
 
 </details>

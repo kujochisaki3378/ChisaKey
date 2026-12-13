@@ -729,7 +729,7 @@ object PinyinDictIndex {
                 requestMethod = "GET"
                 connectTimeout = 10_000
                 readTimeout = 12_000
-                setRequestProperty("User-Agent", "PadKeyExt/1.0")
+                setRequestProperty("User-Agent", "ChisaKey-IME/1.7")
             }
             if (conn.responseCode != HttpURLConnection.HTTP_OK) {
                 return@withContext Result.failure(IllegalStateException("HTTP ${conn.responseCode}"))

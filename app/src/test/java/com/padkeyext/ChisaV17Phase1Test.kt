@@ -443,4 +443,188 @@ class ChisaV17Phase1Test {
         val symHits = com.padkeyext.ui.searchSettingsIndex("fuhao")
         assertTrue("Expected symbol suggest hit for 'fuhao'", symHits.any { it.title.contains("符号联想") })
     }
+
+    @Test
+    fun `batch1 - jve xve normalization, Moegirl 5plus-char extension dict ranking and mirrors, auto-pair symbols, and full direct symbols`() {
+        // A1: j/q/x/y + v normalization (`jve` -> `jue`, `xve` -> `xue`, preserving `nv`/`lv`)
+        assertEquals("jue", com.padkeyext.data.pinyin.PinyinSegmenter.normalizeJqxyV("jve"))
+        assertEquals("xue", com.padkeyext.data.pinyin.PinyinSegmenter.normalizeJqxyV("xve"))
+        assertEquals("quan", com.padkeyext.data.pinyin.PinyinSegmenter.normalizeJqxyV("qvan"))
+        assertEquals("yun", com.padkeyext.data.pinyin.PinyinSegmenter.normalizeJqxyV("yvn"))
+        assertEquals("nv", com.padkeyext.data.pinyin.PinyinSegmenter.normalizeJqxyV("nv"))
+        assertEquals("lv", com.padkeyext.data.pinyin.PinyinSegmenter.normalizeJqxyV("lv"))
+
+        val jveCands = PinyinEngine.queryCandidates("jve", emptyMap()).map { it.text }
+        assertTrue("Expected 觉/决/绝/角 for 'jve', got ${jveCands.take(10)}", jveCands.take(10).any { it in setOf("觉", "决", "绝", "角") })
+        val xveCands = PinyinEngine.queryCandidates("xve", emptyMap()).map { it.text }
+        assertTrue("Expected 学/雪/血 for 'xve', got ${xveCands.take(10)}", xveCands.take(10).any { it in setOf("学", "雪", "血") })
+
+        // A2: Moegirl 2-col weightless dict parsing (including 5+ char & 8-char abbr) + ranking + mirrors
+        val sampleMoegirl = """
+            ---
+            name: moegirl
+            sort: by_weight
+            ...
+            芙莉莲	fu li lian
+            葬送的芙莉莲	zang song de fu li lian
+            五条悟	wu tiao wu
+            千早爱音	qian zao ai yin
+            雾雨魔理沙	wu yu mo li sha
+            空条承太郎	kong tiao cheng tai lang
+            只有神知道的世界	zhi you shen zhi dao de shi jie
+        """.trimIndent()
+        val parsed = LinkedHashMap<String, Pair<Int, String>>()
+        ExtensionDictManager.parseRimeOrWordListIntoWithAbbr(sampleMoegirl, parsed)
+        assertTrue("Expected 6-char 葬送的芙莉莲 parsed", parsed.containsKey("zangsongdefulilian\t葬送的芙莉莲"))
+        assertEquals("zyszddsj", parsed["zhiyoushenzhidaodeshijie\t只有神知道的世界"]?.second)
+
+        val codeMap = HashMap<String, MutableList<Pair<String, Int>>>()
+        val abbrMap = HashMap<String, MutableList<Pair<String, Int>>>()
+        for ((k, v) in parsed) {
+            val parts = k.split('\t')
+            codeMap.getOrPut(parts[0]) { ArrayList() }.add(parts[1] to v.first)
+            if (v.second.isNotEmpty()) {
+                abbrMap.getOrPut(v.second) { ArrayList() }.add(parts[1] to v.first)
+            }
+        }
+        try {
+            ExtensionDictManager.setEntriesForTest(codeMap, abbrMap)
+            val candsFll = PinyinEngine.queryCandidates("fulilian", emptyMap()).map { it.text }
+            assertEquals("芙莉莲 should be #1 for 'fulilian', got ${candsFll.take(5)}", "芙莉莲", candsFll.firstOrNull())
+
+            val candsZsd = PinyinEngine.queryCandidates("zangsongdefulilian", emptyMap()).map { it.text }
+            assertEquals("葬送的芙莉莲 should be #1 for 'zangsongdefulilian', got ${candsZsd.take(5)}", "葬送的芙莉莲", candsZsd.firstOrNull())
+
+            val candsWtw = PinyinEngine.queryCandidates("wutiaowu", emptyMap()).map { it.text }
+            assertEquals("五条悟 should be #1 for 'wutiaowu', got ${candsWtw.take(5)}", "五条悟", candsWtw.firstOrNull())
+
+            val cands8Abbr = PinyinEngine.queryCandidates("zyszddsj", emptyMap()).map { it.text }
+            assertTrue("Expected 只有神知道的世界 for 8-char abbr 'zyszddsj', got ${cands8Abbr.take(5)}", "只有神知道的世界" in cands8Abbr.take(5))
+
+            val mirrors = ExtensionDictManager.buildMirrorCandidates("https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/game.dict.yaml")
+            assertTrue("Expected jsDelivr CDN mirror first", mirrors.first().startsWith("https://cdn.jsdelivr.net/gh/gaboolic/rime-frost@master/"))
+            assertTrue("Expected ghfast mirror fallback", mirrors.any { it.startsWith("https://ghfast.top/") })
+        } finally {
+            ExtensionDictManager.setEntriesForTest(emptyMap(), emptyMap())
+        }
+
+        // B1: Paired symbols from symbol panel resolve to cursorBackOffset = 1
+        listOf("（）", "“”", "‘’", "《》", "【】", "「」", "『』", "()", "[]", "{}", "<>").forEach { sym ->
+            val p = com.padkeyext.data.input.SmartInputHelper.resolveAutoPair(sym, enabled = true)
+            assertTrue("Expected auto-pair for $sym", p != null)
+            assertEquals(1, p?.cursorBackOffset)
+        }
+
+        // B2: Full direct symbols cover math ops, book-title quotes, units, and arrows
+        assertTrue(SymbolRepository.matchDirectSymbols("jiahao", englishMode = false).any { it.symbol == "+" })
+        assertTrue(SymbolRepository.matchDirectSymbols("chenghao", englishMode = false).any { it.symbol == "×" })
+        assertTrue(SymbolRepository.matchDirectSymbols("chuhao", englishMode = false).any { it.symbol == "÷" })
+        assertTrue(SymbolRepository.matchDirectSymbols("shuminghao", englishMode = false).any { it.symbol == "《》" })
+        assertTrue(SymbolRepository.matchDirectSymbols("pingfangmi", englishMode = false).any { it.symbol == "㎡" })
+        assertTrue(SymbolRepository.matchDirectSymbols("jiantou", englishMode = false).any { it.symbol == "→" })
+    }
+
+    @Test
+    fun batch2_systemDayNightThemes_customNextWordRules_andUppercaseModes() {
+        // D1: Follow-system day/night theme pairing supports built-in and custom user presets
+        val customNight = com.padkeyext.data.prefs.CustomThemePreset(
+            id = "user_midnight_violet",
+            name = "午夜紫",
+            bgColor = 0xFF1A1423.toInt(),
+            keyColor = 0xFF2D223B.toInt(),
+            fnColor = 0xFF231A2F.toInt(),
+            accentColor = 0xFFC084FC.toInt(),
+            textColor = 0xFFF5F3FF.toInt(),
+            keyCornerDp = 12
+        )
+        val pairedSettings = PadKeySettings(
+            kbThemeId = com.padkeyext.ime.KeyboardThemePresets.ID_SYSTEM,
+            kbSystemLightThemeId = com.padkeyext.ime.KeyboardThemePresets.ID_CHISA_PINK,
+            kbSystemDarkThemeId = customNight.id,
+            customThemePresets = listOf(customNight)
+        )
+        val dayPalette = com.padkeyext.ime.KeyboardThemePresets.resolve(pairedSettings, systemDark = false)
+        assertEquals(androidx.compose.ui.graphics.Color(com.padkeyext.ime.KeyboardThemePresets.CHISA_PINK.bgArgb), dayPalette.panelBg)
+        assertFalse(dayPalette.isDark)
+
+        val nightPalette = com.padkeyext.ime.KeyboardThemePresets.resolve(pairedSettings, systemDark = true)
+        assertEquals(androidx.compose.ui.graphics.Color(customNight.bgColor), nightPalette.panelBg)
+        assertEquals(androidx.compose.ui.graphics.Color(customNight.accentColor), nightPalette.enterBg)
+        assertEquals(12, nightPalette.keyCornerDp.value.toInt())
+        assertTrue(nightPalette.isDark)
+
+        // A5: Custom next-word prediction rules SimpleJson round-trip + longest-suffix resolution
+        val rules = linkedMapOf(
+            "呢" to listOf("？", "吧"),
+            "对呀" to listOf("！", "～"),
+            "呀" to listOf("～")
+        )
+        val json = com.padkeyext.data.prefs.AppPrefs.serializeCustomNextWordRulesJson(rules)
+        val parsedRules = com.padkeyext.data.prefs.AppPrefs.parseCustomNextWordRulesJson(json)
+        assertEquals(rules, parsedRules)
+        assertEquals(listOf("？", "吧"), com.padkeyext.data.prefs.AppPrefs.resolveCustomNextWordCandidates("那你觉得好呢", parsedRules))
+        assertEquals(listOf("！", "～"), com.padkeyext.data.prefs.AppPrefs.resolveCustomNextWordCandidates("对呀", parsedRules))
+        assertTrue(com.padkeyext.data.prefs.AppPrefs.resolveCustomNextWordCandidates("你好", parsedRules).isEmpty())
+
+        // C2: Letter long-press enum mapping & defaults
+        assertEquals(com.padkeyext.data.prefs.SoftLetterLongPressMode.SUB_SYMBOL, com.padkeyext.data.prefs.SoftLetterLongPressMode.fromCode(0))
+        assertEquals(com.padkeyext.data.prefs.SoftLetterLongPressMode.UPPERCASE_LETTER, com.padkeyext.data.prefs.SoftLetterLongPressMode.fromCode(1))
+        assertEquals(com.padkeyext.data.prefs.SoftLetterLongPressMode.OFF, com.padkeyext.data.prefs.SoftLetterLongPressMode.fromCode(2))
+        assertFalse(PadKeySettings().cnShiftSingleTapCapsLock)
+    }
+
+    @Test
+    fun batch3_oInitialFallback_japaneseLongVowel_andPersonNameFilter() {
+        // A3: Single `o` includes `ou` chars (偶/欧), and `oxiang` returns 偶像 & partial 偶
+        val candsO = PinyinEngine.queryCandidates("o", emptyMap()).map { it.text }
+        assertTrue("Expected 哦 for 'o', got ${candsO.take(10)}", "哦" in candsO.take(5))
+        assertTrue("Expected 偶 or 欧 for 'o', got ${candsO.take(20)}", "偶" in candsO.take(20) || "欧" in candsO.take(20))
+
+        val candsOxiang = PinyinEngine.queryCandidates("oxiang", emptyMap()).map { it.text }
+        assertTrue("Expected 偶像 in top 3 for 'oxiang', got ${candsOxiang.take(6)}", "偶像" in candsOxiang.take(3))
+        assertTrue("Expected partial 偶 for 'oxiang', got ${candsOxiang.take(25)}", "偶" in candsOxiang)
+
+        // A6: Japanese RomajiConverter handles both '-' and 'ー' identically into composing kana
+        val convHyphen = com.padkeyext.data.japanese.RomajiConverter.convert("ra-men")
+        val convChoon = com.padkeyext.data.japanese.RomajiConverter.convert("raーmen")
+        assertEquals("らーめ", convHyphen.kana)
+        assertEquals("n", convHyphen.pending)
+        assertEquals(convHyphen, convChoon)
+        assertEquals("らーめん", com.padkeyext.data.japanese.RomajiConverter.toCommitHiragana("raーmen"))
+        assertEquals("ラーメン", com.padkeyext.data.japanese.RomajiConverter.hiraganaToKatakana(
+            com.padkeyext.data.japanese.RomajiConverter.toCommitHiragana("raーmen")
+        ))
+
+        // A4: Person-name filter hides noisy names without hurting common words, and custom names always win
+        assertTrue(com.padkeyext.data.pinyin.ChinesePersonNameFilter.isLikelyPersonName("王明", weight = 5_000))
+        assertTrue(com.padkeyext.data.pinyin.ChinesePersonNameFilter.isLikelyPersonName("周杰伦", weight = 12_000))
+        assertTrue(com.padkeyext.data.pinyin.ChinesePersonNameFilter.isLikelyPersonName("欧阳修", weight = 8_000))
+        assertFalse("Common word 高兴 must NEVER be filtered", com.padkeyext.data.pinyin.ChinesePersonNameFilter.isLikelyPersonName("高兴", weight = 10_000))
+        assertFalse("Common word 周末 must NEVER be filtered", com.padkeyext.data.pinyin.ChinesePersonNameFilter.isLikelyPersonName("周末", weight = 10_000))
+        assertFalse("Common word 马上 must NEVER be filtered", com.padkeyext.data.pinyin.ChinesePersonNameFilter.isLikelyPersonName("马上", weight = 10_000))
+        assertFalse("High-freq word must NEVER be filtered", com.padkeyext.data.pinyin.ChinesePersonNameFilter.isLikelyPersonName("王明", weight = 60_000))
+
+        val customMatchedFull = com.padkeyext.data.pinyin.ChinesePersonNameFilter.matchCustomPersonNames(
+            cleanInput = "linqiansha",
+            customEntries = listOf("林千纱", "单田芳=shantianfang")
+        )
+        assertEquals(listOf("林千纱"), customMatchedFull)
+        val customMatchedAbbr = com.padkeyext.data.pinyin.ChinesePersonNameFilter.matchCustomPersonNames(
+            cleanInput = "lqs",
+            customEntries = listOf("林千纱")
+        )
+        assertEquals(listOf("林千纱"), customMatchedAbbr)
+        val customMatchedOverride = com.padkeyext.data.pinyin.ChinesePersonNameFilter.matchCustomPersonNames(
+            cleanInput = "shantianfang",
+            customEntries = listOf("单田芳=shantianfang")
+        )
+        assertEquals(listOf("单田芳"), customMatchedOverride)
+
+        val settingsWithName = PadKeySettings(
+            hidePersonNameCandidates = true,
+            customPersonNames = listOf("林千纱")
+        )
+        val candsCustomName = PinyinEngine.queryCandidates("linqiansha", emptyMap(), settings = settingsWithName).map { it.text }
+        assertEquals("Custom person name should rank #1 even when filter is ON", "林千纱", candsCustomName.firstOrNull())
+    }
 }

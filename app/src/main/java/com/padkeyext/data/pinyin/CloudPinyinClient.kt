@@ -5,8 +5,6 @@ import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -18,6 +16,7 @@ import java.net.URLEncoder
 object CloudPinyinClient {
 
     private const val TAG = "PadKeyExtCloud"
+    private const val MAX_RESPONSE_BYTES = 64 * 1024
     private val cache = LruCache<String, List<String>>(256)
     private val jaCache = LruCache<String, List<String>>(256)
 
@@ -56,9 +55,7 @@ object CloudPinyinClient {
                     return@withContext emptyList()
                 }
 
-                val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use {
-                    it.readText()
-                }
+                val body = readTextBounded(conn.inputStream, MAX_RESPONSE_BYTES)
 
                 val root = JSONArray(body)
                 if (root.optString(0) != "SUCCESS") return@withContext emptyList()

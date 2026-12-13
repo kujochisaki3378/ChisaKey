@@ -1,5 +1,6 @@
 package com.padkeyext.ime
 
+import android.annotation.SuppressLint
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -38,6 +39,10 @@ object SoftHapticFeedback {
     @Volatile
     private var lastLoggedSignature: String? = null
 
+    // TEXT_HANDLE_MOVE is API 27 while minSdk is 26; the runtime guard below uses the injected
+    // sdkInt parameter instead of a literal Build.VERSION.SDK_INT check, so lint cannot verify
+    // the guard itself and reports InlinedApi. The constants are inlined safely at runtime.
+    @SuppressLint("InlinedApi")
     internal fun resolveConstant(
         kind: SoftHapticKind,
         strength: SoftHapticStrength,

@@ -3,7 +3,6 @@ package com.padkeyext.data.pinyin
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.ChineseKeyLayout
 import com.padkeyext.data.prefs.PadKeySettings
-import kotlin.math.ln
 
 data class T9QueryResult(
     val candidates: List<ImeCandidate>,
@@ -34,8 +33,6 @@ data class CompactKeySpec(
  */
 object T9PinyinEngine {
 
-    private const val LOG_CORPUS_TOTAL = 19.2
-    private const val CHUNK_BOUNDARY_COST = 1.15
     private const val BEAM_WIDTH = 32
     private const val MAX_SPAN_CANDS = 10
 
@@ -256,19 +253,45 @@ object T9PinyinEngine {
     /**
      * Decodes a compact-keyboard key sequence [rawKeys] for [layout] (9-key, 14-key, or 18-key).
      */
+    /** Normalized compact-key request state shared by the staged queryForLayout pipeline. */
+    private data class CompactNormalizedInput(
+        val seq: String,
+        val n: Int,
+        val hardBoundaries: BooleanArray,
+        val validLockedSpans: List<Triple<Int, Int, String>>,
+        val validLockedNames: List<String>,
+        val lockOffset: Int,
+        val syllableChips: List<String>
+    )
+
     fun queryForLayout(
         rawKeys: String,
         layout: ChineseKeyLayout,
         lockedLeadingSyllable: String? = null,
         settings: PadKeySettings = AppPrefs.settings.value,
         contextBeforeCursor: CharSequence? = null,
-        lockedSyllables: List<String> = emptyList()
+        lockedSyllables: List<String> = emptyList(),
+        now: Long = System.currentTimeMillis()
     ): T9QueryResult {
         if (rawKeys.isEmpty()) {
             return T9QueryResult(emptyList(), "", emptyList(), "", emptyList())
         }
         val profile = profileFor(layout)
+        val input = normalizeCompactInput(rawKeys, profile, lockedLeadingSyllable, lockedSyllables)
+            ?: return T9QueryResult(emptyList(), "", emptyList(), "", emptyList())
+        val edgesFrom = buildCompactSyllableLattice(input, profile)
+        val contextWord = PinyinBigramIndex.extractContextWord(contextBeforeCursor)
+        val wordEdgesFrom = buildCompactWordEdges(input, edgesFrom, settings, now, contextWord)
+        val beams = runCompactBeamSearch(input, wordEdgesFrom, contextWord)
+        return assembleCompactCandidates(input, beams, settings, rawKeys, layout, profile)
+    }
 
+    private fun normalizeCompactInput(
+        rawKeys: String,
+        profile: CompactProfile,
+        lockedLeadingSyllable: String?,
+        lockedSyllables: List<String>
+    ): CompactNormalizedInput? {
         // Normalize into clean key tokens + hard boundaries from explicit '\''
         val cleanSb = StringBuilder(rawKeys.length)
         val hardBoundariesList = ArrayList<Boolean>(rawKeys.length + 1)
@@ -291,7 +314,7 @@ object T9PinyinEngine {
         val seq = cleanSb.toString()
         val n = seq.length
         if (n == 0) {
-            return T9QueryResult(emptyList(), "", emptyList(), "", emptyList())
+            return null
         }
         val hardBoundaries = BooleanArray(n + 1) { idx -> hardBoundariesList.getOrElse(idx) { false } }
 
@@ -314,8 +337,6 @@ object T9PinyinEngine {
             validLockedNames.add(syl)
             lockOffset = end
         }
-        val lockedSpanByStart = HashMap<Int, Triple<Int, Int, String>>(validLockedSpans.size)
-        for (sp in validLockedSpans) lockedSpanByStart[sp.first] = sp
 
         // 1. Collect selectable syllable filter options starting at the NEXT unlocked offset (`lockOffset`)
         val nextOptions = ArrayList<Pair<String, Int>>(16)
@@ -340,6 +361,27 @@ object T9PinyinEngine {
             )
         }
         val syllableChips = nextOptions.map { it.first }.take(12)
+        return CompactNormalizedInput(
+            seq = seq,
+            n = n,
+            hardBoundaries = hardBoundaries,
+            validLockedSpans = validLockedSpans,
+            validLockedNames = validLockedNames,
+            lockOffset = lockOffset,
+            syllableChips = syllableChips
+        )
+    }
+
+    private fun buildCompactSyllableLattice(
+        input: CompactNormalizedInput,
+        profile: CompactProfile
+    ): Array<MutableList<T9Edge>> {
+        val seq = input.seq
+        val n = input.n
+        val hardBoundaries = input.hardBoundaries
+        val lockOffset = input.lockOffset
+        val lockedSpanByStart = HashMap<Int, Triple<Int, Int, String>>(input.validLockedSpans.size)
+        for (sp in input.validLockedSpans) lockedSpanByStart[sp.first] = sp
 
         // 2. Build Syllable Lattice over 0..n (locked prefix spans are pinned deterministically!)
         val edgesFrom = Array<MutableList<T9Edge>>(n) { ArrayList(6) }
@@ -370,45 +412,45 @@ object T9PinyinEngine {
                 edgesFrom[i].add(T9Edge(i, i + 1, initCh.toString(), isFull = false, isInitial = true))
             }
         }
+        return edgesFrom
+    }
+
+    private fun buildCompactWordEdges(
+        input: CompactNormalizedInput,
+        edgesFrom: Array<MutableList<T9Edge>>,
+        settings: PadKeySettings,
+        now: Long,
+        contextWord: String
+    ): Array<List<SpanWord>> {
+        val n = input.n
+        val seq = input.seq
+        val lockOffset = input.lockOffset
 
         // 3. Collect multi-candidate word spans from 1..4 edges per start position
-        val contextWord = PinyinBigramIndex.extractContextWord(contextBeforeCursor)
+        // Person-name filtering parity with PinyinEngine: hide noisy dict names unless user-defined.
+        val customPersonNameSet: Set<String> = if (settings.customPersonNames.isEmpty()) {
+            emptySet()
+        } else {
+            settings.customPersonNames.mapTo(HashSet(settings.customPersonNames.size)) {
+                ChinesePersonNameFilter.parseCustomNameEntry(it).first
+            }
+        }
+        fun isFilteredName(word: String, weight: Int): Boolean =
+            settings.hidePersonNameCandidates &&
+                word !in customPersonNameSet &&
+                ChinesePersonNameFilter.isLikelyPersonName(word, weight)
         val wordEdgesFrom = Array<List<SpanWord>>(n) { emptyList() }
         val pathBuf = ArrayList<List<T9Edge>>(48)
         val dfsAcc = ArrayList<T9Edge>(4)
         val perEndBest = HashMap<Int, HashMap<String, Pair<Double, String>>>(16)
 
-        fun collectFullPaths(pos: Int, depth: Int) {
-            if (pathBuf.size >= 120) return
-            if (depth > 0) pathBuf.add(ArrayList(dfsAcc))
-            if (depth >= 4 || pos >= n) return
-            for (edge in edgesFrom[pos]) {
-                if (!edge.isFull) continue
-                dfsAcc.add(edge)
-                collectFullPaths(edge.end, depth + 1)
-                dfsAcc.removeAt(dfsAcc.lastIndex)
-            }
-        }
-
-        fun collectInitialPaths(pos: Int, depth: Int) {
-            if (pathBuf.size >= 160) return
-            if (depth > 0) pathBuf.add(ArrayList(dfsAcc))
-            if (depth >= 4 || pos >= n) return
-            for (edge in edgesFrom[pos]) {
-                if (!edge.isInitial) continue
-                dfsAcc.add(edge)
-                collectInitialPaths(edge.end, depth + 1)
-                dfsAcc.removeAt(dfsAcc.lastIndex)
-            }
-        }
-
         for (i in 0 until n) {
             pathBuf.clear()
             dfsAcc.clear()
-            collectFullPaths(i, 0)
+            collectCompactFullPaths(edgesFrom, n, pathBuf, dfsAcc, i, 0)
             if (i == 0 && n <= 4) {
                 dfsAcc.clear()
-                collectInitialPaths(i, 0)
+                collectCompactInitialPaths(edgesFrom, n, pathBuf, dfsAcc, i, 0)
             } else {
                 // Allow 1-key initial fallback at ANY position so a stray/mis-tapped key never breaks the DAG!
                 for (edge in edgesFrom[i]) {
@@ -441,14 +483,20 @@ object T9PinyinEngine {
                     )
                     for ((code, fuzzyPenalty) in fuzzyCombos) {
                         PinyinEngine.lookupUserWords(code).forEach { uw ->
-                            val sc = ln(maxOf(uw.weight, 20_000).toDouble() + 1.0) - LOG_CORPUS_TOTAL - CHUNK_BOUNDARY_COST +
-                                (if (uw.isCustom) 6.0 else 1.8) + fuzzyPenalty
+                            val demote = PinyinEngine.demotionPenalty(code, uw.word, now)
+                            val sc = PinyinEngine.userChunkScore(uw, now, fuzzyPenalty + demote)
                             record(end, uw.word, pyJoined, sc)
                         }
-                        ExtensionDictManager.lookup(code).take(4).forEach { (extWord, extWeight) ->
+                        ExtensionDictManager.lookup(code).take(6).forEach { (extWord, extWeight) ->
                             if (extWord.length == len) {
-                                val phraseBonus = if (len >= 2) 1.55 else 0.0
-                                val sc = ln(extWeight.toDouble() + 1.0) - LOG_CORPUS_TOTAL - CHUNK_BOUNDARY_COST + phraseBonus + 0.3 + fuzzyPenalty
+                                val effWt = maxOf(extWeight, 65_000)
+                                val extBoost = if (len >= 3 && fuzzyPenalty == 0.0) 1.80 else 0.55
+                                val demote = PinyinEngine.demotionPenalty(code, extWord, now)
+                                val sc = PinyinEngine.dictChunkScore(
+                                    effWt,
+                                    extBoost + fuzzyPenalty + demote,
+                                    exactMultiSyllableBonus = len >= 2 && fuzzyPenalty == 0.0
+                                )
                                 record(end, extWord, pyJoined, sc)
                             }
                         }
@@ -459,22 +507,28 @@ object T9PinyinEngine {
                         }
                         PinyinDictIndex.lookupFull(code)
                             .asSequence()
-                            .filter { it.syllableCount == len }
+                            .filter { it.syllableCount == len && !isFilteredName(it.word, it.weight) }
                             .take(limit)
                             .forEach { dw ->
-                                val phraseBonus = if (dw.syllableCount >= 2 && fuzzyPenalty == 0.0) 1.55 else 0.0
-                                val sc = ln(dw.weight.toDouble() + 1.0) - LOG_CORPUS_TOTAL - CHUNK_BOUNDARY_COST + phraseBonus + fuzzyPenalty
+                                val demote = PinyinEngine.demotionPenalty(code, dw.word, now)
+                                val sc = PinyinEngine.dictChunkScore(
+                                    dw.weight,
+                                    fuzzyPenalty + demote,
+                                    exactMultiSyllableBonus = dw.syllableCount >= 2 && fuzzyPenalty == 0.0
+                                )
                                 record(end, dw.word, pyJoined, sc)
                             }
                     }
                 } else if (allInit && len in 2..4 && i == 0 && end == n) {
                     val abbr = buildString(len) { path.forEach { append(it.syllable[0]) } }
                     PinyinDictIndex.lookupAbbr(abbr).take(6).forEach { dw ->
-                        val sc = ln(dw.weight.toDouble() + 1.0) - LOG_CORPUS_TOTAL - CHUNK_BOUNDARY_COST - 2.2
+                        if (isFilteredName(dw.word, dw.weight)) return@forEach
+                        val demote = PinyinEngine.demotionPenalty(abbr, dw.word, now)
+                        val sc = PinyinEngine.dictChunkScore(dw.weight, -2.2 + demote)
                         record(end, dw.word, pyJoined, sc)
                     }
                     ExtensionDictManager.lookupAbbr(abbr).take(3).forEach { (extWord, extWeight) ->
-                        val sc = ln(extWeight.toDouble() + 1.0) - LOG_CORPUS_TOTAL - CHUNK_BOUNDARY_COST - 2.0
+                        val sc = PinyinEngine.dictChunkScore(extWeight, -2.0)
                         record(end, extWord, pyJoined, sc)
                     }
                 } else if (len == 1 && path[0].isInitial) {
@@ -486,7 +540,8 @@ object T9PinyinEngine {
                         PinyinDictIndex.lookupInitialSingleChars(path[0].syllable[0], limit = singleLimit)
                     }
                     list.forEach { dw ->
-                        val sc = ln(dw.weight.toDouble() + 1.0) - LOG_CORPUS_TOTAL - CHUNK_BOUNDARY_COST + initPenalty
+                        val demote = PinyinEngine.demotionPenalty(path[0].syllable, dw.word, now)
+                        val sc = PinyinEngine.dictChunkScore(dw.weight, initPenalty + demote)
                         record(end, dw.word, pyJoined, sc)
                     }
                 }
@@ -512,8 +567,54 @@ object T9PinyinEngine {
                 wordEdgesFrom[i] = cands
             }
         }
+        return wordEdgesFrom
+    }
 
-        // 4. Beam Search with Bigram LM transitions
+    /** DFS helpers for [buildCompactWordEdges] (extracted verbatim from the former local functions). */
+    private fun collectCompactFullPaths(
+        edgesFrom: Array<MutableList<T9Edge>>,
+        n: Int,
+        pathBuf: MutableList<List<T9Edge>>,
+        dfsAcc: MutableList<T9Edge>,
+        pos: Int,
+        depth: Int
+    ) {
+        if (pathBuf.size >= 120) return
+        if (depth > 0) pathBuf.add(ArrayList(dfsAcc))
+        if (depth >= 4 || pos >= n) return
+        for (edge in edgesFrom[pos]) {
+            if (!edge.isFull) continue
+            dfsAcc.add(edge)
+            collectCompactFullPaths(edgesFrom, n, pathBuf, dfsAcc, edge.end, depth + 1)
+            dfsAcc.removeAt(dfsAcc.lastIndex)
+        }
+    }
+
+    private fun collectCompactInitialPaths(
+        edgesFrom: Array<MutableList<T9Edge>>,
+        n: Int,
+        pathBuf: MutableList<List<T9Edge>>,
+        dfsAcc: MutableList<T9Edge>,
+        pos: Int,
+        depth: Int
+    ) {
+        if (pathBuf.size >= 160) return
+        if (depth > 0) pathBuf.add(ArrayList(dfsAcc))
+        if (depth >= 4 || pos >= n) return
+        for (edge in edgesFrom[pos]) {
+            if (!edge.isInitial) continue
+            dfsAcc.add(edge)
+            collectCompactInitialPaths(edgesFrom, n, pathBuf, dfsAcc, edge.end, depth + 1)
+            dfsAcc.removeAt(dfsAcc.lastIndex)
+        }
+    }
+
+    private fun runCompactBeamSearch(
+        input: CompactNormalizedInput,
+        wordEdgesFrom: Array<List<SpanWord>>,
+        contextWord: String
+    ): Array<MutableList<BeamNode>> {
+        val n = input.n
         val beams = Array<MutableList<BeamNode>>(n + 1) { ArrayList() }
         beams[0].add(BeamNode(text = "", pinyinPath = "", lastWord = contextWord, score = 0.0))
 
@@ -555,6 +656,33 @@ object T9PinyinEngine {
                 }
             }
         }
+        return beams
+    }
+
+    private fun assembleCompactCandidates(
+        input: CompactNormalizedInput,
+        beams: Array<MutableList<BeamNode>>,
+        settings: PadKeySettings,
+        rawKeys: String,
+        layout: ChineseKeyLayout,
+        profile: CompactProfile
+    ): T9QueryResult {
+        val n = input.n
+        val seq = input.seq
+        val validLockedNames = input.validLockedNames
+        val syllableChips = input.syllableChips
+        val lockOffset = input.lockOffset
+        val customPersonNameSet: Set<String> = if (settings.customPersonNames.isEmpty()) {
+            emptySet()
+        } else {
+            settings.customPersonNames.mapTo(HashSet(settings.customPersonNames.size)) {
+                ChinesePersonNameFilter.parseCustomNameEntry(it).first
+            }
+        }
+        fun isFilteredName(word: String, weight: Int): Boolean =
+            settings.hidePersonNameCandidates &&
+                word !in customPersonNameSet &&
+                ChinesePersonNameFilter.isLikelyPersonName(word, weight)
 
         val out = ArrayList<ImeCandidate>(64)
         val seenOut = HashSet<String>(96)
@@ -575,6 +703,19 @@ object T9PinyinEngine {
             ?: seq
 
         val beamTake = if (n == 1) 120 else 18
+        // Full-length exact match in user-enabled extension dicts for 5+ syllable ACG/domain titles on 9/14/18-key!
+        val bestPyClean = bestPinyin.replace("'", "")
+        // Custom person names always surface even when the person-name filter is ON (26-key parity).
+        if (settings.customPersonNames.isNotEmpty()) {
+            for (name in ChinesePersonNameFilter.matchCustomPersonNames(bestPyClean, settings.customPersonNames)) {
+                addCand(name, rawKeys.length)
+            }
+        }
+        if (bestPyClean.length >= 4) {
+            ExtensionDictManager.lookup(bestPyClean).take(4).forEach { (extWord, _) ->
+                if (extWord.length >= 5) addCand(extWord, rawKeys.length)
+            }
+        }
         for (st in finalBeam.take(beamTake)) {
             if (st.text.isNotEmpty()) addCand(st.text, rawKeys.length)
         }
@@ -584,7 +725,7 @@ object T9PinyinEngine {
             val lockedCode = validLockedNames.joinToString("")
             val lockedRawLen = rawLenForCleanTokens(rawKeys, lockOffset, profile)
             PinyinDictIndex.lookupFull(lockedCode).take(16).forEach { dw ->
-                addCand(dw.word, lockedRawLen)
+                if (!isFilteredName(dw.word, dw.weight)) addCand(dw.word, lockedRawLen)
             }
         }
 
@@ -668,6 +809,7 @@ object T9PinyinEngine {
             lockedSyllables = validLockedNames
         )
     }
+
 
     private val commonShortEnglishTokens: Map<String, Int> = mapOf(
         "po" to 920_000, "ok" to 950_000, "pc" to 880_000, "ui" to 860_000, "ux" to 820_000,

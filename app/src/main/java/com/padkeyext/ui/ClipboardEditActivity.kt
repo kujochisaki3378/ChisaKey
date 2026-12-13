@@ -218,12 +218,33 @@ class ClipboardEditActivity : ComponentActivity() {
                                             }
                                             isSaving = true
                                             scope.launch(Dispatchers.IO) {
-                                                AppDatabase.getInstance(applicationContext)
-                                                    .clipDao()
-                                                    .updateTextById(clipId, updated, System.currentTimeMillis())
-                                                withContext(Dispatchers.Main) {
-                                                    Toast.makeText(this@ClipboardEditActivity, "已保存修改", Toast.LENGTH_SHORT).show()
-                                                    finish()
+                                                try {
+                                                    val dao = AppDatabase.getInstance(applicationContext).clipDao()
+                                                    val duplicate = dao.findByExactText(updated)
+                                                    if (duplicate != null && duplicate.id != clipId) {
+                                                        // UNIQUE(clipboard_items.text) collision: absorb this row into the existing duplicate.
+                                                        val currentPinned = dao.getAllClips()
+                                                            .firstOrNull { it.id == clipId }
+                                                            ?.isPinned == true
+                                                        val now = System.currentTimeMillis()
+                                                        dao.setPinned(duplicate.id, duplicate.isPinned || currentPinned, now)
+                                                        dao.deleteById(clipId)
+                                                        withContext(Dispatchers.Main) {
+                                                            Toast.makeText(this@ClipboardEditActivity, "已合并重复剪贴板记录", Toast.LENGTH_SHORT).show()
+                                                            finish()
+                                                        }
+                                                    } else {
+                                                        dao.updateTextById(clipId, updated, System.currentTimeMillis())
+                                                        withContext(Dispatchers.Main) {
+                                                            Toast.makeText(this@ClipboardEditActivity, "已保存修改", Toast.LENGTH_SHORT).show()
+                                                            finish()
+                                                        }
+                                                    }
+                                                } catch (e: Exception) {
+                                                    withContext(Dispatchers.Main) {
+                                                        isSaving = false
+                                                        Toast.makeText(this@ClipboardEditActivity, "保存失败，请重试", Toast.LENGTH_SHORT).show()
+                                                    }
                                                 }
                                             }
                                         },

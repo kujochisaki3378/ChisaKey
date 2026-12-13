@@ -654,6 +654,28 @@ object SymbolRepository {
         "yinfu" to entriesOf("♪", "♫")
     )
 
+    private val SAFE_SHORT_DIRECT_ALIASES: Set<String> = setOf(
+        "pm", "eq", "le", "ge", "lt", "gt", "ne",
+        "mm", "cm", "km", "kg", "mg", "ml", "um", "m2", "m3", "tm", "sm"
+    )
+
+    private val autoAllSymbolsDirectMap: Map<String, List<SymbolEntry>> by lazy {
+        val map = LinkedHashMap<String, MutableList<SymbolEntry>>(512)
+        for (entry in allSymbols) {
+            if (entry.category !in CAT_PUNCT..CAT_ARROW) continue
+            for (rawAlias in entry.aliases) {
+                val alias = rawAlias.trim().lowercase()
+                if (alias.length >= 3 || alias in SAFE_SHORT_DIRECT_ALIASES) {
+                    val bucket = map.getOrPut(alias) { ArrayList(2) }
+                    if (bucket.none { it.symbol == entry.symbol } && bucket.size < 4) {
+                        bucket.add(entry)
+                    }
+                }
+            }
+        }
+        map
+    }
+
     fun matchDirectSymbols(
         code: String,
         englishMode: Boolean,
@@ -671,7 +693,7 @@ object SymbolRepository {
         if (customMatches.isNotEmpty()) return customMatches
         if (!settings.enableDirectSymbolSuggest) return emptyList()
         val raw = englishDirectMap[clean]
-            ?: if (!englishMode) chineseDirectMap[clean] else null
+            ?: if (!englishMode) (chineseDirectMap[clean] ?: autoAllSymbolsDirectMap[clean]) else null
         if (raw.isNullOrEmpty()) return emptyList()
         return raw.filter { it.category !in disabledCats && it.symbol !in blocked }
     }

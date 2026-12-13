@@ -2,12 +2,11 @@ package com.padkeyext.service
 
 import android.accessibilityservice.AccessibilityService
 import android.content.ClipData
-import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
@@ -17,6 +16,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import com.padkeyext.data.db.AppDatabase
 import com.padkeyext.data.db.ClipEntity
+import com.padkeyext.data.db.ClipboardRepository
 import com.padkeyext.data.db.SymbolUsageEntity
 import com.padkeyext.data.input.SmartInputHelper
 import com.padkeyext.data.prefs.AppPrefs
@@ -26,7 +26,6 @@ import com.padkeyext.ime.PadKeyImeService
 import com.padkeyext.model.ClipPreviewItem
 import com.padkeyext.model.OverlayUiState
 import com.padkeyext.model.PanelMode
-import com.padkeyext.model.formatRelativeTime
 import com.padkeyext.overlay.OverlayWindowManager
 import com.padkeyext.ui.overlay.OverlayCallbacks
 import com.padkeyext.ui.overlay.OverlayPanel
@@ -61,6 +60,7 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
     private var cachedFocusNode: AccessibilityNodeInfo? = null
     private val swallowedKeyCodes = mutableSetOf<Int>()
     private val pasteQueue = mutableListOf<ClipEntity>()
+    private val pasteQueueLock = Any()
 
     @Volatile
     private var currentForegroundPackage: String? = null
@@ -72,7 +72,10 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
     private var cachedSymbolUsage: Map<String, SymbolUsageEntity> = emptyMap()
 
     @Volatile
-    private var isInternalClipboardWrite = false
+    private var lastInternalClipWriteAtMs = 0L
+
+    @Volatile
+    private var radicalDictLoading = false
 
     private val overlayCallbacks = OverlayCallbacks(
         onClose = { closePanel() },
@@ -120,8 +123,9 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
     )
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
-        if (isInternalClipboardWrite) {
-            isInternalClipboardWrite = false
+        // Cooldown instead of a boolean: the IME / accessibility service may write the clipboard more
+        // than once in quick succession, and a stale `true` flag would swallow the user's next real copy.
+        if (SystemClock.uptimeMillis() - lastInternalClipWriteAtMs < 600L) {
             return@OnPrimaryClipChangedListener
         }
         captureLiveClipboardAsync()
@@ -142,8 +146,8 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
         }
 
         serviceScope.launch {
-            RadicalDictIndex.ensureLoaded(applicationContext)
-            seedDatabaseIfEmpty()
+            // B8: RadicalDictIndex (132K u-mode lookup entries) is loaded lazily on first radical-tab
+            // switch / symbol search instead of during accessibility service startup.
             refreshCachesFromDb()
             captureLiveClipboardInternal()
             database.clipDao().observeAllClips().collect { clips ->
@@ -217,7 +221,7 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
                     openOrSwitchPanel(PanelMode.SYMBOL)
                     return true
                 }
-                if (pasteQueue.isNotEmpty() && event.isAltPressed && !event.isCtrlPressed &&
+                if (synchronized(pasteQueueLock) { pasteQueue.isNotEmpty() } && event.isAltPressed && !event.isCtrlPressed &&
                     !event.isShiftPressed && event.keyCode == KeyEvent.KEYCODE_Q
                 ) {
                     swallowedKeyCodes.add(event.keyCode)
@@ -269,7 +273,7 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
                     return true
                 }
                 KeyEvent.KEYCODE_Q -> {
-                    if (pasteQueue.isNotEmpty()) {
+                    if (synchronized(pasteQueueLock) { pasteQueue.isNotEmpty() }) {
                         pasteNextFromQueue()
                     }
                     return true
@@ -382,7 +386,7 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
                     selectedIndex = 0,
                     clipboardTabIndex = 0,
                     clipboardItems = buildFilteredClipItems("", tabIndex = 0),
-                    pasteQueueCount = pasteQueue.size,
+                    pasteQueueCount = synchronized(pasteQueueLock) { pasteQueue.size },
                     clipboardHotkeyLabel = settings.clipboardHotkey.label,
                     symbolHotkeyLabel = settings.symbolHotkey.label,
                     overlayWidthDp = settings.overlayWidthDp,
@@ -458,6 +462,11 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
     }
 
     private fun updateSymbolFilter(query: String, activeTabIndex: Int) {
+        if ((activeTabIndex == SymbolRepository.CAT_RADICAL || query.isNotBlank()) &&
+            RadicalDictIndex.loadedCount.value == 0
+        ) {
+            ensureRadicalDictLoadedAsync()
+        }
         _uiState.update {
             it.copy(
                 query = query,
@@ -469,37 +478,15 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
     }
 
     private fun buildFilteredClipItems(query: String, tabIndex: Int): List<ClipPreviewItem> {
-        val now = System.currentTimeMillis()
-        val trimmed = query.trim()
-        val base = if (tabIndex == 1) cachedClips.filter { it.isPinned } else cachedClips
-
-        val matched = if (trimmed.isEmpty()) {
-            base.sortedWith(
-                compareByDescending<ClipEntity> { it.isPinned }
-                    .thenByDescending { it.updatedAt }
-            )
-        } else {
-            base.filter { it.text.contains(trimmed, ignoreCase = true) }
-                .sortedWith(
-                    compareByDescending<ClipEntity> { it.isPinned }
-                        .thenByDescending { it.text.startsWith(trimmed, ignoreCase = true) }
-                        .thenByDescending { SymbolRepository.frecencyScore(it.useCount, it.lastUsedAt, now) }
-                        .thenByDescending { it.updatedAt }
-                )
+        val queueOrderById = synchronized(pasteQueueLock) {
+            pasteQueue.mapIndexed { idx, entity -> entity.id to (idx + 1) }.toMap()
         }
-
-        val queueIndexById = pasteQueue.mapIndexed { idx, entity -> entity.id to (idx + 1) }.toMap()
-
-        return matched.map { entity ->
-            ClipPreviewItem(
-                id = entity.id,
-                text = entity.text,
-                isPinned = entity.isPinned,
-                useCount = entity.useCount,
-                queueOrder = queueIndexById[entity.id] ?: 0,
-                timestampLabel = formatRelativeTime(entity.updatedAt, now)
-            )
-        }
+        return ClipboardRepository.buildFilteredClipItems(
+            cachedClips = cachedClips,
+            query = query,
+            tabIndex = tabIndex,
+            pasteQueueOrderById = queueOrderById
+        )
     }
 
     private fun togglePinClipById(id: Long) {
@@ -520,7 +507,7 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
 
     private fun deleteClipById(id: Long) {
         cachedClips = cachedClips.filterNot { it.id == id }
-        pasteQueue.removeAll { it.id == id }
+        synchronized(pasteQueueLock) { pasteQueue.removeAll { it.id == id } }
         refreshClipboardUi()
 
         serviceScope.launch {
@@ -530,20 +517,24 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
     }
 
     private fun toggleQueueClipById(id: Long) {
-        val existingIdx = pasteQueue.indexOfFirst { it.id == id }
-        if (existingIdx >= 0) {
-            pasteQueue.removeAt(existingIdx)
-        } else {
-            val entity = cachedClips.firstOrNull { it.id == id } ?: return
-            pasteQueue.add(entity)
+        synchronized(pasteQueueLock) {
+            val existingIdx = pasteQueue.indexOfFirst { it.id == id }
+            if (existingIdx >= 0) {
+                pasteQueue.removeAt(existingIdx)
+            } else {
+                val entity = cachedClips.firstOrNull { it.id == id } ?: return
+                pasteQueue.add(entity)
+            }
         }
         refreshClipboardUi()
     }
 
     private fun pasteNextFromQueue() {
-        val nextItem = pasteQueue.removeFirstOrNull() ?: return
+        val (nextItem, remaining) = synchronized(pasteQueueLock) {
+            val item = pasteQueue.removeFirstOrNull() ?: return
+            item to pasteQueue.size
+        }
         recordClipUsageAsync(nextItem.id)
-        val remaining = pasteQueue.size
         commitText(nextItem.text)
         if (remaining > 0) {
             Toast.makeText(this, "顺序粘贴完成，队列剩余 $remaining 项 (Alt+Q 继续)", Toast.LENGTH_SHORT).show()
@@ -557,7 +548,7 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
             val updated = buildFilteredClipItems(state.query, state.clipboardTabIndex)
             state.copy(
                 clipboardItems = updated,
-                pasteQueueCount = pasteQueue.size,
+                pasteQueueCount = synchronized(pasteQueueLock) { pasteQueue.size },
                 selectedIndex = state.selectedIndex.coerceIn(0, (updated.size - 1).coerceAtLeast(0))
             )
         }
@@ -604,44 +595,16 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
     }
 
     private fun writeClipboardInternally(text: String) {
-        isInternalClipboardWrite = true
+        lastInternalClipWriteAtMs = SystemClock.uptimeMillis()
         clipboardManager.setPrimaryClip(ClipData.newPlainText("ChisaKey", text))
     }
 
-    private fun isSensitiveClip(clip: ClipData): Boolean {
-        val extras = clip.description.extras ?: return false
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false)) return true
-        }
-        return extras.getBoolean("android.content.extra.IS_SENSITIVE", false)
-    }
-
-    private fun extractSafeClipboardText(): String? {
-        val settings = AppPrefs.settings.value
-        val fgPkg = currentForegroundPackage
-        if (fgPkg != null && fgPkg in settings.ignoredPackages) {
-            Log.d(TAG, "Skipped clipboard from ignored package: $fgPkg")
-            return null
-        }
-
-        val clip = try {
-            clipboardManager.primaryClip
-        } catch (e: Exception) {
-            Log.d(TAG, "Clipboard read skipped: ${e.message}")
-            null
-        } ?: return null
-
-        if (settings.ignoreSensitiveClips && isSensitiveClip(clip)) {
-            Log.i(TAG, "Skipped sensitive clipboard item")
-            return null
-        }
-
-        if (clip.itemCount <= 0) return null
-        return clip.getItemAt(0)
-            ?.coerceToText(this)
-            ?.toString()
-            ?.takeIf { it.isNotBlank() }
-    }
+    private fun extractSafeClipboardText(): String? =
+        ClipboardRepository.extractSafeClipboardText(
+            context = this,
+            clipboardManager = clipboardManager,
+            foregroundPackage = currentForegroundPackage
+        )
 
     private fun captureLiveClipboardAsync(refreshUiIfClipboardOpen: Boolean = false) {
         val liveText = extractSafeClipboardText() ?: return
@@ -666,25 +629,7 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun saveClipboardText(text: String) {
-        val clipDao = database.clipDao()
-        val now = System.currentTimeMillis()
-        val existing = clipDao.findByExactText(text)
-        if (existing != null) {
-            clipDao.update(existing.copy(updatedAt = now))
-        } else {
-            clipDao.insert(
-                ClipEntity(
-                    text = text,
-                    isPinned = false,
-                    createdAt = now,
-                    updatedAt = now
-                )
-            )
-            val nonPinnedCount = clipDao.countNonPinned()
-            if (nonPinnedCount > MAX_NON_PINNED_CLIPS) {
-                clipDao.deleteLowestValueOverflow(nonPinnedCount - MAX_NON_PINNED_CLIPS)
-            }
-        }
+        ClipboardRepository.saveClipboardText(database.clipDao(), text)
     }
 
     private fun recordClipUsageAsync(id: Long) {
@@ -712,22 +657,29 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
         }
     }
 
-    private suspend fun seedDatabaseIfEmpty() {
-        val clipDao = database.clipDao()
-        if (clipDao.getAllClips().isEmpty()) {
-            val now = System.currentTimeMillis()
-            val seeds = listOf(
-                ClipEntity(text = "PadKeyExt 剪贴板直注测试文本", isPinned = true, createdAt = now, updatedAt = now),
-                ClipEntity(text = "https://github.com/fcitx5-android/fcitx5-android", isPinned = false, createdAt = now - 60_000, updatedAt = now - 60_000),
-                ClipEntity(text = "E = mc² ≈ 8.98755 × 10¹⁶ J/kg", isPinned = false, createdAt = now - 120_000, updatedAt = now - 120_000)
-            )
-            seeds.forEach { clipDao.insert(it) }
-        }
-    }
-
     private suspend fun refreshCachesFromDb() {
         cachedClips = database.clipDao().getAllClips()
         cachedSymbolUsage = database.symbolUsageDao().getAllUsage().associateBy { it.symbol }
+    }
+
+    /**
+     * B8: loads RadicalDictIndex's 132K entries on demand (radical tab / non-empty symbol search)
+     * off the main thread, then re-runs the open symbol search so results fill in. Never blocks UI.
+     */
+    private fun ensureRadicalDictLoadedAsync() {
+        if (RadicalDictIndex.loadedCount.value > 0 || radicalDictLoading) return
+        radicalDictLoading = true
+        serviceScope.launch(Dispatchers.IO) {
+            RadicalDictIndex.ensureLoaded(applicationContext)
+            radicalDictLoading = false
+            if (RadicalDictIndex.loadedCount.value == 0) return@launch
+            mainHandler.post {
+                val st = _uiState.value
+                if (st.mode == PanelMode.SYMBOL) {
+                    updateSymbolFilter(st.query, st.activeTabIndex)
+                }
+            }
+        }
     }
 
     private fun isModifierKey(keyCode: Int): Boolean {
@@ -764,7 +716,6 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "PadKeyExt"
-        private const val MAX_NON_PINNED_CLIPS = 200
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()

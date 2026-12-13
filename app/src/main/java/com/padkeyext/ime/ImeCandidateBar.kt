@@ -85,7 +85,7 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 enum class SoftEditAction {
-    UP, DOWN, LEFT, RIGHT, HOME, END, SELECT_ALL, COPY, CUT, PASTE, UNDO, DELETE, CLEAR_SELECTION
+    UP, DOWN, LEFT, RIGHT, HOME, END, SELECT_ALL, COPY, CUT, PASTE, UNDO, DELETE, DELETE_SELECTION_ONLY, CLEAR_SELECTION
 }
 
 enum class CandidateStripMode {
@@ -228,6 +228,7 @@ data class ImeUiState(
     val composingDisplay: String = "",
     val composingHint: String = "",
     val composingCursor: Int = 0,
+    val composingSwipeDeleteCount: Int = 0,
     val candidates: List<ImeCandidate> = emptyList(),
     val candidateStripMode: CandidateStripMode = CandidateStripMode.COMPOSING,
     val selectedCandidateIndex: Int = 0,
@@ -250,6 +251,7 @@ data class ImeUiState(
     val softKeyboardFloatingAlign: Int = 2,
     val enableFlickUpSubLabel: Boolean = true,
     val canUndoSoftDelete: Boolean = false,
+    val canUndoClipboardPaste: Boolean = false,
     val hasActiveSoftSelection: Boolean = false,
     val recentClipSuggestion: String? = null,
     val recentClipKind: Int = 0, // 0=normal, 1=OTP verification code, 2=cleanable tracking URL
@@ -261,70 +263,80 @@ data class ImeUiState(
     val isNumericField: Boolean = false,
     val isSoft123Page: Boolean = false,
     val isPasswordField: Boolean = false,
+    val isIncognitoField: Boolean = false,
     val inputSessionId: Int = 0,
     val inlineLexiconDraft: InlineLexiconDraft? = null
 ) {
     val isChineseMode: Boolean get() = inputLanguage == InputLanguage.CHINESE
+
+    /** Password OR incognito (IME_FLAG_NO_PERSONALIZED_LEARNING) fields: no learning/prediction/undo. */
+    val isNoLearningField: Boolean get() = isPasswordField || isIncognitoField
 }
 
 @Composable
 fun ImeRootView(
     state: ImeUiState,
     overlayCallbacks: OverlayCallbacks,
-    onContentBoundsChanged: (Rect) -> Unit = {},
-    onToggleChineseMode: () -> Unit,
-    onToggleJapaneseMode: () -> Unit = {},
-    onSelectCandidate: (Int) -> Unit,
-    onDismissSuggestions: () -> Unit = {},
-    onForgetCandidate: (Int) -> Unit = {},
-    onPinCandidateTop: (Int) -> Unit = {},
-    onDemoteSymbolCandidate: (Int) -> Unit = {},
-    onBlockSymbolCandidate: (Int) -> Unit = {},
-    onEditSymbolCandidate: (Int) -> Unit = {},
-    onOpenClipboard: () -> Unit,
-    onOpenSymbol: () -> Unit,
-    onOpenEmoji: () -> Unit = {},
-    onPrevPage: () -> Unit,
-    onNextPage: () -> Unit,
-    onSwitchIme: () -> Unit,
-    onToggleIdleExpanded: () -> Unit = {},
-    onTogglePositionMode: () -> Unit = {},
-    onSummonSoftKeyboard: () -> Unit = {},
-    onSoftChar: (Char) -> Unit = {},
-    onSoftText: (String) -> Unit = {},
-    onSoftPairSymbol: (String) -> Unit = {},
-    onSoftBackspace: () -> Unit = {},
-    onSoftBackspaceSwipePreview: (Int) -> Unit = {},
-    onSoftBackspaceSwipeCommit: (Int) -> Unit = {},
-    onSoftUndo: () -> Unit = {},
-    onSoftSpace: () -> Unit = {},
-    onSoftEnter: () -> Unit = {},
-    onSoftCursorMove: (Int, Int) -> Unit = { _, _ -> },
-    onSetComposingCursor: (Int) -> Unit = {},
-    onSetSoft123Page: (Boolean) -> Unit = {},
-    onSoftSelectionDrag: (Int, Int) -> Unit = { _, _ -> },
-    onSoftSelectionDragEnd: () -> Unit = {},
-    onCommitRecentClip: () -> Unit = {},
-    onDismissRecentClip: () -> Unit = {},
-    onSoftEditAction: (SoftEditAction, Boolean) -> Unit = { _, _ -> },
-    onToggleSoftSplit: () -> Unit = {},
-    onToggleSoftNumpadSide: () -> Unit = {},
-    onAdjustSoftSplitWidth: (Int) -> Unit = {},
-    onToggleSoftFloating: () -> Unit = {},
-    onCycleSoftFloatingAlign: () -> Unit = {},
-    onCycleSoftHeight: () -> Unit = {},
-    onSoftFloatingSettled: () -> Unit = {},
-    onSoftDismiss: () -> Unit = {},
-    onT9Digit: (Char) -> Unit = {},
-    onT9SelectSyllable: (String) -> Unit = {},
-    onT9Clear: () -> Unit = {},
-    onToggleT9: () -> Unit = {},
-    onSetComposingRaw: (String) -> Unit = {},
-    onCycleInlineLexiconCategory: () -> Unit = {},
-    onSelectInlineLexiconField: (InlineLexiconField, Int?) -> Unit = { _, _ -> },
-    onSaveInlineLexiconDraft: () -> Unit = {},
-    onCancelInlineLexiconDraft: () -> Unit = {}
+    candidateActions: ImeCandidateActions = ImeCandidateActions(),
+    softInputActions: ImeSoftInputActions = ImeSoftInputActions(),
+    layoutPanelActions: ImeLayoutAndPanelActions = ImeLayoutAndPanelActions(),
+    inlineLexiconActions: ImeInlineLexiconActions = ImeInlineLexiconActions()
 ) {
+    // Wave A2: source every callback from the immutable action bundles; the body below is unchanged.
+    val onSelectCandidate = candidateActions.onSelectCandidate
+    val onDismissSuggestions = candidateActions.onDismissSuggestions
+    val onForgetCandidate = candidateActions.onForgetCandidate
+    val onPinCandidateTop = candidateActions.onPinCandidateTop
+    val onDemoteSymbolCandidate = candidateActions.onDemoteSymbolCandidate
+    val onBlockSymbolCandidate = candidateActions.onBlockSymbolCandidate
+    val onEditSymbolCandidate = candidateActions.onEditSymbolCandidate
+    val onPrevPage = candidateActions.onPrevPage
+    val onNextPage = candidateActions.onNextPage
+    val onSoftChar = softInputActions.onChar
+    val onSoftText = softInputActions.onText
+    val onSoftPairSymbol = softInputActions.onPairSymbol
+    val onSoftBackspace = softInputActions.onBackspace
+    val onSoftBackspaceSwipePreview = softInputActions.onBackspaceSwipePreview
+    val onSoftBackspaceSwipeCommit = softInputActions.onBackspaceSwipeCommit
+    val onSoftUndo = softInputActions.onUndo
+    val onUndoClipboardPaste = softInputActions.onUndoClipboardPaste
+    val onSoftSpace = softInputActions.onSpace
+    val onSoftEnter = softInputActions.onEnter
+    val onSoftCursorMove = softInputActions.onCursorMove
+    val onSetComposingCursor = softInputActions.onSetComposingCursor
+    val onSetComposingRaw = softInputActions.onSetComposingRaw
+    val onSetSoft123Page = softInputActions.onSet123Page
+    val onSoftSelectionDrag = softInputActions.onSelectionDrag
+    val onSoftSelectionDragEnd = softInputActions.onSelectionDragEnd
+    val onCommitRecentClip = softInputActions.onCommitRecentClip
+    val onDismissRecentClip = softInputActions.onDismissRecentClip
+    val onSoftEditAction = softInputActions.onEditAction
+    val onT9Digit = softInputActions.onT9Digit
+    val onT9SelectSyllable = softInputActions.onT9SelectSyllable
+    val onT9Clear = softInputActions.onT9Clear
+    val onToggleT9 = softInputActions.onToggleT9
+    val onContentBoundsChanged = layoutPanelActions.onContentBoundsChanged
+    val onToggleChineseMode = layoutPanelActions.onToggleChineseMode
+    val onToggleJapaneseMode = layoutPanelActions.onToggleJapaneseMode
+    val onOpenClipboard = layoutPanelActions.onOpenClipboard
+    val onOpenSymbol = layoutPanelActions.onOpenSymbol
+    val onOpenEmoji = layoutPanelActions.onOpenEmoji
+    val onSwitchIme = layoutPanelActions.onSwitchIme
+    val onToggleIdleExpanded = layoutPanelActions.onToggleIdleExpanded
+    val onTogglePositionMode = layoutPanelActions.onTogglePositionMode
+    val onSummonSoftKeyboard = layoutPanelActions.onSummonSoftKeyboard
+    val onToggleSoftSplit = layoutPanelActions.onToggleSplit
+    val onToggleSoftNumpadSide = layoutPanelActions.onToggleNumpadSide
+    val onAdjustSoftSplitWidth = layoutPanelActions.onAdjustSplitWidth
+    val onToggleSoftFloating = layoutPanelActions.onToggleFloating
+    val onCycleSoftFloatingAlign = layoutPanelActions.onCycleFloatingAlign
+    val onCycleSoftHeight = layoutPanelActions.onCycleHeight
+    val onSoftFloatingSettled = layoutPanelActions.onSoftFloatingSettled
+    val onSoftDismiss = layoutPanelActions.onDismiss
+    val onCycleInlineLexiconCategory = inlineLexiconActions.onCycleCategory
+    val onSelectInlineLexiconField = inlineLexiconActions.onSelectField
+    val onSaveInlineLexiconDraft = inlineLexiconActions.onSaveDraft
+    val onCancelInlineLexiconDraft = inlineLexiconActions.onCancelDraft
     val showOverlay = state.showInlineOverlay && state.overlayState.mode != PanelMode.NONE
     val showInlineBar = !state.useFloatingImeBar && !state.showSoftKeyboard
     val isFloatingSoft = state.showSoftKeyboard && state.softKeyboardFloating && !showOverlay
@@ -401,69 +413,32 @@ fun ImeRootView(
                         callbacks = overlayCallbacks,
                         isDockedSoftKeyboard = true
                     )
-                } else {
-                    ImeSoftKeyboard(
+                } else {                    ImeSoftKeyboard(
                         state = state,
-                        onChar = onSoftChar,
-                        onText = onSoftText,
-                        onPairSymbol = onSoftPairSymbol,
-                        onBackspace = onSoftBackspace,
-                        onBackspaceSwipePreview = onSoftBackspaceSwipePreview,
-                        onBackspaceSwipeCommit = onSoftBackspaceSwipeCommit,
-                        onUndo = onSoftUndo,
-                        onSpace = onSoftSpace,
-                        onEnter = onSoftEnter,
-                        onCursorMove = onSoftCursorMove,
-                        onSetComposingCursor = onSetComposingCursor,
-                        onSet123Page = onSetSoft123Page,
-                        onSelectionDrag = onSoftSelectionDrag,
-                        onSelectionDragEnd = onSoftSelectionDragEnd,
-                        onCommitRecentClip = onCommitRecentClip,
-                        onDismissRecentClip = onDismissRecentClip,
-                        onEditAction = onSoftEditAction,
-                        onSelectCandidate = onSelectCandidate,
-                        onDismissSuggestions = onDismissSuggestions,
-                        onForgetCandidate = onForgetCandidate,
-                        onPinCandidateTop = onPinCandidateTop,
-                        onDemoteSymbolCandidate = onDemoteSymbolCandidate,
-                        onBlockSymbolCandidate = onBlockSymbolCandidate,
-                        onEditSymbolCandidate = onEditSymbolCandidate,
-                        onPrevPage = onPrevPage,
-                        onNextPage = onNextPage,
-                        onToggleChineseMode = onToggleChineseMode,
-                        onToggleJapaneseMode = onToggleJapaneseMode,
-                        onToggleSplit = onToggleSoftSplit,
-                        onToggleNumpadSide = onToggleSoftNumpadSide,
-                        onAdjustSplitWidth = onAdjustSoftSplitWidth,
-                        onToggleFloating = onToggleSoftFloating,
-                        onCycleFloatingAlign = onCycleSoftFloatingAlign,
-                        onCycleHeight = onCycleSoftHeight,
-                        onFloatingDrag = { dx, dy ->
-                            val availW = (rootSizePx.width - cardSizePx.width).coerceAtLeast(0).toFloat()
-                            val availH = (rootSizePx.height - cardSizePx.height).coerceAtLeast(0).toFloat()
-                            val (minX, maxX) = when (state.softKeyboardFloatingAlign) {
-                                0 -> 0f to availW
-                                1 -> (-availW / 2f) to (availW / 2f)
-                                else -> (-availW) to 0f
-                            }
-                            floatOffsetX = (floatOffsetX + dx).coerceIn(minX, maxX)
-                            floatOffsetY = (floatOffsetY + dy).coerceIn(-availH, 0f)
-                        },
-                        onFloatingDragEnd = onSoftFloatingSettled,
-                        onOpenClipboard = onOpenClipboard,
-                        onOpenSymbol = onOpenSymbol,
-                        onOpenEmoji = onOpenEmoji,
-                        onSwitchIme = onSwitchIme,
-                        onDismiss = onSoftDismiss,
-                        onT9Digit = onT9Digit,
-                        onT9SelectSyllable = onT9SelectSyllable,
-                        onT9Clear = onT9Clear,
-                        onToggleT9 = onToggleT9,
-                        onSetComposingRaw = onSetComposingRaw,
-                        onCycleInlineLexiconCategory = onCycleInlineLexiconCategory,
-                        onSelectInlineLexiconField = onSelectInlineLexiconField,
-                        onSaveInlineLexiconDraft = onSaveInlineLexiconDraft,
-                        onCancelInlineLexiconDraft = onCancelInlineLexiconDraft
+                        candidateActions = candidateActions,
+                        softInputActions = softInputActions,
+                        layoutPanelActions = layoutPanelActions.copy(
+                            onToggleSplit = onToggleSoftSplit,
+                            onToggleNumpadSide = onToggleSoftNumpadSide,
+                            onAdjustSplitWidth = onAdjustSoftSplitWidth,
+                            onToggleFloating = onToggleSoftFloating,
+                            onCycleFloatingAlign = onCycleSoftFloatingAlign,
+                            onCycleHeight = onCycleSoftHeight,
+                            onFloatingDrag = { dx, dy ->
+                                val availW = (rootSizePx.width - cardSizePx.width).coerceAtLeast(0).toFloat()
+                                val availH = (rootSizePx.height - cardSizePx.height).coerceAtLeast(0).toFloat()
+                                val (minX, maxX) = when (state.softKeyboardFloatingAlign) {
+                                    0 -> 0f to availW
+                                    1 -> (-availW / 2f) to (availW / 2f)
+                                    else -> (-availW) to 0f
+                                }
+                                floatOffsetX = (floatOffsetX + dx).coerceIn(minX, maxX)
+                                floatOffsetY = (floatOffsetY + dy).coerceIn(-availH, 0f)
+                            },
+                            onFloatingDragEnd = onSoftFloatingSettled,
+                            onDismiss = onSoftDismiss
+                        ),
+                        inlineLexiconActions = inlineLexiconActions
                     )
                 }
             } else {

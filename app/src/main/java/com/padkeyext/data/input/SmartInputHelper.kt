@@ -17,16 +17,30 @@ object SmartInputHelper {
 
     private val AUTO_PAIR_MAP: Map<String, PairCommit> = mapOf(
         "(" to PairCommit("()", 1),
+        "()" to PairCommit("()", 1),
         "（" to PairCommit("（）", 1),
+        "（）" to PairCommit("（）", 1),
         "[" to PairCommit("[]", 1),
+        "[]" to PairCommit("[]", 1),
         "【" to PairCommit("【】", 1),
+        "【】" to PairCommit("【】", 1),
         "{" to PairCommit("{}", 1),
+        "{}" to PairCommit("{}", 1),
         "<" to PairCommit("<>", 1),
+        "<>" to PairCommit("<>", 1),
         "《" to PairCommit("《》", 1),
+        "《》" to PairCommit("《》", 1),
         "「" to PairCommit("「」", 1),
+        "「」" to PairCommit("「」", 1),
         "『" to PairCommit("『』", 1),
+        "『』" to PairCommit("『』", 1),
         "“" to PairCommit("“”", 1),
-        "\"" to PairCommit("\"\"", 1)
+        "“”" to PairCommit("“”", 1),
+        "‘" to PairCommit("‘’", 1),
+        "‘’" to PairCommit("‘’", 1),
+        "\"" to PairCommit("\"\"", 1),
+        "\"\"" to PairCommit("\"\"", 1),
+        "''" to PairCommit("''", 1)
     )
 
     /**

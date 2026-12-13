@@ -3,8 +3,9 @@ package com.padkeyext.data.prefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -27,6 +28,7 @@ object AppUpdateChecker {
 
     private const val LATEST_RELEASE_API = "https://api.github.com/repos/kujochisaki3378/ChisaKey/releases/latest"
     private const val FALLBACK_RELEASES_PAGE = "https://github.com/kujochisaki3378/ChisaKey/releases"
+    private const val MAX_RESPONSE_BYTES = 512 * 1024
 
     suspend fun checkLatestRelease(currentVersionName: String): Result<AppReleaseInfo> =
         withContext(Dispatchers.IO) {
@@ -42,7 +44,7 @@ object AppUpdateChecker {
                 val body = try {
                     val code = conn.responseCode
                     if (code !in 200..299) error("检查更新失败 (HTTP $code)")
-                    BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                    readTextBounded(conn.inputStream, MAX_RESPONSE_BYTES)
                 } finally {
                     conn.disconnect()
                 }
@@ -81,22 +83,70 @@ object AppUpdateChecker {
         }
 
     internal fun isNewerVersion(remote: String, local: String): Boolean {
-        val rParts = parseVersionNumbers(remote)
-        val lParts = parseVersionNumbers(local)
-        val maxLen = maxOf(rParts.size, lParts.size)
-        for (i in 0 until maxLen) {
-            val rv = rParts.getOrElse(i) { 0 }
-            val lv = lParts.getOrElse(i) { 0 }
+        val r = parseVersion(remote)
+        val l = parseVersion(local)
+        val coreLen = maxOf(r.numbers.size, l.numbers.size)
+        for (i in 0 until coreLen) {
+            val rv = r.numbers.getOrElse(i) { 0 }
+            val lv = l.numbers.getOrElse(i) { 0 }
             if (rv != lv) return rv > lv
+        }
+        // Numeric cores are identical: a stable release outranks any pre-release of the same core,
+        // so a stable local build is never "upgraded backward" to an older beta/rc remote build.
+        if (r.preRelease.isEmpty() && l.preRelease.isEmpty()) return false
+        if (r.preRelease.isEmpty()) return true
+        if (l.preRelease.isEmpty()) return false
+        // Both pre-release: compare dot-separated identifiers (numeric ones numerically,
+        // textual ones lexicographically, giving rc > beta > alpha and beta.2 > beta.1).
+        val tokenCount = maxOf(r.preRelease.size, l.preRelease.size)
+        for (i in 0 until tokenCount) {
+            val rt = r.preRelease.getOrNull(i) ?: return false
+            val lt = l.preRelease.getOrNull(i) ?: return true
+            val cmp = comparePreReleaseToken(rt, lt)
+            if (cmp != 0) return cmp > 0
         }
         return false
     }
 
-    private fun parseVersionNumbers(raw: String): List<Int> =
-        raw.trim()
-            .removePrefix("v")
-            .removePrefix("V")
-            .substringBefore('-')
-            .split('.')
-            .mapNotNull { it.toIntOrNull() }
+    private data class ParsedVersion(val numbers: List<Int>, val preRelease: List<String>)
+
+    private fun parseVersion(raw: String): ParsedVersion {
+        val clean = raw.trim().removePrefix("v").removePrefix("V").trim()
+        val dash = clean.indexOf('-')
+        val core = if (dash >= 0) clean.substring(0, dash) else clean
+        val preRelease = if (dash >= 0) {
+            clean.substring(dash + 1).split('.').map { it.trim() }.filter { it.isNotEmpty() }
+        } else {
+            emptyList()
+        }
+        return ParsedVersion(
+            numbers = core.split('.').mapNotNull { it.trim().toIntOrNull() },
+            preRelease = preRelease
+        )
+    }
+
+    private fun comparePreReleaseToken(a: String, b: String): Int {
+        val an = a.toIntOrNull()
+        val bn = b.toIntOrNull()
+        return when {
+            an != null && bn != null -> an.compareTo(bn)
+            an != null -> -1
+            bn != null -> 1
+            else -> a.compareTo(b)
+        }
+    }
+
+    private fun readTextBounded(input: InputStream, maxBytes: Int): String {
+        val buffer = ByteArray(16 * 1024)
+        val out = ByteArrayOutputStream(16 * 1024)
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) throw IOException("检查更新响应超过 $maxBytes 字节上限，已中止读取")
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray().toString(Charsets.UTF_8)
+    }
 }

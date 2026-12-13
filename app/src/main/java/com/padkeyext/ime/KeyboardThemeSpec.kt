@@ -5,7 +5,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.padkeyext.data.prefs.PadKeySettings
+import com.padkeyext.data.prefs.ThemeSettingsSource
 
 data class KeyboardThemePreset(
     val id: String,
@@ -210,7 +210,34 @@ object KeyboardThemePresets {
         )
     }
 
-    fun resolve(settings: PadKeySettings, systemDark: Boolean): ResolvedKeyboardPalette {
+    fun resolve(settings: ThemeSettingsSource, systemDark: Boolean): ResolvedKeyboardPalette {
+        if (settings.kbThemeId == ID_SYSTEM) {
+            val pairedId = if (systemDark) settings.kbSystemDarkThemeId else settings.kbSystemLightThemeId
+            val customMatch = settings.customThemePresets.firstOrNull { it.id == pairedId }
+            if (customMatch != null) {
+                return resolve(
+                    themeId = customMatch.id,
+                    bgArgb = customMatch.bgColor,
+                    keyArgb = customMatch.keyColor,
+                    fnArgb = customMatch.fnColor,
+                    accentArgb = customMatch.accentColor,
+                    textArgb = customMatch.textColor,
+                    cornerDp = customMatch.keyCornerDp,
+                    systemDark = systemDark
+                )
+            }
+            val builtIn = presetById(pairedId) ?: if (systemDark) DARK else LIGHT
+            return resolve(
+                themeId = builtIn.id,
+                bgArgb = builtIn.bgArgb,
+                keyArgb = builtIn.keyArgb,
+                fnArgb = builtIn.fnArgb,
+                accentArgb = builtIn.accentArgb,
+                textArgb = builtIn.textArgb,
+                cornerDp = settings.kbKeyCornerDp,
+                systemDark = systemDark
+            )
+        }
         return resolve(
             themeId = settings.kbThemeId,
             bgArgb = settings.kbThemeBgColor,

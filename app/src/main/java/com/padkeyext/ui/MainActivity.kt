@@ -20,6 +20,7 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,9 +66,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -149,6 +152,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun PadKeySettingsShell(initialPageId: String? = null) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val config = LocalConfiguration.current
     val useSidebar = config.screenWidthDp >= 840
@@ -161,8 +165,8 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
     val shellScope = rememberCoroutineScope()
 
     val currentVersionName = remember(context) {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.1" }
-            .getOrDefault("1.6.1")
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.7.1-beta.1" }
+            .getOrDefault("1.7.1-beta.1")
     }
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateStatusHint by remember { mutableStateOf("") }
@@ -334,6 +338,9 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { focusManager.clearFocus() })
+                }
         ) {
             Surface(
                 modifier = Modifier
@@ -537,6 +544,9 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { focusManager.clearFocus() })
+                }
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),

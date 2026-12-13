@@ -79,7 +79,7 @@ object RomajiConverter {
         "xyo" to "ょ", "lyo" to "ょ",
         "xwa" to "ゎ", "lwa" to "ゎ",
         // Long vowel mark
-        "-" to "ー"
+        "-" to "ー", "ー" to "ー"
     )
 
     private val prefixes: Set<String> = buildSet {
@@ -107,7 +107,7 @@ object RomajiConverter {
                 }
                 continue
             }
-            if (ch == '-') {
+            if (ch == '-' || ch == 'ー') {
                 if (pending == "n") {
                     out.append('ん')
                     pending = ""

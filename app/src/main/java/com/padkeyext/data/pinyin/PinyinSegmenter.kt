@@ -81,8 +81,30 @@ object PinyinSegmenter {
 
     fun countInvalidFragments(segmented: List<String>): Int = segmented.count { it !in syllables }
 
+    /**
+     * Normalizes user-typed `v` as `ü` after `j`/`q`/`x`/`y` (e.g. `jve` -> `jue`, `xve` -> `xue`,
+     * `qvan` -> `quan`, `yvn` -> `yun`, `jv` -> `ju`) while preserving `nv`/`lv`/`nve`/`lve` and
+     * leading `v`-mode prefixes unchanged.
+     */
+    fun normalizeJqxyV(raw: String): String {
+        if (raw.length < 2 || (!raw.contains('v') && !raw.contains('V'))) return raw
+        val sb = StringBuilder(raw.length)
+        for (i in raw.indices) {
+            val ch = raw[i]
+            if ((ch == 'v' || ch == 'V') && i > 0) {
+                val prev = raw[i - 1].lowercaseChar()
+                if (prev == 'j' || prev == 'q' || prev == 'x' || prev == 'y') {
+                    sb.append(if (ch == 'V') 'U' else 'u')
+                    continue
+                }
+            }
+            sb.append(ch)
+        }
+        return sb.toString()
+    }
+
     fun segment(raw: String): List<String> {
-        val parts = raw.lowercase().split('\'').filter { it.isNotEmpty() }
+        val parts = normalizeJqxyV(raw).lowercase().split('\'').filter { it.isNotEmpty() }
         val result = ArrayList<String>()
         for (part in parts) {
             result.addAll(segmentContiguous(part))
@@ -96,7 +118,7 @@ object PinyinSegmenter {
      * merge across a user-specified separator (e.g. `xi'an` strictly separates `xi` and `an`).
      */
     fun buildSyllableLattice(raw: String): SyllableLattice {
-        val lower = raw.lowercase()
+        val lower = normalizeJqxyV(raw).lowercase()
         val sb = StringBuilder(lower.length)
         val boundaryPositions = ArrayList<Int>(4)
         for (ch in lower) {
