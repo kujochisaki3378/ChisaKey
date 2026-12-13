@@ -93,12 +93,15 @@
 | `app/src/main/java/com/padkeyext/data/prefs/AppPrefsSerialization.kt` | `internal object`：备份导入导出、自定义布局/映射表 JSON 序列化 |
 | `app/src/main/java/com/padkeyext/data/prefs/AppPrefsStorage.kt` | `internal object`：从 `SharedPreferences` 还原 `PadKeySettings`（`readSettings`） |
 | `app/src/main/java/com/padkeyext/data/prefs/AppPrefsKeys.kt` | `KEY_*` 键名常量（`internal const val`，同包免导入） |
-| `app/src/main/java/com/padkeyext/ui/` | `MainActivity.kt`、`SettingsLexiconSection.kt` 及下述设置分区拆分文件 |
-| `app/src/main/java/com/padkeyext/ui/SettingsAppearanceSection.kt` | 外观与主题设置主分区（协调器）：主题卡片、配色选择、布局/符号卡片、桌面图标选择 |
+| `app/src/main/java/com/padkeyext/ui/` | `ClipboardEditActivity.kt`、`LauncherIconSwitcher.kt`、`SettingsLexiconSection.kt` 及下述设置分区拆分文件 |
+| `app/src/main/java/com/padkeyext/ui/MainActivity.kt` | 设置主壳与 7 个零重叠 `SettingsNav` tab（home/pinyin/keyboard/appearance/hardware/clipboard/lexicon，旧 id `general→pinyin`、`tablet/phone→keyboard` 兼容映射）、页面路由、HOME 仪表盘与诊断日志卡 |
+| `app/src/main/java/com/padkeyext/ui/SettingsVisualHub.kt` | 设置首页 Hub：`searchSettingsIndex` 搜索索引与建议查询路由到新 tab ids、`InteractiveKeyboardSettingsMap` 快捷跳转、从 `MainActivity` 迁入的 `SettingsExtDictPacksCard`（Tier-3 说明/本地导入词库计数与清空）与 `SettingsCustomVGroupsCard`、演练场等 HOME 卡 |
+| `app/src/main/java/com/padkeyext/ui/SettingsPinyinAndCandidateSection.kt` | 「拼音与候选」tab：拼音方案/双拼/模糊音总开关与 9 对单对 FilterChip/按键自动纠错；候选智能增强（软硬同步/联想/自定义联想规则/人名过滤与自定义人名/中英混输/英文预测/云拼音）；符号·Emoji·化学式联想（含封禁与降权管理）；个人学习记忆（单字调频开关 + 一键清空学习记录） |
+| `app/src/main/java/com/padkeyext/ui/SettingsSoftKeyboardSections.kt` | 「软键盘与手势」tab 的 `SettingsSoftKeyboardHubSection` 统一 Hub：竖/横屏独立布局与预览、分体/悬浮/数字行/垫高条/底行管理/逐键上滑/长按延时/大写锁定/退格行为/滑移光标/分体双空格/2D 选区/触感与按场景细分震动/触控护栏与偏移重置 |
+| `app/src/main/java/com/padkeyext/ui/SettingsSoftKeyboardHubExtras.kt` | keyboard hub 共享件：`SoftKeyboardHubCard` 卡片外框、`SoftKeyFlickEditorCard` 逐键上滑编辑器、`SoftLayoutJsonShareCard` 布局 JSON 分享、`SoftHapticSceneChips` 按场景触感芯片与 `SoftHapticDiagnosticBlock` 触感诊断 |
+| `app/src/main/java/com/padkeyext/ui/SettingsAppearanceSection.kt` | 纯视觉「外观与主题」tab：主题预设、日夜配对、自定义配色与圆角、工具栏顺序、桌面图标、拼音顶行与极简空格图形（布局/符号卡片已迁出） |
 | `app/src/main/java/com/padkeyext/ui/SettingsLivePreview.kt` | 设置实时预览：`LiveSoftKeyboardPreview`（26/18/14/9 键、分体、剪贴板/符号/底栏预览）与外观页预览辅助件 |
-| `app/src/main/java/com/padkeyext/ui/SettingsVisualHub.kt` | 设置首页 Hub 与搜索索引、新手演练场、`InteractiveKeyboardSettingsMap`、跨分区共享设置 UI 辅助件 |
-| `app/src/main/java/com/padkeyext/ui/SettingsSoftKeyboardSections.kt` | 平板/手机软键盘分区：`SettingsTabletSoftSection`、`SettingsPhoneSoftSection`、逐键上滑编辑器与底行排布编辑器 |
-| `app/src/main/java/com/padkeyext/ui/SettingsGeneralAndHardwareSections.kt` | 通用与外接键盘分区：`SettingsGeneralSection`、`SettingsHardwareSection` 及其卡片/对话框辅助件 |
+| `app/src/main/java/com/padkeyext/ui/SettingsGeneralAndHardwareSections.kt` | `SettingsHardwareSection`（物理键盘候选条 + `HardwareCandidateBarLivePreview`）与 `SettingsClipboardAndFormattingSection`（剪贴板与隐私/符号面板微触控/智能标点与排版含数学运算符空格）；旧 `SettingsGeneralSection` 已删除 |
 | `app/src/test/java/com/padkeyext/` | `PinyinBenchmarkTest.kt`（100 句语料基准）、`PinyinEngineTest.kt`、`ChemFormulaAndV161Test.kt` 等共 **100 项**单测 |
 
 ---

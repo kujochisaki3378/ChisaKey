@@ -280,9 +280,9 @@ object T9PinyinEngine {
         val input = normalizeCompactInput(rawKeys, profile, lockedLeadingSyllable, lockedSyllables)
             ?: return T9QueryResult(emptyList(), "", emptyList(), "", emptyList())
         val edgesFrom = buildCompactSyllableLattice(input, profile)
-        val contextWord = PinyinBigramIndex.extractContextWord(contextBeforeCursor)
+        val (contextWord, secondaryContextWord) = PinyinBigramIndex.extractContextAnchors(contextBeforeCursor)
         val wordEdgesFrom = buildCompactWordEdges(input, edgesFrom, settings, now, contextWord)
-        val beams = runCompactBeamSearch(input, wordEdgesFrom, contextWord)
+        val beams = runCompactBeamSearch(input, wordEdgesFrom, contextWord, secondaryContextWord)
         return assembleCompactCandidates(input, beams, settings, rawKeys, layout, profile)
     }
 
@@ -489,15 +489,16 @@ object T9PinyinEngine {
                         }
                         ExtensionDictManager.lookup(code).take(6).forEach { (extWord, extWeight) ->
                             if (extWord.length == len) {
-                                val effWt = maxOf(extWeight, 65_000)
-                                val extBoost = if (len >= 3 && fuzzyPenalty == 0.0) 1.80 else 0.55
-                                val demote = PinyinEngine.demotionPenalty(code, extWord, now)
-                                val sc = PinyinEngine.dictChunkScore(
-                                    effWt,
-                                    extBoost + fuzzyPenalty + demote,
-                                    exactMultiSyllableBonus = len >= 2 && fuzzyPenalty == 0.0
-                                )
-                                record(end, extWord, pyJoined, sc)
+                                if (!isFilteredName(extWord, extWeight) && (len >= 3 || (i == 0 && end == n))) {
+                                    val normWt = ExtensionDictManager.normalizedExtWeight(extWord, extWeight)
+                                    val demote = PinyinEngine.demotionPenalty(code, extWord, now)
+                                    val sc = PinyinEngine.dictChunkScore(
+                                        normWt,
+                                        fuzzyPenalty + demote,
+                                        exactMultiSyllableBonus = false
+                                    )
+                                    record(end, extWord, pyJoined, sc)
+                                }
                             }
                         }
                         val limit = when {
@@ -528,7 +529,9 @@ object T9PinyinEngine {
                         record(end, dw.word, pyJoined, sc)
                     }
                     ExtensionDictManager.lookupAbbr(abbr).take(3).forEach { (extWord, extWeight) ->
-                        val sc = PinyinEngine.dictChunkScore(extWeight, -2.0)
+                        if (isFilteredName(extWord, extWeight)) return@forEach
+                        val normWt = ExtensionDictManager.normalizedExtWeight(extWord, extWeight)
+                        val sc = PinyinEngine.dictChunkScore(normWt, -2.0)
                         record(end, extWord, pyJoined, sc)
                     }
                 } else if (len == 1 && path[0].isInitial) {
@@ -612,7 +615,8 @@ object T9PinyinEngine {
     private fun runCompactBeamSearch(
         input: CompactNormalizedInput,
         wordEdgesFrom: Array<List<SpanWord>>,
-        contextWord: String
+        contextWord: String,
+        secondaryContextWord: String
     ): Array<MutableList<BeamNode>> {
         val n = input.n
         val beams = Array<MutableList<BeamNode>>(n + 1) { ArrayList() }
@@ -637,7 +641,7 @@ object T9PinyinEngine {
             for (st in pruned) {
                 for (edge in edges) {
                     val bg = if (st.lastWord.isNotEmpty()) {
-                        PinyinBigramIndex.bigramBonus(st.lastWord, edge.word)
+                        PinyinBigramIndex.contextualBigramBonus(contextWord, secondaryContextWord, edge.word)
                     } else 0.0
                     val nextPy = if (st.pinyinPath.isEmpty()) edge.pinyinPath else "${st.pinyinPath}'${edge.pinyinPath}"
                     val nextList = beams[edge.end]

@@ -1,10 +1,16 @@
 package com.padkeyext
 
 import com.padkeyext.data.db.ClipEntity
+import com.padkeyext.data.db.UserWordEntity
 import com.padkeyext.data.db.ClipboardRepository
+import com.padkeyext.data.input.SmartInputHelper
+import com.padkeyext.data.pinyin.ExtensionDictManager
+import com.padkeyext.data.pinyin.PinyinFuzzyCorrector
 import com.padkeyext.data.pinyin.PinyinBigramIndex
 import com.padkeyext.data.pinyin.PinyinDictIndex
 import com.padkeyext.data.pinyin.PinyinEngine
+import com.padkeyext.data.pinyin.ShuangpinEngine
+import com.padkeyext.data.pinyin.ShuangpinScheme
 import com.padkeyext.data.pinyin.T9PinyinEngine
 import com.padkeyext.data.pinyin.readTextBounded
 import com.padkeyext.data.prefs.AppPrefs
@@ -405,5 +411,291 @@ class AuditFixesTest {
             AppPrefs.setSoftShowNumberRow(originalNumberRow)
             AppPrefs.setKeyTouchOffsetJson(originalOffsetJson)
         }
+    }
+    // ---------------------------------------------------------------- engine-refactor-01: single-ruler scoring
+
+    @Test
+    fun tier3ExtensionDictNormalizationKeepsCoreWordsAndProperNouns() {
+        val codeMap = HashMap<String, MutableList<Pair<String, Int>>>()
+        codeMap["meili"] = mutableListOf("镁粒" to 100)
+        codeMap["fulilian"] = mutableListOf("芙莉莲" to 2_000)
+        try {
+            ExtensionDictManager.setEntriesForTest(codeMap, HashMap())
+
+            val meili = query26("meili")
+            assertEquals(
+                "Common 2-char core word must outrank a Tier-3 normalized 2-char ext entry: $meili",
+                "美丽",
+                meili.firstOrNull()
+            )
+            assertTrue("Normalized 2-char ext entry must still be recalled: $meili", "镁粒" in meili)
+
+            val fulilian = query26("fulilian")
+            assertEquals(
+                "3-char ext-dict proper noun must win #1: $fulilian",
+                "芙莉莲",
+                fulilian.firstOrNull()
+            )
+        } finally {
+            ExtensionDictManager.setEntriesForTest(emptyMap(), emptyMap())
+        }
+    }
+
+    @Test
+    fun dualAnchorContextExtractionFollowsFunctionWord() {
+        val (primary, secondary) = PinyinBigramIndex.extractContextAnchors("那天广州的")
+        assertEquals("Primary anchor should be the trailing function char", "的", primary)
+        assertEquals("Secondary anchor should be the word before it", "广州", secondary)
+
+        assertEquals("" to "", PinyinBigramIndex.extractContextAnchors(null))
+        val (_, nonFunctionSecondary) = PinyinBigramIndex.extractContextAnchors("今天天气")
+        assertTrue("Non-function trailing word must not produce a secondary anchor", nonFunctionSecondary.isEmpty())
+    }
+
+    @Test
+    fun singleClickLearningOfLowFrequencyCharDoesNotBeatCommonChar() {
+        try {
+            PinyinEngine.updateUserWords(
+                listOf(
+                    UserWordEntity(
+                        code = "jian",
+                        word = "键",
+                        weight = 60_000,
+                        useCount = 1,
+                        lastUsedAt = 0L,
+                        isCustom = false
+                    )
+                )
+            )
+            val cands = query26("jian")
+            assertNotEquals(
+                "A single learning click on low-frequency 键 must not outrank the common 见: $cands",
+                "键",
+                cands.firstOrNull()
+            )
+        } finally {
+            PinyinEngine.updateUserWords(emptyList())
+        }
+    }
+
+    @Test
+    fun pureInitialPartialSelectionAndSymbolSlotGating() {
+        val sm = PinyinEngine.queryAll("sm", emptyMap(), PadKeySettings()).candidates
+        val smTop = sm.firstOrNull() ?: error("No candidates for 'sm'")
+        assertFalse(
+            "Top-1 for 'sm' must be a Chinese word, not a direct-symbol alias: ${sm.take(8).map { it.text }}",
+            smTop.isSymbol
+        )
+        assertTrue(
+            "'sm' must expose consumedLength=1 single chars for partial selection: ${sm.take(12).map { it.text to it.consumedLength }}",
+            sm.any { it.consumedLength == 1 && it.text.length == 1 && !it.isSymbol }
+        )
+
+        val smf = PinyinEngine.queryAll("smf", emptyMap(), PadKeySettings()).candidates
+        assertTrue(
+            "'smf' must expose consumedLength=2 prefix words: ${smf.take(16).map { it.text to it.consumedLength }}",
+            smf.any { it.consumedLength == 2 && it.text.length >= 2 && !it.isSymbol }
+        )
+        assertTrue(
+            "'smf' must expose consumedLength=1 single chars: ${smf.take(16).map { it.text to it.consumedLength }}",
+            smf.any { it.consumedLength == 1 && it.text.length == 1 && !it.isSymbol }
+        )
+    }
+    // ---------------------------------------------------------------- settings-s1: fine-grained settings
+
+    @Test
+    fun perPairFuzzyGatingDisablesOnlySelectedNasalPair() {
+        val settings = PadKeySettings(fuzzyNasal = true, fuzzyDisabledPairs = setOf("an_ang"))
+        val dan = PinyinFuzzyCorrector.expandSyllable("dan", settings).map { it.first }
+        assertFalse("Disabled an_ang pair must not produce 'dang': $dan", "dang" in dan)
+        val den = PinyinFuzzyCorrector.expandSyllable("den", settings).map { it.first }
+        assertTrue("en_eng pair must stay active: $den", "deng" in den)
+    }
+
+    @Test
+    fun typoToggleDisablesTypoCorrectionCandidates() {
+        val off = query26("zhnegde", PadKeySettings(enablePinyinTypoCorrection = false))
+        assertFalse(
+            "Typo correction disabled must not recall 真的 for 'zhnegde': ${off.take(10)}",
+            "真的" in off
+        )
+        val on = query26("zhnegde", PadKeySettings(enablePinyinTypoCorrection = true))
+        assertTrue(
+            "Typo correction enabled must recall 真的 for 'zhnegde': ${on.take(10)}",
+            "真的" in on
+        )
+    }
+
+    @Test
+    fun fuzzyPairHelperRespectsMasterToggleAndDisabledSet() {
+        val defaults = PadKeySettings()
+        assertTrue("z_zh follows the fuzzyRetroflex master toggle", defaults.isFuzzyPairEnabled("z_zh"))
+        assertFalse(
+            "z_zh must be off when the fuzzyRetroflex master toggle is off",
+            PadKeySettings(fuzzyRetroflex = false).isFuzzyPairEnabled("z_zh")
+        )
+
+        val perPair = PadKeySettings(
+            fuzzyNasal = true,
+            fuzzyInitialNLFR = true,
+            fuzzyDisabledPairs = setOf("an_ang", "f_h")
+        )
+        assertFalse("Explicitly disabled an_ang must be off", perPair.isFuzzyPairEnabled("an_ang"))
+        assertTrue("Sibling en_eng stays on", perPair.isFuzzyPairEnabled("en_eng"))
+        assertFalse("Explicitly disabled f_h must be off", perPair.isFuzzyPairEnabled("f_h"))
+        assertTrue("Sibling n_l stays on", perPair.isFuzzyPairEnabled("n_l"))
+        assertFalse("Unknown pair ids must be off", perPair.isFuzzyPairEnabled("unknown_pair"))
+    }
+
+    @Test
+    fun softLongPressDelayClampingAndHapticKindToggling() {
+        val originalDelay = AppPrefs.settings.value.softLongPressDelayMs
+        val originalKinds = AppPrefs.settings.value.disabledSoftHapticKinds
+        try {
+            AppPrefs.setSoftLongPressDelayMs(50)
+            assertEquals(
+                "Values below the minimum must clamp",
+                AppPrefs.MIN_SOFT_LONG_PRESS_DELAY_MS,
+                AppPrefs.settings.value.softLongPressDelayMs
+            )
+            AppPrefs.setSoftLongPressDelayMs(9_999)
+            assertEquals(
+                "Values above the maximum must clamp",
+                AppPrefs.MAX_SOFT_LONG_PRESS_DELAY_MS,
+                AppPrefs.settings.value.softLongPressDelayMs
+            )
+
+            AppPrefs.setDisabledSoftHapticKinds(setOf("CHAR_TAP"))
+            assertTrue("CHAR_TAP" in AppPrefs.settings.value.disabledSoftHapticKinds)
+            AppPrefs.setSoftHapticKindEnabled("LONG_PRESS_OR_FLICK", false)
+            assertTrue("LONG_PRESS_OR_FLICK" in AppPrefs.settings.value.disabledSoftHapticKinds)
+            AppPrefs.setSoftHapticKindEnabled("CHAR_TAP", true)
+            assertFalse("CHAR_TAP" in AppPrefs.settings.value.disabledSoftHapticKinds)
+        } finally {
+            AppPrefs.setSoftLongPressDelayMs(originalDelay)
+            AppPrefs.setDisabledSoftHapticKinds(originalKinds)
+        }
+    }
+
+    @Test
+    fun shuangpinCursorAlignmentAndDisplayModeToggle() {
+        // Xiaohe for "岛匿名版": d+c=dao, n+i=ni, m+k=ming, b+j=ban (8 raw keys -> 15 full-pinyin chars)
+        val raw = "dcnimkbj"
+        val scheme = ShuangpinScheme.XIAOHE
+        val decoded = ShuangpinEngine.decode(raw, scheme)
+        assertEquals("dao'ni'ming'ban", decoded.fullPinyin)
+        assertEquals("dao'ni'ming'ban", decoded.displayPinyin)
+        assertEquals("dc'ni'mk'bj", decoded.rawKeyDisplay)
+
+        // End-of-input cursor (rawCursor = 8) MUST land at the end of displayText (15), never mid-word!
+        assertEquals(
+            decoded.displayPinyin.length,
+            SmartInputHelper.mapRawCursorToDisplayIndex(
+                display = decoded.displayPinyin,
+                rawCursor = raw.length,
+                rawInput = raw,
+                shuangpinScheme = scheme,
+                shuangpinShowRawKeys = false
+            )
+        )
+        assertEquals(
+            "dao'ni'ming'ban" to "",
+            PinyinEngine.splitDisplayAtCursor(
+                raw = raw,
+                displayText = decoded.displayPinyin,
+                cursorPos = raw.length,
+                shuangpinScheme = scheme,
+                shuangpinShowRawKeys = false
+            )
+        )
+
+        // Interior cursor positions map to exact syllable/initial boundaries in full-pinyin display
+        assertEquals(0, ShuangpinEngine.mapRawCursorToDisplay(raw, 0, scheme, showRawKeys = false))
+        assertEquals(1, ShuangpinEngine.mapRawCursorToDisplay(raw, 1, scheme, showRawKeys = false)) // d|ao'ni'ming'ban
+        assertEquals(4, ShuangpinEngine.mapRawCursorToDisplay(raw, 2, scheme, showRawKeys = false)) // dao'|ni'ming'ban
+        assertEquals(7, ShuangpinEngine.mapRawCursorToDisplay(raw, 4, scheme, showRawKeys = false)) // dao'ni'|ming'ban
+        assertEquals(12, ShuangpinEngine.mapRawCursorToDisplay(raw, 6, scheme, showRawKeys = false)) // dao'ni'ming'|ban
+        assertEquals(15, ShuangpinEngine.mapRawCursorToDisplay(raw, 8, scheme, showRawKeys = false)) // dao'ni'ming'ban|
+
+        // Raw-key display mode maps pair boundaries cleanly
+        assertEquals(
+            "dc'ni'mk'bj" to "",
+            PinyinEngine.splitDisplayAtCursor(
+                raw = raw,
+                displayText = decoded.rawKeyDisplay,
+                cursorPos = raw.length,
+                shuangpinScheme = scheme,
+                shuangpinShowRawKeys = true
+            )
+        )
+        assertEquals(3, ShuangpinEngine.mapRawCursorToDisplay(raw, 2, scheme, showRawKeys = true)) // dc'|ni'mk'bj
+        assertEquals(9, ShuangpinEngine.mapRawCursorToDisplay(raw, 6, scheme, showRawKeys = true)) // dc'ni'mk'|bj
+
+        // Inverse tap-to-cursor mapping recovers raw Shuangpin boundaries cleanly
+        assertEquals(
+            0,
+            SmartInputHelper.mapTappedDisplayOffsetToRawCursor(
+                rawDisplay = decoded.displayPinyin,
+                caretDisplayOffset = 15,
+                tappedAnnotatedOffset = 0,
+                rawLength = raw.length,
+                rawInput = raw,
+                shuangpinScheme = scheme,
+                shuangpinShowRawKeys = false
+            )
+        )
+        assertEquals(
+            4,
+            SmartInputHelper.mapTappedDisplayOffsetToRawCursor(
+                rawDisplay = decoded.displayPinyin,
+                caretDisplayOffset = 15,
+                tappedAnnotatedOffset = 7, // right before "ming"
+                rawLength = raw.length,
+                rawInput = raw,
+                shuangpinScheme = scheme,
+                shuangpinShowRawKeys = false
+            )
+        )
+        assertEquals(
+            8,
+            SmartInputHelper.mapTappedDisplayOffsetToRawCursor(
+                rawDisplay = decoded.displayPinyin,
+                caretDisplayOffset = 15,
+                tappedAnnotatedOffset = 16,
+                rawLength = raw.length,
+                rawInput = raw,
+                shuangpinScheme = scheme,
+                shuangpinShowRawKeys = false
+            )
+        )
+
+        // Tab syllable jump steps cleanly by 2-key Shuangpin pairs
+        assertEquals(2, PinyinEngine.nextSyllableCursor(raw, 0, forward = true, shuangpinScheme = scheme))
+        assertEquals(4, PinyinEngine.nextSyllableCursor(raw, 2, forward = true, shuangpinScheme = scheme))
+        assertEquals(6, PinyinEngine.nextSyllableCursor(raw, 4, forward = true, shuangpinScheme = scheme))
+        assertEquals(8, PinyinEngine.nextSyllableCursor(raw, 6, forward = true, shuangpinScheme = scheme))
+        assertEquals(6, PinyinEngine.nextSyllableCursor(raw, 8, forward = false, shuangpinScheme = scheme))
+
+        // queryAll respects shuangpinDisplayRawKeys while keeping identical decoded candidates
+        val fullDisplayResult = PinyinEngine.queryAll(
+            rawInput = raw,
+            symbolUsage = emptyMap(),
+            settings = PadKeySettings(shuangpinScheme = scheme, shuangpinDisplayRawKeys = false)
+        )
+        val rawKeyDisplayResult = PinyinEngine.queryAll(
+            rawInput = raw,
+            symbolUsage = emptyMap(),
+            settings = PadKeySettings(shuangpinScheme = scheme, shuangpinDisplayRawKeys = true)
+        )
+        assertEquals("dao'ni'ming'ban", fullDisplayResult.displayInfo.displayText)
+        assertEquals("dc'ni'mk'bj", rawKeyDisplayResult.displayInfo.displayText)
+        assertEquals(
+            fullDisplayResult.candidates.map { it.text },
+            rawKeyDisplayResult.candidates.map { it.text }
+        )
+        assertTrue(
+            "Shuangpin query must produce Chinese candidates for $raw",
+            fullDisplayResult.candidates.isNotEmpty()
+        )
     }
 }

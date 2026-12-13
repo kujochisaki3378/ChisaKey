@@ -25,3 +25,9 @@ release/
 .DS_Store
 Thumbs.db
 *.log
+
+# Benchmark downloaded raw corpora, ext-dict stress packs & ephemeral run outputs
+benchmark/raw_sources/
+benchmark/ext_dicts/
+benchmark/results/
+.guh/

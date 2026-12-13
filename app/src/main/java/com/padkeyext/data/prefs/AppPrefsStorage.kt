@@ -166,6 +166,7 @@ internal object AppPrefsStorage {
             enableDynamicKeyHitAutoLearn = sp.getBoolean(KEY_ENABLE_DYNAMIC_KEY_AUTOLEARN, true),
             keyTouchOffsetJson = sp.getString(KEY_TOUCH_OFFSET_JSON, "{}") ?: "{}",
             shuangpinScheme = ShuangpinScheme.fromId(sp.getString(KEY_SHUANGPIN_SCHEME, null)),
+            shuangpinDisplayRawKeys = sp.getBoolean(KEY_SHUANGPIN_DISPLAY_RAW_KEYS, false),
             enableChineseT9 = sp.getBoolean(KEY_ENABLE_CHINESE_T9, false),
             enableNextWordPrediction = sp.getBoolean(KEY_ENABLE_NEXT_WORD_PREDICTION, true),
             enablePostDeleteCorrection = sp.getBoolean(KEY_ENABLE_POST_DELETE_CORRECTION, true),
@@ -267,7 +268,13 @@ internal object AppPrefsStorage {
                 ?.split('\u001F')
                 ?.map { it.trim() }
                 ?.filter { it.isNotEmpty() }
-                ?: emptyList()
+                ?: emptyList(),
+            fuzzyDisabledPairs = sp.getStringSet(KEY_FUZZY_DISABLED_PAIRS, emptySet())?.toSet() ?: emptySet(),
+            enablePinyinTypoCorrection = sp.getBoolean(KEY_ENABLE_PINYIN_TYPO_CORRECTION, true),
+            enableSingleCharLearning = sp.getBoolean(KEY_ENABLE_SINGLE_CHAR_LEARNING, true),
+            softLongPressDelayMs = sp.getInt(KEY_SOFT_LONG_PRESS_DELAY_MS, AppPrefs.DEFAULT_SOFT_LONG_PRESS_DELAY_MS)
+                .coerceIn(AppPrefs.MIN_SOFT_LONG_PRESS_DELAY_MS, AppPrefs.MAX_SOFT_LONG_PRESS_DELAY_MS),
+            disabledSoftHapticKinds = sp.getStringSet(KEY_DISABLED_SOFT_HAPTIC_KINDS, emptySet())?.toSet() ?: emptySet()
         )
     }
 }

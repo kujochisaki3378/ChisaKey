@@ -1,0 +1,20 @@
+{"id": "b0_001", "input": "xiaozheng", "expected": "小郑", "alternatives": ["校正", "小镇"], "category": "b0_regress", "error_type": "none", "context": ""}
+{"id": "b0_002", "input": "gaofen", "expected": "高分", "alternatives": ["高峰"], "category": "b0_regress", "error_type": "none", "context": ""}
+{"id": "b0_003", "input": "xibeimen", "expected": "西北门", "alternatives": [], "category": "b0_regress", "error_type": "none", "context": ""}
+{"id": "b0_004", "input": "meili", "expected": "美丽", "alternatives": ["魅力"], "category": "b0_regress", "error_type": "none", "context": ""}
+{"id": "b0_005", "input": "shenqi", "expected": "神奇", "alternatives": ["神器", "神气", "生气"], "category": "b0_regress", "error_type": "none", "context": ""}
+{"id": "b0_006", "input": "taoti", "expected": "套题", "alternatives": [], "category": "b0_regress", "error_type": "none", "context": ""}
+{"id": "b0_007", "input": "qingxiang", "expected": "倾向", "alternatives": ["清香"], "category": "b0_regress", "error_type": "none", "context": ""}
+{"id": "b0_008", "input": "zhemxie", "expected": "这么写", "alternatives": ["这么些"], "category": "b0_regress", "error_type": "none", "context": ""}
+{"id": "b0_009", "input": "zuot", "expected": "昨天", "alternatives": ["做题", "作图"], "category": "b0_regress", "error_type": "none", "context": ""}
+{"id": "b0_010", "input": "sm", "expected": "什么", "alternatives": ["甚么", "上面", "说明", "生命"], "category": "b0_regress", "error_type": "none", "context": ""}
+{"id": "b0_011", "input": "juanzishang", "expected": "卷子上", "alternatives": [], "category": "b0_regress", "error_type": "none", "context": ""}
+{"id": "b0_012", "input": "smfeng", "expected": "什么风", "alternatives": ["水墨风", "什么风格"], "category": "b0_regress", "error_type": "none", "context": ""}
+{"id": "b0_013", "input": "wanshangjian", "expected": "晚上见", "alternatives": ["网上见"], "category": "b0_regress", "error_type": "none", "context": ""}
+{"id": "b0_014", "input": "fuhaomianban", "expected": "符号面板", "alternatives": ["富豪面板"], "category": "b0_regress", "error_type": "none", "context": ""}
+{"id": "b0_015", "input": "jian", "expected": "见", "alternatives": ["间", "建", "件", "简", "键"], "category": "b0_regress", "error_type": "none", "context": ""}
+{"id": "b0_016", "input": "mm", "expected": "密码", "alternatives": ["妹妹", "秘密", "买卖", "慢慢"], "category": "b0_regress", "error_type": "none", "context": ""}
+{"id": "b0_017", "input": "kg", "expected": "开关", "alternatives": ["看过", "客观", "可供", "空格"], "category": "b0_regress", "error_type": "none", "context": ""}
+{"id": "b0_018", "input": "km", "expected": "科目", "alternatives": ["开门", "开幕", "昆明", "看门"], "category": "b0_regress", "error_type": "none", "context": ""}
+{"id": "b0_019", "input": "ml", "expected": "目录", "alternatives": ["魅力", "美丽", "明了", "命令"], "category": "b0_regress", "error_type": "none", "context": ""}
+{"id": "b0_020", "input": "gt", "expected": "沟通", "alternatives": ["共同", "高铁", "个体", "钢铁"], "category": "b0_regress", "error_type": "none", "context": ""}

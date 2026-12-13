@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.json.JSONArray
 import org.json.JSONObject
 
 object AppPrefs {
@@ -44,12 +45,20 @@ object AppPrefs {
     const val DEFAULT_HW_BAR_SCALE_PERCENT = 100
     const val MIN_HW_BAR_SCALE_PERCENT = 80
     const val MAX_HW_BAR_SCALE_PERCENT = 150
+    const val MIN_SOFT_LONG_PRESS_DELAY_MS = 200
+    const val MAX_SOFT_LONG_PRESS_DELAY_MS = 600
+    const val DEFAULT_SOFT_LONG_PRESS_DELAY_MS = 320
     const val CHIN_ACTION_CLIPBOARD = "clipboard"
     const val CHIN_ACTION_EMOJI = "emoji"
     const val CHIN_ACTION_SYMBOL = "symbol"
     const val CHIN_ACTION_EDIT = "edit"
     const val CHIN_ACTION_NONE = "none"
     val VALID_CHIN_ACTIONS = setOf(CHIN_ACTION_CLIPBOARD, CHIN_ACTION_EMOJI, CHIN_ACTION_SYMBOL, CHIN_ACTION_EDIT, CHIN_ACTION_NONE)
+
+    /** Pair-id groups sharing one master fuzzy toggle (settings-s1 fine-grained fuzzy gating). */
+    private val FUZZY_RETROFLEX_PAIR_IDS = setOf("z_zh", "c_ch", "s_sh")
+    private val FUZZY_NASAL_PAIR_IDS = setOf("an_ang", "en_eng", "in_ing")
+    private val FUZZY_INITIAL_PAIR_IDS = setOf("n_l", "f_h", "r_l")
 
     val DEFAULT_LANDSCAPE_PROFILE = SoftKeyboardOrientationProfile(
         splitEnabled = true,
@@ -211,6 +220,38 @@ object AppPrefs {
         updateSettings { it.copy(fuzzyInitialNLFR = enabled) }
     }
 
+    fun setFuzzyDisabledPairs(pairs: Set<String>) {
+        prefs?.edit()?.putStringSet(KEY_FUZZY_DISABLED_PAIRS, pairs)?.apply()
+        updateSettings { it.copy(fuzzyDisabledPairs = pairs) }
+    }
+
+    /**
+     * Enables/disables one fuzzy pair. Enabling also forces the pair's parent master toggle on
+     * (retroflex / nasal / initial n-l-f-h-r) so the pair can actually take effect; disabling only
+     * records the pair in [PadKeySettings.fuzzyDisabledPairs] and leaves the group toggle alone.
+     */
+    fun setFuzzyPairEnabled(pairId: String, enabled: Boolean) {
+        val cur = _settings.value
+        val updatedPairs = if (enabled) cur.fuzzyDisabledPairs - pairId else cur.fuzzyDisabledPairs + pairId
+        val forceRetroflex = enabled && pairId in FUZZY_RETROFLEX_PAIR_IDS
+        val forceNasal = enabled && pairId in FUZZY_NASAL_PAIR_IDS
+        val forceInitial = enabled && pairId in FUZZY_INITIAL_PAIR_IDS
+        prefs?.edit()
+            ?.putStringSet(KEY_FUZZY_DISABLED_PAIRS, updatedPairs)
+            ?.putBoolean(KEY_FUZZY_RETROFLEX, cur.fuzzyRetroflex || forceRetroflex)
+            ?.putBoolean(KEY_FUZZY_NASAL, cur.fuzzyNasal || forceNasal)
+            ?.putBoolean(KEY_FUZZY_NLFR, cur.fuzzyInitialNLFR || forceInitial)
+            ?.apply()
+        updateSettings {
+            it.copy(
+                fuzzyDisabledPairs = updatedPairs,
+                fuzzyRetroflex = it.fuzzyRetroflex || forceRetroflex,
+                fuzzyNasal = it.fuzzyNasal || forceNasal,
+                fuzzyInitialNLFR = it.fuzzyInitialNLFR || forceInitial
+            )
+        }
+    }
+
     fun setEnableCloudPinyin(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_CLOUD_PINYIN, enabled)?.apply()
         updateSettings { it.copy(enableCloudPinyin = enabled) }
@@ -224,6 +265,16 @@ object AppPrefs {
     fun setEnablePinyinEmoji(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_PINYIN_EMOJI, enabled)?.apply()
         updateSettings { it.copy(enablePinyinEmoji = enabled) }
+    }
+
+    fun setEnablePinyinTypoCorrection(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_ENABLE_PINYIN_TYPO_CORRECTION, enabled)?.apply()
+        updateSettings { it.copy(enablePinyinTypoCorrection = enabled) }
+    }
+
+    fun setEnableSingleCharLearning(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_ENABLE_SINGLE_CHAR_LEARNING, enabled)?.apply()
+        updateSettings { it.copy(enableSingleCharLearning = enabled) }
     }
 
     fun setAutoSwitchImeWhenNoHardwareKeyboard(enabled: Boolean) {
@@ -635,11 +686,63 @@ object AppPrefs {
     fun exportSettingsJson(
         s: PadKeySettings = _settings.value,
         selection: BackupExportSelection = BackupExportSelection()
-    ): JSONObject = AppPrefsSerialization.exportSettingsJson(s, selection)
+    ): JSONObject {
+        val obj = AppPrefsSerialization.exportSettingsJson(s, selection)
+        // settings-s1: appended here (not inside AppPrefsSerialization) so every export path that
+        // goes through AppPrefs (full backup + direct settings dump) carries these fields.
+        if (selection.includeInputPrefs) {
+            obj.put("fuzzyDisabledPairs", JSONArray(s.fuzzyDisabledPairs.sorted()))
+            obj.put("enablePinyinTypoCorrection", s.enablePinyinTypoCorrection)
+            obj.put("enableSingleCharLearning", s.enableSingleCharLearning)
+            obj.put("disabledSoftHapticKinds", JSONArray(s.disabledSoftHapticKinds.sorted()))
+        }
+        if (selection.includeSoftLayout) {
+            obj.put("softLongPressDelayMs", s.softLongPressDelayMs)
+        }
+        return obj
+    }
 
     fun importSettingsJson(obj: JSONObject) {
         val imported = AppPrefsSerialization.importSettingsJson(obj, _settings.value, prefs)
-        updateSettings { imported }
+        // settings-s1 fields are optional for backward compatibility: absent => keep current value.
+        val merged = imported.copy(
+            fuzzyDisabledPairs = obj.optJSONArray("fuzzyDisabledPairs")
+                ?.let { stringSetFromJsonArray(it) } ?: imported.fuzzyDisabledPairs,
+            enablePinyinTypoCorrection = if (obj.has("enablePinyinTypoCorrection")) {
+                obj.optBoolean("enablePinyinTypoCorrection", imported.enablePinyinTypoCorrection)
+            } else {
+                imported.enablePinyinTypoCorrection
+            },
+            enableSingleCharLearning = if (obj.has("enableSingleCharLearning")) {
+                obj.optBoolean("enableSingleCharLearning", imported.enableSingleCharLearning)
+            } else {
+                imported.enableSingleCharLearning
+            },
+            softLongPressDelayMs = if (obj.has("softLongPressDelayMs")) {
+                obj.optInt("softLongPressDelayMs", imported.softLongPressDelayMs)
+                    .coerceIn(MIN_SOFT_LONG_PRESS_DELAY_MS, MAX_SOFT_LONG_PRESS_DELAY_MS)
+            } else {
+                imported.softLongPressDelayMs
+            },
+            disabledSoftHapticKinds = obj.optJSONArray("disabledSoftHapticKinds")
+                ?.let { stringSetFromJsonArray(it) } ?: imported.disabledSoftHapticKinds
+        )
+        prefs?.edit()
+            ?.putStringSet(KEY_FUZZY_DISABLED_PAIRS, merged.fuzzyDisabledPairs)
+            ?.putBoolean(KEY_ENABLE_PINYIN_TYPO_CORRECTION, merged.enablePinyinTypoCorrection)
+            ?.putBoolean(KEY_ENABLE_SINGLE_CHAR_LEARNING, merged.enableSingleCharLearning)
+            ?.putInt(KEY_SOFT_LONG_PRESS_DELAY_MS, merged.softLongPressDelayMs)
+            ?.putStringSet(KEY_DISABLED_SOFT_HAPTIC_KINDS, merged.disabledSoftHapticKinds)
+            ?.apply()
+        updateSettings { merged }
+    }
+
+    /** Lenient reader for the optional string-set backup fields (blank entries dropped). */
+    private fun stringSetFromJsonArray(arr: JSONArray): Set<String> = buildSet {
+        for (i in 0 until arr.length()) {
+            val value = arr.optString(i).trim()
+            if (value.isNotEmpty()) add(value)
+        }
     }
 
     fun setSymbolTrackpadSameSideAsTabs(enabled: Boolean) {
@@ -696,6 +799,11 @@ object AppPrefs {
     fun setShuangpinScheme(scheme: ShuangpinScheme) {
         prefs?.edit()?.putString(KEY_SHUANGPIN_SCHEME, scheme.id)?.apply()
         updateSettings { it.copy(shuangpinScheme = scheme) }
+    }
+
+    fun setShuangpinDisplayRawKeys(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_SHUANGPIN_DISPLAY_RAW_KEYS, enabled)?.apply()
+        updateSettings { it.copy(shuangpinDisplayRawKeys = enabled) }
     }
 
     fun setEnableChineseT9(enabled: Boolean) {
@@ -1151,6 +1259,24 @@ object AppPrefs {
     fun setSoftHapticCompatChannel(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_SOFT_HAPTIC_COMPAT_CHANNEL, enabled)?.apply()
         updateSettings { it.copy(softHapticCompatChannel = enabled) }
+    }
+
+    fun setSoftLongPressDelayMs(ms: Int) {
+        val clamped = ms.coerceIn(MIN_SOFT_LONG_PRESS_DELAY_MS, MAX_SOFT_LONG_PRESS_DELAY_MS)
+        prefs?.edit()?.putInt(KEY_SOFT_LONG_PRESS_DELAY_MS, clamped)?.apply()
+        updateSettings { it.copy(softLongPressDelayMs = clamped) }
+    }
+
+    fun setDisabledSoftHapticKinds(kinds: Set<String>) {
+        prefs?.edit()?.putStringSet(KEY_DISABLED_SOFT_HAPTIC_KINDS, kinds)?.apply()
+        updateSettings { it.copy(disabledSoftHapticKinds = kinds) }
+    }
+
+    fun setSoftHapticKindEnabled(kindName: String, enabled: Boolean) {
+        val cur = _settings.value.disabledSoftHapticKinds
+        val updated = if (enabled) cur - kindName else cur + kindName
+        prefs?.edit()?.putStringSet(KEY_DISABLED_SOFT_HAPTIC_KINDS, updated)?.apply()
+        updateSettings { it.copy(disabledSoftHapticKinds = updated) }
     }
 
     fun setSplitRepeatExtraMidlineKeys(enabled: Boolean) {

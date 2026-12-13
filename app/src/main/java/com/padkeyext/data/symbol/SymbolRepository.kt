@@ -1,6 +1,7 @@
 package com.padkeyext.data.symbol
 
 import com.padkeyext.data.db.SymbolUsageEntity
+import com.padkeyext.data.pinyin.PinyinSegmenter
 
 data class SymbolEntry(
     val symbol: String,
@@ -692,10 +693,39 @@ object SymbolRepository {
         }
         if (customMatches.isNotEmpty()) return customMatches
         if (!settings.enableDirectSymbolSuggest) return emptyList()
-        val raw = englishDirectMap[clean]
-            ?: if (!englishMode) (chineseDirectMap[clean] ?: autoAllSymbolsDirectMap[clean]) else null
+        val raw = if (englishMode) {
+            // English typing keeps the original HEAD behavior: curated English alias map only
+            // (`alpha` -> `α`); auto-generated aliases must not leak into English mode.
+            englishDirectMap[clean]
+        } else {
+            // Chinese mode: short unit/measure aliases (`pm`, `cm`, `kg`, ...) must never be offered
+            // as direct symbols, otherwise they shadow real pinyin input for the same keys.
+            val safeShortAlias = clean in SAFE_SHORT_DIRECT_ALIASES
+            val englishAlias = if (safeShortAlias) null else englishDirectMap[clean]
+            val chineseAlias = chineseDirectMap[clean]
+            val autoAlias = if (safeShortAlias || !isAutoSymbolAliasEligibleInChineseMode(clean)) {
+                null
+            } else {
+                autoAllSymbolsDirectMap[clean]
+            }
+            englishAlias ?: chineseAlias ?: autoAlias
+        }
         if (raw.isNullOrEmpty()) return emptyList()
         return raw.filter { it.category !in disabledCats && it.symbol !in blocked }
+    }
+
+    /**
+     * Chinese-mode gate for [autoAllSymbolsDirectMap]: full-pinyin aliases (e.g. `sanjiao` -> `△`)
+     * are kept, but aliases that only parse as an initial/prefix shorthand (`sj`-style short codes)
+     * are skipped — those must stay in the pinyin candidate stream instead of auto-committing.
+     */
+    private fun isAutoSymbolAliasEligibleInChineseMode(clean: String): Boolean {
+        val seg = PinyinSegmenter.segment(clean)
+        if (seg.isEmpty()) return true
+        if (PinyinSegmenter.countInvalidFragments(seg) == 0) return true
+        val prefixish = PinyinSegmenter.isValidMixedSegmentation(seg) ||
+            PinyinSegmenter.isValidPrefix(seg.last())
+        return !prefixish
     }
 
     fun frecencyScore(useCount: Int, lastUsedAt: Long, now: Long): Double {

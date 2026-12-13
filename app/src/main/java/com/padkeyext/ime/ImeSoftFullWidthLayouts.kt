@@ -265,6 +265,9 @@ internal fun FullWidthAbcRows(
     val scope = rememberCoroutineScope()
     val hapticEnabled by rememberUpdatedState(LocalSoftHapticEnabled.current)
     val popupEnabled = LocalSoftKeyPopupEnabled.current
+    // Runtime soft-key long-press/flick trigger delay (PadKeySettings.softLongPressDelayMs, default 320 ms).
+    val softLongPressDelayMs = rememberSoftLongPressDelayMs()
+    val latestSoftLongPressDelayMs by rememberUpdatedState(softLongPressDelayMs)
     val flickUpPx = with(density) { 26.dp.toPx() }
 
     val row1Specs = remember {
@@ -413,7 +416,7 @@ internal fun FullWidthAbcRows(
                                 val sub = latestSubByChar[ch].orEmpty()
                                 if (latestLongPressUppercase && ch in 'a'..'z') {
                                     ptrState.longJob = scope.launch {
-                                        delay(320L)
+                                        delay(latestSoftLongPressDelayMs)
                                         if (!ptrState.altFired && !ptrState.cancelled && active[pid] === ptrState) {
                                             ptrState.altFired = true
                                             latestOnLongState(true)
@@ -423,7 +426,7 @@ internal fun FullWidthAbcRows(
                                     }
                                 } else if (latestEnableLongPress && sub.isNotEmpty()) {
                                     ptrState.longJob = scope.launch {
-                                        delay(320L)
+                                        delay(latestSoftLongPressDelayMs)
                                         if (!ptrState.altFired && !ptrState.cancelled && active[pid] === ptrState) {
                                             ptrState.altFired = true
                                             latestOnLongState(true)

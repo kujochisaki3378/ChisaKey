@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.padkeyext.data.input.SmartInputHelper
 import com.padkeyext.data.pinyin.ChemFormulaEngine
+import com.padkeyext.data.pinyin.ShuangpinScheme
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.ChineseKeyLayout
 import com.padkeyext.data.prefs.CursorGlideMode
@@ -488,11 +489,27 @@ fun ImeSoftKeyboard(
             !isSelecting2D
         if (usePinnedPinyinRow) {
             val rawDisplay = state.composingDisplay.ifEmpty { state.composingRaw }
-            val caretOffset = SmartInputHelper.mapRawCursorToDisplayIndex(rawDisplay, state.composingCursor)
-                .coerceIn(0, rawDisplay.length)
+            val effectiveSpScheme = if (state.inputLanguage == InputLanguage.CHINESE) {
+                themeSettings.shuangpinScheme
+            } else {
+                ShuangpinScheme.OFF
+            }
+            val caretOffset = SmartInputHelper.mapRawCursorToDisplayIndex(
+                display = rawDisplay,
+                rawCursor = state.composingCursor,
+                rawInput = state.composingRaw,
+                shuangpinScheme = effectiveSpScheme,
+                shuangpinShowRawKeys = themeSettings.shuangpinDisplayRawKeys
+            ).coerceIn(0, rawDisplay.length)
             val delStartRaw = (state.composingCursor - state.composingSwipeDeleteCount).coerceAtLeast(0)
             val delStartDisp = if (state.composingSwipeDeleteCount > 0) {
-                SmartInputHelper.mapRawCursorToDisplayIndex(rawDisplay, delStartRaw).coerceIn(0, caretOffset)
+                SmartInputHelper.mapRawCursorToDisplayIndex(
+                    display = rawDisplay,
+                    rawCursor = delStartRaw,
+                    rawInput = state.composingRaw,
+                    shuangpinScheme = effectiveSpScheme,
+                    shuangpinShowRawKeys = themeSettings.shuangpinDisplayRawKeys
+                ).coerceIn(0, caretOffset)
             } else -1
             var pinnedPinyinEditing by remember(state.composingRaw.isEmpty()) { mutableStateOf(false) }
             val isSwipeDelPinyin = state.composingSwipeDeleteCount > 0
@@ -532,6 +549,9 @@ fun ImeSoftKeyboard(
                     dangerBg = palette.dangerBg,
                     dangerText = palette.dangerText,
                     touchPadHorizontal = 8.dp,
+                    composingRaw = state.composingRaw,
+                    shuangpinScheme = effectiveSpScheme,
+                    shuangpinShowRawKeys = themeSettings.shuangpinDisplayRawKeys,
                     modifier = Modifier.fillMaxHeight(),
                     onSetComposingCursor = { pos ->
                         pinnedPinyinEditing = pos < state.composingRaw.length

@@ -205,11 +205,18 @@ object PinyinFuzzyCorrector {
                         }
                     }
                 }
+                // When the raw input already parses as a valid mixed initial+full form (e.g. `mming`
+                // -> `m'ming`), an adjacent-key substitution is very likely intended to keep the long
+                // form, so penalize it heavily enough that the shorter full-pinyin word can't hijack #1.
+                val subPenalty = if (baseIsValidMixed) -4.8 else -2.2
                 subResults.sortedBy { it.second }.forEach { (mutated, _) ->
-                    addCandidate(mutated, basePenalty - 2.2)
+                    addCandidate(mutated, basePenalty + subPenalty)
                 }
 
                 // 2d. Missing-vowel insertion for short vowel-less invalid fragments
+                // Same valid-mixed guard as 2b/2c: don't let an inserted-vowel short word outrank a
+                // legitimately parsed mixed long form.
+                val insertPenalty = if (baseIsValidMixed) -4.2 else -2.4
                 var pos = 0
                 for (part in baseSeg) {
                     if (!PinyinSegmenter.isValidSyllable(part) &&
@@ -226,7 +233,7 @@ object PinyinFuzzyCorrector {
                                 }
                                 val inv = PinyinSegmenter.countInvalidFragments(PinyinSegmenter.segment(inserted))
                                 if (inv < baseInvalid) {
-                                    addCandidate(inserted, basePenalty - 2.4)
+                                    addCandidate(inserted, basePenalty + insertPenalty)
                                 }
                             }
                         }
@@ -289,9 +296,9 @@ object PinyinFuzzyCorrector {
             }
         }
 
-        // Polite / frequent ni <-> nin association (你 <-> 您)
+        // Polite / frequent ni <-> nin association (你 <-> 您); explicit `nin` must never be hijacked by `ni`
         if (syl == "ni") addIfValid("nin", -0.55)
-        if (syl == "nin") addIfValid("ni", -1.35)
+        if (syl == "nin") addIfValid("ni", -3.00)
 
         // Retroflex: zh <-> z, ch <-> c, sh <-> s (calibrated so exact spelling stays #1 for common words)
         if (settings.fuzzyRetroflex) {
@@ -306,7 +313,17 @@ object PinyinFuzzyCorrector {
                     k.startsWith("s") -> "sh" + k.substring(1)
                     else -> null
                 }
-                if (swapped != null) addIfValid(swapped, p - 2.15)
+                if (swapped != null) {
+                    val pairId = when {
+                        k.startsWith("zh") || k.startsWith("z") -> "z_zh"
+                        k.startsWith("ch") || k.startsWith("c") -> "c_ch"
+                        k.startsWith("sh") || k.startsWith("s") -> "s_sh"
+                        else -> null
+                    }
+                    if (pairId != null && settings.isFuzzyPairEnabled(pairId)) {
+                        addIfValid(swapped, p - 2.15)
+                    }
+                }
             }
         }
 
@@ -323,7 +340,17 @@ object PinyinFuzzyCorrector {
                     k.endsWith("in") -> k + "g"
                     else -> null
                 }
-                if (swapped != null) addIfValid(swapped, p - 2.15)
+                if (swapped != null) {
+                    val pairId = when {
+                        k.endsWith("ang") || k.endsWith("an") -> "an_ang"
+                        k.endsWith("eng") || k.endsWith("en") -> "en_eng"
+                        k.endsWith("ing") || k.endsWith("in") -> "in_ing"
+                        else -> null
+                    }
+                    if (pairId != null && settings.isFuzzyPairEnabled(pairId)) {
+                        addIfValid(swapped, p - 2.15)
+                    }
+                }
             }
         }
 
@@ -332,14 +359,34 @@ object PinyinFuzzyCorrector {
             val baseList = map.entries.toList()
             for ((k, p) in baseList) {
                 when {
-                    k.startsWith("n") -> addIfValid("l" + k.substring(1), p - 2.15)
-                    k.startsWith("l") -> {
-                        addIfValid("n" + k.substring(1), p - 2.15)
-                        addIfValid("r" + k.substring(1), p - 2.30)
+                    k.startsWith("n") -> {
+                        if (settings.isFuzzyPairEnabled("n_l")) {
+                            addIfValid("l" + k.substring(1), p - 2.15)
+                        }
                     }
-                    k.startsWith("r") -> addIfValid("l" + k.substring(1), p - 2.30)
-                    k.startsWith("f") -> addIfValid("h" + k.substring(1), p - 2.15)
-                    k.startsWith("h") -> addIfValid("f" + k.substring(1), p - 2.15)
+                    k.startsWith("l") -> {
+                        if (settings.isFuzzyPairEnabled("n_l")) {
+                            addIfValid("n" + k.substring(1), p - 2.15)
+                        }
+                        if (settings.isFuzzyPairEnabled("r_l")) {
+                            addIfValid("r" + k.substring(1), p - 2.30)
+                        }
+                    }
+                    k.startsWith("r") -> {
+                        if (settings.isFuzzyPairEnabled("r_l")) {
+                            addIfValid("l" + k.substring(1), p - 2.30)
+                        }
+                    }
+                    k.startsWith("f") -> {
+                        if (settings.isFuzzyPairEnabled("f_h")) {
+                            addIfValid("h" + k.substring(1), p - 2.15)
+                        }
+                    }
+                    k.startsWith("h") -> {
+                        if (settings.isFuzzyPairEnabled("f_h")) {
+                            addIfValid("f" + k.substring(1), p - 2.15)
+                        }
+                    }
                 }
             }
         }
@@ -354,8 +401,8 @@ object PinyinFuzzyCorrector {
     ): List<Pair<String, Double>> {
         if (syllables.isEmpty()) return emptyList()
         val maxPenaltyCutoff = when (syllables.size) {
-            1 -> -4.60
-            else -> -6.80
+            1 -> -5.20
+            else -> -7.80
         }
         var acc = listOf("" to 0.0)
         for (syl in syllables) {

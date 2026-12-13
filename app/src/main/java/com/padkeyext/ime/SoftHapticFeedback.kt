@@ -112,6 +112,9 @@ object SoftHapticFeedback {
     fun perform(view: View, kind: SoftHapticKind) {
         val settings = AppPrefs.settings.value
         if (!settings.enableSoftHapticFeedback) return
+        // Per-kind gating: users can disable e.g. only CHAR_TAP or only the longer
+        // LONG_PRESS_OR_FLICK cue while keeping the rest (SoftHapticKind is persisted by enum name).
+        if (kind.name in settings.disabledSoftHapticKinds) return
         val strength = settings.softHapticStrength
         val useCompat = settings.softHapticCompatChannel || isVivoOriginOs
         val constant = resolveConstant(kind, strength, useCompat)

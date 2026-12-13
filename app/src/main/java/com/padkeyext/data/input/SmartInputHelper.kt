@@ -1,5 +1,8 @@
 package com.padkeyext.data.input
 
+import com.padkeyext.data.pinyin.ShuangpinEngine
+import com.padkeyext.data.pinyin.ShuangpinScheme
+
 /**
  * Pure Kotlin (JVM/desktop-portable) text editing & smart-typing utilities:
  * - Smart digit-context punctuation (e.g. 12:30, 3.14)
@@ -132,9 +135,36 @@ object SmartInputHelper {
     /**
      * Maps raw pinyin cursor index [rawCursor] (excluding visual syllable apostrophes `'`)
      * to the exact character offset inside [display] (e.g. `nin'h`).
+     *
+     * When [rawInput] is provided:
+     * - `rawCursor >= rawInput.length` always resolves cleanly to `display.length` (preventing
+     *   end-of-input carets from landing mid-string when display length differs from raw length,
+     *   such as in Shuangpin or T9).
+     * - Active Shuangpin schemes map interior cursor positions via exact per-pair spans.
      */
-    fun mapRawCursorToDisplayIndex(display: String, rawCursor: Int): Int {
+    fun mapRawCursorToDisplayIndex(
+        display: String,
+        rawCursor: Int,
+        rawInput: String = "",
+        shuangpinScheme: ShuangpinScheme = ShuangpinScheme.OFF,
+        shuangpinShowRawKeys: Boolean = false
+    ): Int {
         if (display.isEmpty() || rawCursor <= 0) return 0
+        if (rawInput.isNotEmpty()) {
+            if (rawCursor >= rawInput.length) return display.length
+            if (shuangpinScheme != ShuangpinScheme.OFF && display != rawInput) {
+                val expected = ShuangpinEngine.decode(rawInput, shuangpinScheme)
+                val targetDisplay = if (shuangpinShowRawKeys) expected.rawKeyDisplay else expected.displayPinyin
+                if (display == targetDisplay) {
+                    return ShuangpinEngine.mapRawCursorToDisplay(
+                        rawInput = rawInput,
+                        rawCursor = rawCursor,
+                        scheme = shuangpinScheme,
+                        showRawKeys = shuangpinShowRawKeys
+                    ).coerceIn(0, display.length)
+                }
+            }
+        }
         var seen = 0
         for (i in display.indices) {
             if (display[i] == '\'') continue
@@ -153,13 +183,28 @@ object SmartInputHelper {
         rawDisplay: String,
         caretDisplayOffset: Int,
         tappedAnnotatedOffset: Int,
-        rawLength: Int
+        rawLength: Int,
+        rawInput: String = "",
+        shuangpinScheme: ShuangpinScheme = ShuangpinScheme.OFF,
+        shuangpinShowRawKeys: Boolean = false
     ): Int {
         if (rawLength <= 0 || rawDisplay.isEmpty()) return 0
         val adjustedDisplayOffset = if (caretDisplayOffset >= 0 && tappedAnnotatedOffset > caretDisplayOffset) {
             (tappedAnnotatedOffset - 1).coerceIn(0, rawDisplay.length)
         } else {
             tappedAnnotatedOffset.coerceIn(0, rawDisplay.length)
+        }
+        if (rawInput.isNotEmpty() && shuangpinScheme != ShuangpinScheme.OFF && rawDisplay != rawInput) {
+            val expected = ShuangpinEngine.decode(rawInput, shuangpinScheme)
+            val targetDisplay = if (shuangpinShowRawKeys) expected.rawKeyDisplay else expected.displayPinyin
+            if (rawDisplay == targetDisplay) {
+                return ShuangpinEngine.mapDisplayOffsetToRawCursor(
+                    rawInput = rawInput,
+                    displayOffset = adjustedDisplayOffset,
+                    scheme = shuangpinScheme,
+                    showRawKeys = shuangpinShowRawKeys
+                ).coerceIn(0, rawLength)
+            }
         }
         var rawIdx = 0
         for (i in 0 until adjustedDisplayOffset) {

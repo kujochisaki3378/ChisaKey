@@ -115,6 +115,7 @@ internal object AppPrefsSerialization {
             put("enableDynamicKeyHitTarget", s.enableDynamicKeyHitTarget)
             put("enableDynamicKeyHitAutoLearn", s.enableDynamicKeyHitAutoLearn)
             put("shuangpinScheme", s.shuangpinScheme.id)
+            put("shuangpinDisplayRawKeys", s.shuangpinDisplayRawKeys)
             put("enableNextWordPrediction", s.enableNextWordPrediction)
             put("enablePostDeleteCorrection", s.enablePostDeleteCorrection)
             put("syncSoftHwInputSettings", s.syncSoftHwInputSettings)
@@ -298,6 +299,7 @@ internal object AppPrefsSerialization {
                 cur.keyTouchOffsetJson
             ),
             shuangpinScheme = ShuangpinScheme.fromId(obj.optString("shuangpinScheme", cur.shuangpinScheme.id)),
+            shuangpinDisplayRawKeys = obj.optBoolean("shuangpinDisplayRawKeys", cur.shuangpinDisplayRawKeys),
             enableChineseT9 = obj.optBoolean("enableChineseT9", cur.enableChineseT9),
             enableNextWordPrediction = obj.optBoolean("enableNextWordPrediction", cur.enableNextWordPrediction),
             enablePostDeleteCorrection = obj.optBoolean("enablePostDeleteCorrection", cur.enablePostDeleteCorrection),
@@ -480,6 +482,7 @@ internal object AppPrefsSerialization {
             putBoolean(KEY_ENABLE_DYNAMIC_KEY_AUTOLEARN, updated.enableDynamicKeyHitAutoLearn)
             putString(KEY_TOUCH_OFFSET_JSON, updated.keyTouchOffsetJson)
             putString(KEY_SHUANGPIN_SCHEME, updated.shuangpinScheme.id)
+            putBoolean(KEY_SHUANGPIN_DISPLAY_RAW_KEYS, updated.shuangpinDisplayRawKeys)
             putBoolean(KEY_ENABLE_CHINESE_T9, updated.enableChineseT9)
             putBoolean(KEY_ENABLE_NEXT_WORD_PREDICTION, updated.enableNextWordPrediction)
             putBoolean(KEY_ENABLE_POST_DELETE_CORRECTION, updated.enablePostDeleteCorrection)

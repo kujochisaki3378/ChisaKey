@@ -287,6 +287,7 @@ data class PadKeySettings(
     val keyTouchOffsetJson: String = "{}",
     // v1.4.0: Shuangpin, T9 Chinese 9-key, offline next-word prediction & post-delete correction
     val shuangpinScheme: ShuangpinScheme = ShuangpinScheme.OFF,
+    val shuangpinDisplayRawKeys: Boolean = false,
     val enableChineseT9: Boolean = false,
     val enableNextWordPrediction: Boolean = true,
     val enablePostDeleteCorrection: Boolean = true,
@@ -341,7 +342,14 @@ data class PadKeySettings(
     val customNextWordRules: Map<String, List<String>> = emptyMap(),
     // v1.7.1 Batch 3: Person-name candidate filter & custom person names
     val hidePersonNameCandidates: Boolean = false,
-    val customPersonNames: List<String> = emptyList()
+    val customPersonNames: List<String> = emptyList(),
+    // settings-s1: per-pair fuzzy gating, pinyin typo correction, single-char learning,
+    // soft-keyboard long-press delay and per-kind haptic muting
+    val fuzzyDisabledPairs: Set<String> = emptySet(),
+    val enablePinyinTypoCorrection: Boolean = true,
+    val enableSingleCharLearning: Boolean = true,
+    val softLongPressDelayMs: Int = AppPrefs.DEFAULT_SOFT_LONG_PRESS_DELAY_MS,
+    val disabledSoftHapticKinds: Set<String> = emptySet()
 ) : ThemeSettingsSource {
     fun effectiveNextWordPrediction(isSoft: Boolean): Boolean =
         if (syncSoftHwInputSettings || isSoft) enableNextWordPrediction else hwNextWordPrediction
@@ -362,6 +370,20 @@ data class PadKeySettings(
 
     fun softProfile(isLandscape: Boolean): SoftKeyboardOrientationProfile =
         if (isLandscape) landscapeSoftProfile else portraitSoftProfile
+
+    /**
+     * Fine-grained fuzzy-pair gate: a pair is active only when its master group toggle is on and the
+     * pair itself was not explicitly disabled via [fuzzyDisabledPairs]. Unknown ids are always off.
+     */
+    fun isFuzzyPairEnabled(pairId: String): Boolean {
+        if (pairId in fuzzyDisabledPairs) return false
+        return when (pairId) {
+            "z_zh", "c_ch", "s_sh" -> fuzzyRetroflex
+            "an_ang", "en_eng", "in_ing" -> fuzzyNasal
+            "n_l", "f_h", "r_l" -> fuzzyInitialNLFR
+            else -> false
+        }
+    }
 
     // Convenience accessors mapped to landscape profile for legacy call sites
     val softKeyboardSplitLandscape: Boolean get() = landscapeSoftProfile.splitEnabled
@@ -448,7 +470,9 @@ data class SoftKeyboardSettingsSlice(
     val compactLeftSymbolRail: Boolean,
     val enableSpatialTouchGuard: Boolean,
     val softLetterLongPressMode: SoftLetterLongPressMode,
-    val softPinnedPinyinRow: Boolean
+    val softPinnedPinyinRow: Boolean,
+    val shuangpinScheme: ShuangpinScheme = ShuangpinScheme.OFF,
+    val shuangpinDisplayRawKeys: Boolean = false
 ) : ThemeSettingsSource {
     fun softProfile(isLandscape: Boolean): SoftKeyboardOrientationProfile =
         if (isLandscape) landscapeSoftProfile else portraitSoftProfile
@@ -546,7 +570,9 @@ fun PadKeySettings.toSoftKeyboardSlice(): SoftKeyboardSettingsSlice = SoftKeyboa
     compactLeftSymbolRail = compactLeftSymbolRail,
     enableSpatialTouchGuard = enableSpatialTouchGuard,
     softLetterLongPressMode = softLetterLongPressMode,
-    softPinnedPinyinRow = softPinnedPinyinRow
+    softPinnedPinyinRow = softPinnedPinyinRow,
+    shuangpinScheme = shuangpinScheme,
+    shuangpinDisplayRawKeys = shuangpinDisplayRawKeys
 )
 
 fun PadKeySettings.toOverlayPanelSlice(): OverlayPanelSettingsSlice = OverlayPanelSettingsSlice(

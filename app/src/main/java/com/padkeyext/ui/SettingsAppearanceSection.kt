@@ -34,7 +34,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -59,7 +58,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.padkeyext.R
 import com.padkeyext.data.prefs.AppPrefs
@@ -238,16 +236,8 @@ fun SettingsAppearanceSection(
                 editingChannel = editingChannel, onEditingChannelChange = { editingChannel = it },
                 currentChannelColor = { channel -> currentChannelColor(channel) }, sectionAnchors = sectionAnchors
             )
-            AppearanceLayoutCard(
-                settings = settings, editingLandscape = editingLandscape, onEditingLandscapeChange = { editingLandscape = it },
-                previewMode = previewMode, onPreviewModeChange = { previewMode = it },
-                activeProfile = activeProfile, kbModeForProfile = { prof -> kbModeForProfile(prof) }, sectionAnchors = sectionAnchors
-            )
-            AppearanceSymbolCard(
-                settings = settings, previewMode = previewMode, onPreviewModeChange = { previewMode = it },
-                editingLandscape = editingLandscape, onEditingLandscapeChange = { editingLandscape = it },
-                activeProfile = activeProfile, sectionAnchors = sectionAnchors
-            )
+            AppearanceDetailStyleCard(settings = settings)
+
             AppearanceClipboardCard(
                 settings = settings, previewMode = previewMode, onPreviewModeChange = { previewMode = it },
                 editingLandscape = editingLandscape, onEditingLandscapeChange = { editingLandscape = it },
@@ -858,465 +848,33 @@ private fun AppearanceColorPicker(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AppearanceLayoutCard(
-    settings: PadKeySettings,
-    editingLandscape: Boolean,
-    onEditingLandscapeChange: (Boolean) -> Unit,
-    previewMode: PreviewLayoutMode,
-    onPreviewModeChange: (PreviewLayoutMode) -> Unit,
-    activeProfile: SoftKeyboardOrientationProfile,
-    kbModeForProfile: (SoftKeyboardOrientationProfile) -> PreviewLayoutMode,
-    sectionAnchors: SnapshotStateMap<String, Int>
-) {
+private fun AppearanceDetailStyleCard(settings: PadKeySettings) {
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .onGloballyPositioned { sectionAnchors["SOFT_KB"] = it.positionInParent().y.toInt() },
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
-    ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = "软键盘尺寸与布局（横屏 / 竖屏独立配置）",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "横屏与竖屏各自保存分体、宽度、高度、符号区与悬浮状态，旋转屏幕时自动无缝切换",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                FilterChip(
-                    selected = editingLandscape,
-                    onClick = {
-                        onEditingLandscapeChange(true)
-                        onPreviewModeChange(kbModeForProfile(settings.softProfile(true)))
-                    },
-                    label = { Text("当前编辑：横屏软键盘") }
-                )
-                FilterChip(
-                    selected = !editingLandscape,
-                    onClick = {
-                        onEditingLandscapeChange(false)
-                        onPreviewModeChange(kbModeForProfile(settings.softProfile(false)))
-                    },
-                    label = { Text("当前编辑：竖屏软键盘") }
-                )
-                TextButton(
-                    onClick = {
-                        val defaults = if (editingLandscape) AppPrefs.DEFAULT_LANDSCAPE_PROFILE else AppPrefs.DEFAULT_PORTRAIT_PROFILE
-                        AppPrefs.setSoftSplitEnabled(editingLandscape, defaults.splitEnabled)
-                        AppPrefs.setSoftSplitHalfPercent(editingLandscape, defaults.splitHalfPercent)
-                        AppPrefs.setSoftHeightLevel(editingLandscape, defaults.heightLevel)
-                        AppPrefs.setSoftNumpadLeft(editingLandscape, defaults.numpadLeft)
-                        AppPrefs.setSoftFloating(editingLandscape, defaults.floating)
-                        AppPrefs.setSoftFloatingAlign(editingLandscape, defaults.floatingAlign)
-                        AppPrefs.setSymbolTrackpadReleaseToCommit(editingLandscape, defaults.symbolTrackpadReleaseToCommit)
-                        AppPrefs.setSymbolTrackpadOnLeft(editingLandscape, defaults.symbolTrackpadOnLeft)
-                        AppPrefs.setSymbolSidebarWidthDp(editingLandscape, defaults.symbolSidebarWidthDp)
-                        AppPrefs.setSymbolTrackpadWidthDp(editingLandscape, defaults.symbolTrackpadWidthDp)
-                        onPreviewModeChange(kbModeForProfile(defaults))
-                    }
-                ) {
-                    Text(if (editingLandscape) "恢复横屏默认" else "恢复竖屏默认")
-                }
-            }
-
-            SettingSwitchRow(
-                title = if (editingLandscape) "横屏分体拇指软键盘（双侧 T/Y/G/V/B）" else "竖屏分体拇指软键盘（大屏竖屏可用）",
-                subtitle = "也可随时在软键盘顶栏一键切换合拢/分体，仅影响当前方向配置",
-                checked = activeProfile.splitEnabled,
-                onCheckedChange = { enabled ->
-                    AppPrefs.setSoftSplitEnabled(editingLandscape, enabled)
-                    onPreviewModeChange(if (enabled && !activeProfile.floating) PreviewLayoutMode.SPLIT_ABC else PreviewLayoutMode.FULL)
-                }
-            )
-
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "${if (editingLandscape) "横屏" else "竖屏"}分体单侧宽度",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = "${activeProfile.splitHalfPercent}%（越小大拇指越轻松）",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                Slider(
-                    value = activeProfile.splitHalfPercent.toFloat(),
-                    onValueChange = {
-                        AppPrefs.setSoftSplitHalfPercent(editingLandscape, it.toInt())
-                        if (previewMode != PreviewLayoutMode.SPLIT_ABC && previewMode != PreviewLayoutMode.SPLIT_123) {
-                            onPreviewModeChange(PreviewLayoutMode.SPLIT_ABC)
-                        }
-                    },
-                    valueRange = AppPrefs.MIN_SPLIT_HALF_PERCENT.toFloat()..AppPrefs.MAX_SPLIT_HALF_PERCENT.toFloat(),
-                    steps = AppPrefs.MAX_SPLIT_HALF_PERCENT - AppPrefs.MIN_SPLIT_HALF_PERCENT - 1
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text("${if (editingLandscape) "横屏" else "竖屏"}按键高度档位", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                    Text("兼顾视野与手指点击面积", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0 to "紧凑", 1 to "标准", 2 to "舒适").forEach { (lvl, label) ->
-                        FilterChip(
-                            selected = activeProfile.heightLevel == lvl,
-                            onClick = {
-                                AppPrefs.setSoftHeightLevel(editingLandscape, lvl)
-                                if (previewMode == PreviewLayoutMode.CLIPBOARD || previewMode == PreviewLayoutMode.SYMBOL) {
-                                    onPreviewModeChange(kbModeForProfile(activeProfile))
-                                }
-                            },
-                            label = { Text(label) }
-                        )
-                    }
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onGloballyPositioned { coords ->
-                        val softKbY = sectionAnchors["SOFT_KB"] ?: 0
-                        sectionAnchors["NUMPAD_123"] = softKbY + coords.positionInParent().y.toInt()
-                    }
-            ) {
-                SettingSwitchRow(
-                    title = "123 数字符号页九宫格靠左",
-                    subtitle = "开启后左侧为九宫格数字、右侧为三语同步标点；123 顶栏亦可随时一键换边",
-                    checked = activeProfile.numpadLeft,
-                    onCheckedChange = {
-                        AppPrefs.setSoftNumpadLeft(editingLandscape, it)
-                        onPreviewModeChange(PreviewLayoutMode.SPLIT_123)
-                    }
-                )
-            }
-
-            SettingSwitchRow(
-                title = "单手悬浮迷你软键盘模式",
-                subtitle = "缩成紧凑浮窗，可按住顶栏 ⋮⋮ 自由 2D 拖动；横竖屏独立记录",
-                checked = activeProfile.floating,
-                onCheckedChange = {
-                    AppPrefs.setSoftFloating(editingLandscape, it)
-                    onPreviewModeChange(if (it) PreviewLayoutMode.FULL else kbModeForProfile(activeProfile))
-                }
-            )
-
-            if (activeProfile.floating) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("悬浮键盘默认停靠位置", style = MaterialTheme.typography.bodyMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(0 to "靠左", 1 to "居中", 2 to "靠右").forEach { (align, label) ->
-                            FilterChip(
-                                selected = activeProfile.floatingAlign == align,
-                                onClick = {
-                                    AppPrefs.setSoftFloatingAlign(editingLandscape, align)
-                                    onPreviewModeChange(PreviewLayoutMode.FULL)
-                                },
-                                label = { Text(label) }
-                            )
-                        }
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("悬浮键盘宽度档位", style = MaterialTheme.typography.bodyMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(0 to "小", 1 to "中", 2 to "大").forEach { (lvl, label) ->
-                            FilterChip(
-                                selected = settings.softFloatingWidthLevel == lvl,
-                                onClick = {
-                                    AppPrefs.setSoftFloatingWidthLevel(lvl)
-                                    onPreviewModeChange(PreviewLayoutMode.FULL)
-                                },
-                                label = { Text(label) }
-                            )
-                        }
-                    }
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("悬浮键盘背景不透明度", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = "${settings.softFloatingOpacityPercent}%",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    Slider(
-                        value = settings.softFloatingOpacityPercent.toFloat(),
-                        onValueChange = {
-                            AppPrefs.setSoftFloatingOpacityPercent(it.toInt())
-                            onPreviewModeChange(PreviewLayoutMode.FULL)
-                        },
-                        valueRange = AppPrefs.MIN_FLOATING_OPACITY_PERCENT.toFloat()..AppPrefs.MAX_FLOATING_OPACITY_PERCENT.toFloat()
-                    )
-                }
-            }
-
-            HorizontalDivider()
-
-            SettingSwitchRow(
-                title = "软键盘按键震动反馈",
-                subtitle = "关闭后夜间打字保持静音无震动",
-                checked = settings.enableSoftHapticFeedback,
-                onCheckedChange = { AppPrefs.setEnableSoftHapticFeedback(it) }
-            )
-
-            SettingSwitchRow(
-                title = "按键按压放大弹泡提示",
-                subtitle = "按下字符键时上方浮现醒目字母弹泡，提升分体盲打命中感",
-                checked = settings.enableSoftKeyPopup,
-                onCheckedChange = {
-                    AppPrefs.setEnableSoftKeyPopup(it)
-                    if (previewMode == PreviewLayoutMode.CLIPBOARD || previewMode == PreviewLayoutMode.SYMBOL) {
-                        onPreviewModeChange(kbModeForProfile(activeProfile))
-                    }
-                }
-            )
-
-            HorizontalDivider()
-
-            SettingSwitchRow(
-                title = "键盘底部抬高栏（含切换输入法 / 快捷功能）",
-                subtitle = "在最底行按键下方留出舒适抬高条，远离屏幕底边和手势条（分体与合拢均生效）",
-                checked = settings.softKeyboardBottomChinEnabled,
-                onCheckedChange = {
-                    AppPrefs.setSoftKeyboardBottomChinEnabled(it)
-                    if (previewMode == PreviewLayoutMode.SYMBOL) {
-                        onPreviewModeChange(kbModeForProfile(activeProfile))
-                    }
-                }
-            )
-
-            if (settings.softKeyboardBottomChinEnabled) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("底部抬高栏高度", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = "${settings.softKeyboardBottomChinHeightDp} dp",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    Slider(
-                        value = settings.softKeyboardBottomChinHeightDp.toFloat(),
-                        onValueChange = {
-                            AppPrefs.setSoftKeyboardBottomChinHeightDp(it.toInt())
-                            if (previewMode == PreviewLayoutMode.SYMBOL) {
-                                onPreviewModeChange(kbModeForProfile(activeProfile))
-                            }
-                        },
-                        valueRange = AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP.toFloat()..AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP.toFloat()
-                    )
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("底栏右下角快捷功能", style = MaterialTheme.typography.bodyMedium)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        listOf(
-                            AppPrefs.CHIN_ACTION_CLIPBOARD to "剪贴板",
-                            AppPrefs.CHIN_ACTION_EMOJI to "表情",
-                            AppPrefs.CHIN_ACTION_SYMBOL to "符号",
-                            AppPrefs.CHIN_ACTION_EDIT to "编辑",
-                            AppPrefs.CHIN_ACTION_NONE to "隐藏"
-                        ).forEach { (id, label) ->
-                            FilterChip(
-                                selected = settings.softBottomChinRightAction == id,
-                                onClick = {
-                                    AppPrefs.setSoftBottomChinRightAction(id)
-                                    if (previewMode == PreviewLayoutMode.SYMBOL) {
-                                        onPreviewModeChange(kbModeForProfile(activeProfile))
-                                    }
-                                },
-                                label = { Text(label) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun AppearanceSymbolCard(
-    settings: PadKeySettings,
-    previewMode: PreviewLayoutMode,
-    onPreviewModeChange: (PreviewLayoutMode) -> Unit,
-    editingLandscape: Boolean,
-    onEditingLandscapeChange: (Boolean) -> Unit,
-    activeProfile: SoftKeyboardOrientationProfile,
-    sectionAnchors: SnapshotStateMap<String, Int>
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .onGloballyPositioned { sectionAnchors["SYMBOL"] = it.positionInParent().y.toInt() },
+        modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
     ) {
         Column(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "符号面板与 2D 拇指触控区",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                TextButton(onClick = { onPreviewModeChange(PreviewLayoutMode.SYMBOL) }) {
-                    Text("预览符号面板")
-                }
-            }
-
-            SettingSwitchRow(
-                title = "符号触控区：松手即上屏（关闭则为滑停+轻点上屏）",
-                subtitle = "开启：小框内滑选并松手直接输出（上拖到取消条可撤回）；关闭：滑停后轻点或点「上屏」输出",
-                checked = activeProfile.symbolTrackpadReleaseToCommit,
-                onCheckedChange = {
-                    AppPrefs.setSymbolTrackpadReleaseToCommit(editingLandscape, it)
-                    onPreviewModeChange(PreviewLayoutMode.SYMBOL)
-                }
+            Text(
+                text = "细节样式",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
             )
-
             SettingSwitchRow(
-                title = "符号面板：拇指触控区与分类栏同侧并排",
-                subtitle = "开启：[分类 | 微触控 | 网格]（同侧单手操作）；关闭：分类与微触控分置两侧",
-                checked = settings.symbolTrackpadSameSideAsTabs,
-                onCheckedChange = {
-                    AppPrefs.setSymbolTrackpadSameSideAsTabs(it)
-                    onPreviewModeChange(PreviewLayoutMode.SYMBOL)
-                }
+                title = "拼音候选条：拼音单独顶出一行",
+                subtitle = "保留现有外观，开启后在候选条上方独立占一行显示拼音，绝不遮挡上方输入框",
+                checked = settings.softPinnedPinyinRow,
+                onCheckedChange = { AppPrefs.setSoftPinnedPinyinRow(it) }
             )
-
             SettingSwitchRow(
-                title = "符号面板：拇指触控区靠左（同侧或对侧均生效）",
-                subtitle = "控制触控区位于左侧或右侧；开启同侧模式时分类栏随触控区一起靠左/靠右",
-                checked = activeProfile.symbolTrackpadOnLeft,
-                onCheckedChange = {
-                    AppPrefs.setSymbolTrackpadOnLeft(editingLandscape, it)
-                    onPreviewModeChange(PreviewLayoutMode.SYMBOL)
-                }
+                title = "空格键显示极简图形",
+                subtitle = "开启时显示极简空格槽线条，关闭则显示「空格 / space」文字",
+                checked = settings.softSpacebarGraphic,
+                onCheckedChange = { AppPrefs.setSoftSpacebarGraphic(it) }
             )
-
-            SettingSwitchRow(
-                title = "手机窄屏显示符号微触控区",
-                subtitle = "默认关闭以释放手机全宽大符号网格；如需在手机上使用微触控可手动开启",
-                checked = settings.symbolShowTrackpadOnPhone,
-                onCheckedChange = {
-                    AppPrefs.setSymbolShowTrackpadOnPhone(it)
-                    onEditingLandscapeChange(false)
-                    onPreviewModeChange(PreviewLayoutMode.SYMBOL)
-                }
-            )
-
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "${if (editingLandscape) "横屏" else "竖屏"}符号分类选项卡宽度",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = "${activeProfile.symbolSidebarWidthDp} dp",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                Slider(
-                    value = activeProfile.symbolSidebarWidthDp.toFloat(),
-                    onValueChange = {
-                        AppPrefs.setSymbolSidebarWidthDp(editingLandscape, it.toInt())
-                        onPreviewModeChange(PreviewLayoutMode.SYMBOL)
-                    },
-                    valueRange = AppPrefs.MIN_SYMBOL_SIDEBAR_WIDTH_DP.toFloat()..AppPrefs.MAX_SYMBOL_SIDEBAR_WIDTH_DP.toFloat()
-                )
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "${if (editingLandscape) "横屏" else "竖屏"}符号拇指触控区宽度",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = "${activeProfile.symbolTrackpadWidthDp} dp",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                Slider(
-                    value = activeProfile.symbolTrackpadWidthDp.toFloat(),
-                    onValueChange = {
-                        AppPrefs.setSymbolTrackpadWidthDp(editingLandscape, it.toInt())
-                        onPreviewModeChange(PreviewLayoutMode.SYMBOL)
-                    },
-                    valueRange = AppPrefs.MIN_SYMBOL_TRACKPAD_WIDTH_DP.toFloat()..AppPrefs.MAX_SYMBOL_TRACKPAD_WIDTH_DP.toFloat()
-                )
-            }
         }
     }
 }

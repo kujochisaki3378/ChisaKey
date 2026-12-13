@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.sp
 import com.padkeyext.data.japanese.RomajiConverter
 import com.padkeyext.data.pinyin.ImeCandidate
 import com.padkeyext.data.pinyin.PinyinEngine
+import com.padkeyext.data.pinyin.ShuangpinScheme
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.CandidatePositionMode
 import com.padkeyext.data.prefs.InputLanguage
@@ -589,6 +590,11 @@ fun ComposingCandidateBar(
                     }
 
                     val rawDisplay = state.composingDisplay.ifEmpty { state.composingRaw }
+                    val effectiveSpScheme = if (state.inputLanguage == InputLanguage.CHINESE) {
+                        themeSettings.shuangpinScheme
+                    } else {
+                        ShuangpinScheme.OFF
+                    }
                     val (beforeCursor, afterCursor) = if (
                         state.inputLanguage == InputLanguage.JAPANESE &&
                         state.composingCursor < state.composingRaw.length
@@ -600,7 +606,9 @@ fun ComposingCandidateBar(
                         PinyinEngine.splitDisplayAtCursor(
                             raw = state.composingRaw,
                             displayText = rawDisplay,
-                            cursorPos = state.composingCursor
+                            cursorPos = state.composingCursor,
+                            shuangpinScheme = effectiveSpScheme,
+                            shuangpinShowRawKeys = themeSettings.shuangpinDisplayRawKeys
                         )
                     }
                     val primaryColor = palette.enterBg
@@ -630,7 +638,7 @@ fun ComposingCandidateBar(
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
                             .padding(horizontal = 2.dp, vertical = 1.dp)
-                            .pointerInput(rawDisplay, beforeCursor.length, hasInlineCaret, state.composingRaw.length) {
+                            .pointerInput(rawDisplay, beforeCursor.length, hasInlineCaret, state.composingRaw, effectiveSpScheme, themeSettings.shuangpinDisplayRawKeys) {
                                 detectTapGestures { pos ->
                                     val layout = composingTextLayout ?: return@detectTapGestures
                                     val tappedOffset = layout.getOffsetForPosition(pos)
@@ -639,7 +647,10 @@ fun ComposingCandidateBar(
                                         rawDisplay = rawDisplay,
                                         caretDisplayOffset = caretIdx,
                                         tappedAnnotatedOffset = tappedOffset,
-                                        rawLength = state.composingRaw.length
+                                        rawLength = state.composingRaw.length,
+                                        rawInput = state.composingRaw,
+                                        shuangpinScheme = effectiveSpScheme,
+                                        shuangpinShowRawKeys = themeSettings.shuangpinDisplayRawKeys
                                     )
                                     onSetComposingCursor(targetRawCursor)
                                 }

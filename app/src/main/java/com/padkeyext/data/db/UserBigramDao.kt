@@ -18,4 +18,7 @@ interface UserBigramDao {
 
     @Query("DELETE FROM user_bigrams WHERE id NOT IN (SELECT id FROM user_bigrams ORDER BY lastUsedAt DESC LIMIT 512)")
     suspend fun trimToLimit()
+
+    @Query("DELETE FROM user_bigrams")
+    suspend fun clearAll()
 }

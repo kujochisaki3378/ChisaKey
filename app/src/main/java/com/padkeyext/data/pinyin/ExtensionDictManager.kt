@@ -277,7 +277,7 @@ object ExtensionDictManager {
             var count = 0
             if (exists) {
                 if (isEnabled && totalWords < MAX_ACTIVE_WORDS) {
-                    count = ingestTsvFile(file, defaultWeight = 5000)
+                    count = ingestTsvFile(file, defaultWeight = 400)
                     totalWords += count
                 } else {
                     count = countLinesFast(file)
@@ -289,7 +289,7 @@ object ExtensionDictManager {
         // Also load any custom imported local .dict.yaml / .scel packs saved as `local_custom.tsv`
         val customFile = File(dir, "local_custom.tsv")
         if (customFile.exists() && customFile.length() > 0L && totalWords < MAX_ACTIVE_WORDS) {
-            totalWords += ingestTsvFile(customFile, defaultWeight = 8000)
+            totalWords += ingestTsvFile(customFile, defaultWeight = 600)
         }
 
         // Sort buckets by weight DESC
@@ -316,6 +316,25 @@ object ExtensionDictManager {
         }
         val cur = AppPrefs.settings.value.enabledExtDictPacks
         if (packId in cur) AppPrefs.setEnabledExtDictPacks(cur - packId)
+        reloadEnabledPacksFromDisk()
+    }
+
+    /**
+     * Fast line count of the imported local custom dictionary (`local_custom.tsv`); 0 when absent.
+     */
+    fun localCustomWordCount(): Int {
+        val dir = appDir ?: return 0
+        val file = File(dir, "local_custom.tsv")
+        if (!file.exists() || file.length() <= 0L) return 0
+        return countLinesFast(file)
+    }
+
+    /** Deletes the imported local custom dictionary (`local_custom.tsv`) and reloads enabled packs. */
+    fun clearLocalCustomDict() {
+        val dir = appDir ?: return
+        synchronized(reloadLock) {
+            File(dir, "local_custom.tsv").delete()
+        }
         reloadEnabledPacksFromDisk()
     }
 
@@ -599,13 +618,13 @@ object ExtensionDictManager {
 
             var pinyinCode = ""
             var abbrCode = ""
-            var weight = 15_000
+            var weight = 400
 
             if (parts.size >= 2) {
                 val col1 = parts[1].trim()
                 val col1Digits = col1.toIntOrNull()
                 if (col1Digits != null) {
-                    weight = col1Digits.coerceIn(100, 500_000)
+                    weight = col1Digits.coerceIn(1, 500_000)
                 } else {
                     val syls = parseNormalizedSyllables(col1)
                     if (syls.isNotEmpty()) {
@@ -615,7 +634,7 @@ object ExtensionDictManager {
                         }
                     }
                     if (parts.size >= 3) {
-                        weight = parts[2].trim().replace("%", "").toIntOrNull()?.coerceIn(100, 500_000) ?: 15_000
+                        weight = parts[2].trim().replace("%", "").toIntOrNull()?.coerceIn(1, 500_000) ?: 400
                     }
                 }
             }
@@ -637,6 +656,18 @@ object ExtensionDictManager {
                 }
             }
         }
+    }
+
+    /**
+     * Tier-3 extension-dict weight normalization: raw Rime pack weights (up to 500K, and up to 15K
+     * for weightless rows) would otherwise outrank the whole base 45万-word dictionary, so cap them
+     * by word length — 1-2 chars ~500, 3 chars ~3.5K, longer phrases ~6K. Ext packs stay a *bonus*
+     * tier that can top up candidates without hijacking the base dict's #1.
+     */
+    fun normalizedExtWeight(word: String, rawWeight: Int): Int = when {
+        word.length <= 2 -> rawWeight.coerceIn(1, 500)
+        word.length == 3 -> rawWeight.coerceIn(1, 3_500)
+        else -> rawWeight.coerceIn(1, 6_000)
     }
 
     private fun normalizeSingleSyllable(raw: String): String {

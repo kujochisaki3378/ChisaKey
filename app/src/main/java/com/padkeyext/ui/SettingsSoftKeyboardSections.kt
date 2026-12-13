@@ -1,13 +1,6 @@
 package com.padkeyext.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.content.Intent
-import android.provider.Settings
 import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,21 +19,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,22 +49,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.padkeyext.data.input.SmartInputHelper
-import com.padkeyext.data.pinyin.ShuangpinScheme
-import com.padkeyext.data.pinyin.T9PinyinEngine
 import com.padkeyext.data.prefs.AppPrefs
-import com.padkeyext.data.prefs.CandidatePositionMode
 import com.padkeyext.data.prefs.ChineseKeyLayout
 import com.padkeyext.data.prefs.CursorGlideMode
-import com.padkeyext.data.prefs.HwSoftKeyboardPolicy
 import com.padkeyext.data.prefs.PadKeySettings
 import com.padkeyext.data.prefs.PostDeleteMode
 import com.padkeyext.data.prefs.SoftBottomKey
 import com.padkeyext.data.prefs.SoftCapsLockMode
 import com.padkeyext.data.prefs.SoftHapticStrength
 import com.padkeyext.data.prefs.SoftLetterLongPressMode
-import com.padkeyext.data.prefs.TriggerHotkey
-import com.padkeyext.data.symbol.SymbolRepository
 import com.padkeyext.ime.KeyboardThemePresets
 import com.padkeyext.ime.SoftHapticFeedback
 import com.padkeyext.ime.SoftHapticKind
@@ -346,412 +328,20 @@ private fun TabletSoftLivePreview(settings: PadKeySettings) {
     }
 }
 
-/**
- * Dedicated Tablet Soft Keyboard settings page:
- * live preview, 26/18/14/9-key split layout selector, side width, candidate micro-trackpad, symbol trackpad, floating mode, height & number row.
- */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SettingsTabletSoftSection(settings: PadKeySettings) {
-    val land = settings.landscapeSoftProfile
-    val activeLayout = settings.effectiveChineseKeyLayout(isLandscape = true)
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        TabletSoftLivePreview(settings = settings)
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("平板分体与布局形态", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text("横屏中文按键布局（与竖屏独立，旋转自动切换）", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ChineseKeyLayout.entries.forEach { layout ->
-                        FilterChip(
-                            selected = activeLayout == layout,
-                            onClick = { AppPrefs.setChineseKeyLayout(isLandscape = true, layout = layout) },
-                            label = { Text(layout.label) }
-                        )
-                    }
-                }
-                Text(
-                    text = when (activeLayout) {
-                        ChineseKeyLayout.QWERTY_26 -> "分体 26 键：中间重叠 T/Y/G/V/B，左右拇指各顾半边"
-                        ChineseKeyLayout.COMPACT_18 -> "分体 18 键：中间重叠 RT/Y/FG/H/VB，大键帽更不容易误触"
-                        ChineseKeyLayout.COMPACT_14 -> "分体 14 键：中间重叠 TY/GH/CV/BN，宽大双字母键"
-                        ChineseKeyLayout.T9_9 -> "双手分体九键：左右两侧各配完整 3×3 九宫格（左侧带标点/音节列，右侧带退格/回车）"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                HorizontalDivider(thickness = 0.5.dp)
-                SettingSwitchRow(
-                    title = "横屏默认开启拇指分体键盘",
-                    subtitle = "26 / 18 / 14 / 九键均支持左右分体并可调单侧宽度",
-                    checked = land.splitEnabled,
-                    onCheckedChange = { AppPrefs.setSoftSplitEnabled(isLandscape = true, enabled = it) }
-                )
-                if (land.splitEnabled) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "单侧核心 5 键宽度：${land.splitHalfPercent}%",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Slider(
-                            value = land.splitHalfPercent.toFloat(),
-                            onValueChange = { AppPrefs.setSoftSplitHalfPercent(isLandscape = true, percent = it.roundToInt()) },
-                            valueRange = AppPrefs.MIN_SPLIT_HALF_PERCENT.toFloat()..AppPrefs.MAX_SPLIT_HALF_PERCENT.toFloat()
-                        )
-                        SettingSwitchRow(
-                            title = "等宽 5-5-5 外扩重复键（Y / T / B）",
-                            subtitle = "开启时在中间空白区等宽外扩双手共用键，不压缩也不偏移任何主键位；关闭为纯 5-5-5（仅留 G/V）",
-                            checked = settings.splitRepeatExtraMidlineKeys,
-                            onCheckedChange = { AppPrefs.setSplitRepeatExtraMidlineKeys(it) }
-                        )
-                        Text(
-                            text = "分体垂直抬升高度：${settings.splitVerticalRaiseDp} dp（双手捧握可上移至中下部，不硌掌心）",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Slider(
-                            value = settings.splitVerticalRaiseDp.toFloat(),
-                            onValueChange = { AppPrefs.setSplitVerticalRaiseDp(it.roundToInt()) },
-                            valueRange = 0f..160f
-                        )
-                    }
-                }
-                SettingSwitchRow(
-                    title = "0.25 键心豁免 + 边缘邻键触控护栏",
-                    subtitle = "键心点击绝不误纠人名/网址，仅在边缘打滑且拼不出合法音节时拉回紧邻键，并分姿态本地校准落点偏移",
-                    checked = settings.enableSpatialTouchGuard,
-                    onCheckedChange = { AppPrefs.setEnableSpatialTouchGuard(it) }
-                )
-                SettingSwitchRow(
-                    title = "横屏 14 / 18 键左侧快捷符号栏",
-                    subtitle = "在横屏 14 键与 18 键左侧显示高频标点竖栏（与竖屏独立开关）",
-                    checked = land.compactLeftSymbolRail,
-                    onCheckedChange = { AppPrefs.setCompactLeftSymbolRail(isLandscape = true, enabled = it) }
-                )
-                Text("平板键盘高度", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0 to "紧凑", 1 to "标准", 2 to "舒适").forEach { (lvl, lbl) ->
-                        FilterChip(
-                            selected = land.heightLevel == lvl,
-                            onClick = { AppPrefs.setSoftHeightLevel(isLandscape = true, level = lvl) },
-                            label = { Text(lbl) }
-                        )
-                    }
-                }
-                SettingSwitchRow(
-                    title = "123 九宫格放左侧",
-                    subtitle = "关闭时数字九宫格在右侧，符号区在左侧",
-                    checked = land.numpadLeft,
-                    onCheckedChange = { AppPrefs.setSoftNumpadLeft(isLandscape = true, left = it) }
-                )
-                SettingSwitchRow(
-                    title = "顶部独立数字行",
-                    subtitle = "在合拢 26 / 18 / 14 键顶部固定显示 1–0 数字行",
-                    checked = settings.softShowNumberRow,
-                    onCheckedChange = { AppPrefs.setSoftShowNumberRow(it) }
-                )
-                HorizontalDivider(thickness = 0.5.dp)
-                SettingSwitchRow(
-                    title = "底部快捷垫高条（分体与合拢均生效）",
-                    subtitle = "抬高键盘防误触底部手势条，支持切换输入法、快捷入口与底部长条光标",
-                    checked = settings.softKeyboardBottomChinEnabled,
-                    onCheckedChange = { AppPrefs.setSoftKeyboardBottomChinEnabled(it) }
-                )
-                if (settings.softKeyboardBottomChinEnabled) {
-                    Text(
-                        text = "垫高条高度：${settings.softKeyboardBottomChinHeightDp} dp",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Slider(
-                        value = settings.softKeyboardBottomChinHeightDp.toFloat(),
-                        onValueChange = { AppPrefs.setSoftKeyboardBottomChinHeightDp(it.roundToInt()) },
-                        valueRange = AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP.toFloat()..AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP.toFloat()
-                    )
-                    Text(
-                        text = "底栏两侧避让间隔：${settings.softBottomChinHorizontalPaddingDp} dp（主键盘/剪贴板/符号面板同步）",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Slider(
-                        value = settings.softBottomChinHorizontalPaddingDp.toFloat(),
-                        onValueChange = { AppPrefs.setSoftBottomChinHorizontalPaddingDp(it.roundToInt()) },
-                        valueRange = AppPrefs.MIN_BOTTOM_CHIN_HORIZ_PADDING_DP.toFloat()..AppPrefs.MAX_BOTTOM_CHIN_HORIZ_PADDING_DP.toFloat()
-                    )
-                }
-            }
-        }
-
-        SoftBottomRowOrderCard(
-            settings = settings,
-            subtitle = "调整合拢 26 / 18 / 14 键底行按键顺序与显示隐藏（与手机软键盘同步）"
-        )
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("平板拇指微触控与选区", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                SettingSwitchRow(
-                    title = "候选栏微触控选词条",
-                    subtitle = "分体打字时右手拇指直接滑选候选词，无需抬手点顶部",
-                    checked = settings.enableCandidateTrackpad,
-                    onCheckedChange = { AppPrefs.setEnableCandidateTrackpad(it) }
-                )
-                if (settings.enableCandidateTrackpad) {
-                    SettingSwitchRow(
-                        title = "微触控条放左侧",
-                        subtitle = "左手习惯用户可移到左侧拇指区",
-                        checked = settings.candidateTrackpadOnLeft,
-                        onCheckedChange = { AppPrefs.setCandidateTrackpadOnLeft(it) }
-                    )
-                }
-                SettingSwitchRow(
-                    title = "符号面板触控板松手即上屏",
-                    subtitle = "滑动高亮目标符号后松开手指直接输入",
-                    checked = land.symbolTrackpadReleaseToCommit,
-                    onCheckedChange = { AppPrefs.setSymbolTrackpadReleaseToCommit(isLandscape = true, releaseToCommit = it) }
-                )
-                SettingSwitchRow(
-                    title = "分体双空格分工（一侧移光标、一侧 2D 选区）",
-                    subtitle = "无需按住 Shift，用指定侧空格直接滑选跨行文本",
-                    checked = settings.enableSplitSpaceSelect,
-                    onCheckedChange = { AppPrefs.setEnableSplitSpaceSelect(it) }
-                )
-                if (settings.enableSplitSpaceSelect) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = !settings.splitSpaceSelectOnRight,
-                            onClick = { AppPrefs.setSplitSpaceSelectOnRight(false) },
-                            label = { Text("左空格选区") }
-                        )
-                        FilterChip(
-                            selected = settings.splitSpaceSelectOnRight,
-                            onClick = { AppPrefs.setSplitSpaceSelectOnRight(true) },
-                            label = { Text("右空格选区") }
-                        )
-                    }
-                }
-            }
-        }
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("单手悬浮小键盘", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text("悬浮宽度", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0 to "窄(310dp)", 1 to "中(360dp)", 2 to "宽(420dp)").forEach { (lvl, lbl) ->
-                        FilterChip(
-                            selected = settings.softFloatingWidthLevel == lvl,
-                            onClick = { AppPrefs.setSoftFloatingWidthLevel(lvl) },
-                            label = { Text(lbl) }
-                        )
-                    }
-                }
-                Column {
-                    Text(
-                        text = "悬浮不透明度：${settings.softFloatingOpacityPercent}%",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Slider(
-                        value = settings.softFloatingOpacityPercent.toFloat(),
-                        onValueChange = { AppPrefs.setSoftFloatingOpacityPercent(it.roundToInt()) },
-                        valueRange = AppPrefs.MIN_FLOATING_OPACITY_PERCENT.toFloat()..AppPrefs.MAX_FLOATING_OPACITY_PERCENT.toFloat()
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SoftBottomRowOrderCard(
-    settings: PadKeySettings,
-    subtitle: String? = null
-) {
-    var expanded by remember { mutableStateOf(false) }
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-    ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded },
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("底行按键排布", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    if (!subtitle.isNullOrEmpty()) {
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (expanded) {
-                        TextButton(onClick = { AppPrefs.resetSoftBottomRow() }) { Text("恢复默认") }
-                    }
-                    Text(
-                        text = if (expanded) "收起 ▴" else "展开 ▾",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-            if (expanded) {
-                val order = SoftBottomKey.normalizeOrder(settings.softBottomRowOrder)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    order.forEachIndexed { idx, keyId ->
-                        val spec = SoftBottomKey.fromId(keyId) ?: return@forEachIndexed
-                        val visible = keyId !in settings.softBottomRowHidden
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(MaterialTheme.colorScheme.surface)
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = spec.label,
-                                fontWeight = FontWeight.Medium,
-                                color = if (visible) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                if (spec.canHide) {
-                                    FilterChip(
-                                        selected = visible,
-                                        onClick = { AppPrefs.toggleSoftBottomKeyVisible(keyId) },
-                                        label = { Text(if (visible) "显示" else "隐藏") }
-                                    )
-                                }
-                                OutlinedButton(
-                                    enabled = idx > 0,
-                                    onClick = {
-                                        val next = order.toMutableList()
-                                        val tmp = next[idx - 1]
-                                        next[idx - 1] = next[idx]
-                                        next[idx] = tmp
-                                        AppPrefs.setSoftBottomRowOrder(next)
-                                    }
-                                ) { Text("←") }
-                                OutlinedButton(
-                                    enabled = idx < order.lastIndex,
-                                    onClick = {
-                                        val next = order.toMutableList()
-                                        val tmp = next[idx + 1]
-                                        next[idx + 1] = next[idx]
-                                        next[idx] = tmp
-                                        AppPrefs.setSoftBottomRowOrder(next)
-                                    }
-                                ) { Text("→") }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * Dedicated Phone Soft Keyboard settings page:
- * 26/18/14/9-key layout selector, layout-SYNCED per-key flick/long-press editor,
- * bottom-row customizer, bottom chin bar, phone height & clipboard preview, plus layout JSON share.
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun SettingsPhoneSoftSection(settings: PadKeySettings) {
-    val context = LocalContext.current
+private fun PhoneSoftLivePreview(settings: PadKeySettings) {
+    val palette = KeyboardThemePresets.resolve(settings, isSystemInDarkTheme())
     val port = settings.portraitSoftProfile
-    val activeLayout = settings.effectiveChineseKeyLayout(isLandscape = false)
-    var editingKeyId by remember(activeLayout) { mutableStateOf<String?>(null) }
-    var editingKeyDisplay by remember(activeLayout) { mutableStateOf("") }
-    var draftFlick by remember { mutableStateOf("") }
-    var showFlickEditor by remember { mutableStateOf(false) }
-    var showBottomRowEditor by remember { mutableStateOf(false) }
-    var showJsonBox by remember { mutableStateOf(false) }
-    var jsonDraft by remember { mutableStateOf("") }
-
-    data class FlickCellSpec(val keyId: String, val mainLabel: String, val defaultSub: String)
-
-    val default26Subs = remember {
-        mapOf(
-            "q" to "1", "w" to "2", "e" to "3", "r" to "4", "t" to "5",
-            "y" to "6", "u" to "7", "i" to "8", "o" to "9", "p" to "0",
-            "a" to "~", "s" to "！", "d" to "@", "f" to "#", "g" to "%",
-            "h" to "“", "j" to "”", "k" to "*", "l" to "？",
-            "z" to "（", "x" to "）", "c" to "-", "v" to "_", "b" to "：",
-            "n" to "；", "m" to "、", "," to "、", "." to "…"
-        )
+    val layout = settings.effectiveChineseKeyLayout(isLandscape = false)
+    val keyH = when (port.heightLevel) {
+        0 -> 19.dp
+        2 -> 25.dp
+        else -> 22.dp
     }
-
-    // Dynamically synchronize the per-key flick editor grid with the selected layout (26/18/14/9)!
-    val editorRows: List<List<FlickCellSpec>> = remember(activeLayout) {
-        when (activeLayout) {
-            ChineseKeyLayout.QWERTY_26 -> listOf(
-                listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p").map {
-                    FlickCellSpec(it, it.uppercase(), default26Subs[it].orEmpty())
-                },
-                listOf("a", "s", "d", "f", "g", "h", "j", "k", "l").map {
-                    FlickCellSpec(it, it.uppercase(), default26Subs[it].orEmpty())
-                },
-                listOf("z", "x", "c", "v", "b", "n", "m", ",", ".").map {
-                    FlickCellSpec(it, it.uppercase(), default26Subs[it].orEmpty())
-                }
-            )
-            ChineseKeyLayout.COMPACT_18 -> T9PinyinEngine.layout18Rows.mapIndexed { rowIdx, row ->
-                val base = row.map { FlickCellSpec(it.keyChar.toString(), it.label, it.defaultSub) }
-                if (rowIdx == 2) base + listOf(
-                    FlickCellSpec(",", "，", "、"),
-                    FlickCellSpec(".", "。", "…")
-                ) else base
-            }
-            ChineseKeyLayout.COMPACT_14 -> T9PinyinEngine.layout14Rows.mapIndexed { rowIdx, row ->
-                val base = row.map { FlickCellSpec(it.keyChar.toString(), it.label, it.defaultSub) }
-                if (rowIdx == 2) base + listOf(
-                    FlickCellSpec(",", "，", "、"),
-                    FlickCellSpec(".", "。", "…")
-                ) else base
-            }
-            ChineseKeyLayout.T9_9 -> listOf(
-                listOf(FlickCellSpec("t9_1", "@ /", "1"), FlickCellSpec("t9_2", "ABC", "2"), FlickCellSpec("t9_3", "DEF", "3")),
-                listOf(FlickCellSpec("t9_4", "GHI", "4"), FlickCellSpec("t9_5", "JKL", "5"), FlickCellSpec("t9_6", "MNO", "6")),
-                listOf(FlickCellSpec("t9_7", "PQRS", "7"), FlickCellSpec("t9_8", "TUV", "8"), FlickCellSpec("t9_9", "WXYZ", "9"))
-            )
-        }
-    }
+    val bottomOrder = SoftBottomKey.normalizeOrder(settings.softBottomRowOrder).filterNot { it in settings.softBottomRowHidden }
 
     @Composable
-    fun PhoneSoftLivePreview(settings: PadKeySettings) {
-        val palette = KeyboardThemePresets.resolve(settings, isSystemInDarkTheme())
-        val port = settings.portraitSoftProfile
-        val layout = settings.effectiveChineseKeyLayout(isLandscape = false)
-        val keyH = when (port.heightLevel) {
-            0 -> 19.dp
-            2 -> 25.dp
-            else -> 22.dp
-        }
-        val bottomOrder = SoftBottomKey.normalizeOrder(settings.softBottomRowOrder).filterNot { it in settings.softBottomRowHidden }
-
-        @Composable
-        fun RowScope.MiniPhoneKey(label: String, weight: Float = 1f, isFn: Boolean = false, isEnter: Boolean = false, isSpace: Boolean = false) {
+    fun RowScope.MiniPhoneKey(label: String, weight: Float = 1f, isFn: Boolean = false, isEnter: Boolean = false, isSpace: Boolean = false) {
         Box(
             modifier = Modifier
                 .weight(weight)
@@ -885,302 +475,634 @@ fun SettingsPhoneSoftSection(settings: PadKeySettings) {
     }
 }
 
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        PhoneSoftLivePreview(settings = settings)
+/* ---------------------------------------------------------------------------------------------
+ * KEYBOARD TAB — unified soft-keyboard hub (settings-s2 T1).
+ *
+ * One polished page replaces the legacy 「平板软键盘」 + 「手机软键盘」 tabs:
+ *   CARD 1 「姿态独立布局」   per-orientation layout/feel (edits portrait or landscape profile)
+ *   CARD 2 「全局键位排布」   shared number row / bottom chin / bottom-row order / flick editor
+ *   CARD 3 「按键与编辑手势」 long-press, caps lock, backspace correction, cursor glide, 2D select
+ *   CARD 4 「触感与触控纠偏」 graded haptics + per-scene gating + touch guards + offset reset
+ * ------------------------------------------------------------------------------------------- */
 
-        // 1. Layout & Top Number Row & Separate Flick/Long-press
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("竖屏中文按键布局（与横屏独立，旋转自动切换）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ChineseKeyLayout.entries.forEach { layout ->
-                        FilterChip(
-                            selected = activeLayout == layout,
-                            onClick = { AppPrefs.setChineseKeyLayout(isLandscape = false, layout = layout) },
-                            label = { Text(layout.label) }
-                        )
-                    }
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsSoftKeyboardHubSection(settings: PadKeySettings) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    var editingLandscape by remember { mutableStateOf(false) }
+    var editingSoftHw by remember { mutableStateOf(true) }
+
+    val profile = if (editingLandscape) settings.landscapeSoftProfile else settings.portraitSoftProfile
+    val activeLayout = settings.effectiveChineseKeyLayout(isLandscape = editingLandscape)
+    val effectiveDelMode = if (settings.syncSoftHwInputSettings || editingSoftHw) {
+        settings.softPostDeleteMode
+    } else {
+        settings.hwPostDeleteMode
+    }
+    val chinActions = listOf(
+        AppPrefs.CHIN_ACTION_CLIPBOARD to "剪贴板",
+        AppPrefs.CHIN_ACTION_EMOJI to "表情",
+        AppPrefs.CHIN_ACTION_SYMBOL to "符号",
+        AppPrefs.CHIN_ACTION_EDIT to "编辑",
+        AppPrefs.CHIN_ACTION_NONE to "无"
+    )
+
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // ───────────────────────────── CARD 1 · 姿态独立布局 ─────────────────────────────
+        SoftKeyboardHubCard {
+            SoftKeyboardSectionHeader(
+                title = "姿态独立布局",
+                badge = "仅当前方向生效",
+                subtitle = "手机竖屏 / 平板横屏各自保存布局与手感，旋转屏幕后自动切换"
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = !editingLandscape,
+                    onClick = { editingLandscape = false },
+                    label = { Text("手机竖屏") }
+                )
+                FilterChip(
+                    selected = editingLandscape,
+                    onClick = { editingLandscape = true },
+                    label = { Text("平板横屏") }
+                )
+            }
+            Text(
+                text = "正在编辑：${if (editingLandscape) "平板横屏" else "手机竖屏"} · 下方布局/宽度/悬浮/触控板开关只写入该方向的独立配置",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (editingLandscape) {
+                TabletSoftLivePreview(settings = settings)
+            } else {
+                PhoneSoftLivePreview(settings = settings)
+            }
+            HorizontalDivider(thickness = 0.5.dp)
+            Text("中文按键布局（与另一方向独立，旋转自动切换）", style = MaterialTheme.typography.labelLarge)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ChineseKeyLayout.entries.forEach { layout ->
+                    FilterChip(
+                        selected = activeLayout == layout,
+                        onClick = { AppPrefs.setChineseKeyLayout(isLandscape = editingLandscape, layout = layout) },
+                        label = { Text(layout.label) }
+                    )
                 }
+            }
+            Text(
+                text = softLayoutDescription(activeLayout, editingLandscape),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            HorizontalDivider(thickness = 0.5.dp)
+            SettingSwitchRow(
+                title = if (editingLandscape) "横屏默认开启拇指分体键盘" else "竖屏开启拇指分体键盘",
+                subtitle = "26 / 18 / 14 / 九键均支持左右分体并可调单侧宽度",
+                checked = profile.splitEnabled,
+                onCheckedChange = { AppPrefs.setSoftSplitEnabled(isLandscape = editingLandscape, enabled = it) }
+            )
+            if (profile.splitEnabled) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "单侧核心 5 键宽度：${profile.splitHalfPercent}%",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Slider(
+                        value = profile.splitHalfPercent.toFloat(),
+                        onValueChange = { AppPrefs.setSoftSplitHalfPercent(isLandscape = editingLandscape, percent = it.roundToInt()) },
+                        valueRange = AppPrefs.MIN_SPLIT_HALF_PERCENT.toFloat()..AppPrefs.MAX_SPLIT_HALF_PERCENT.toFloat()
+                    )
+                    SettingSwitchRow(
+                        title = "等宽 5-5-5 外扩重复键（Y / T / B）",
+                        subtitle = "开启时在中间空白区等宽外扩双手共用键，不压缩也不偏移任何主键位；关闭为纯 5-5-5（仅留 G/V）",
+                        checked = settings.splitRepeatExtraMidlineKeys,
+                        onCheckedChange = { AppPrefs.setSplitRepeatExtraMidlineKeys(it) }
+                    )
+                    Text(
+                        text = "分体垂直抬升高度：${settings.splitVerticalRaiseDp} dp（双手捧握可上移至中下部，不硌掌心）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Slider(
+                        value = settings.splitVerticalRaiseDp.toFloat(),
+                        onValueChange = { AppPrefs.setSplitVerticalRaiseDp(it.roundToInt()) },
+                        valueRange = 0f..160f
+                    )
+                }
+            }
+            SettingSwitchRow(
+                title = if (editingLandscape) "横屏 14 / 18 键左侧快捷符号栏" else "竖屏 14 / 18 键左侧快捷符号栏",
+                subtitle = "在${if (editingLandscape) "横屏" else "竖屏"} 14 键与 18 键左侧显示高频标点竖栏（与另一方向独立开关）",
+                checked = profile.compactLeftSymbolRail,
+                onCheckedChange = { AppPrefs.setCompactLeftSymbolRail(isLandscape = editingLandscape, enabled = it) }
+            )
+            Text("键盘高度", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0 to "紧凑", 1 to "标准", 2 to "舒适").forEach { (lvl, lbl) ->
+                    FilterChip(
+                        selected = profile.heightLevel == lvl,
+                        onClick = { AppPrefs.setSoftHeightLevel(isLandscape = editingLandscape, level = lvl) },
+                        label = { Text(lbl) }
+                    )
+                }
+            }
+            SettingSwitchRow(
+                title = "123 九宫格放左侧",
+                subtitle = "关闭时数字九宫格在右侧，符号区在左侧",
+                checked = profile.numpadLeft,
+                onCheckedChange = { AppPrefs.setSoftNumpadLeft(isLandscape = editingLandscape, left = it) }
+            )
+            HorizontalDivider(thickness = 0.5.dp)
+            SettingSwitchRow(
+                title = "单手悬浮小键盘",
+                subtitle = "开启后该方向键盘变为可拖拽的悬浮迷你键盘（单指单手输入）",
+                checked = profile.floating,
+                onCheckedChange = { AppPrefs.setSoftFloating(isLandscape = editingLandscape, floating = it) }
+            )
+            Text("悬浮宽度", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0 to "窄(310dp)", 1 to "中(360dp)", 2 to "宽(420dp)").forEach { (lvl, lbl) ->
+                    FilterChip(
+                        selected = settings.softFloatingWidthLevel == lvl,
+                        onClick = { AppPrefs.setSoftFloatingWidthLevel(lvl) },
+                        label = { Text(lbl) }
+                    )
+                }
+            }
+            Column {
                 Text(
-                    text = when (activeLayout) {
-                        ChineseKeyLayout.QWERTY_26 -> "经典 26 键全键盘，支持动态触控热区与防误触"
-                        ChineseKeyLayout.COMPACT_18 -> "18 键精简布局（7+6+5），保留常用单韵母大按键"
-                        ChineseKeyLayout.COMPACT_14 -> "14 键双字母大按键（5+5+4），按 QWERTY 习惯排布"
-                        ChineseKeyLayout.T9_9 -> "经典九宫格，左侧实时拼音筛选"
-                    },
+                    text = "悬浮不透明度：${settings.softFloatingOpacityPercent}%",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                HorizontalDivider(thickness = 0.5.dp)
-                SettingSwitchRow(
-                    title = "顶部独立数字行",
-                    subtitle = "在 26 / 18 / 14 键上方常驻 1–0 数字行",
-                    checked = settings.softShowNumberRow,
-                    onCheckedChange = { AppPrefs.setSoftShowNumberRow(it) }
+                Slider(
+                    value = settings.softFloatingOpacityPercent.toFloat(),
+                    onValueChange = { AppPrefs.setSoftFloatingOpacityPercent(it.roundToInt()) },
+                    valueRange = AppPrefs.MIN_FLOATING_OPACITY_PERCENT.toFloat()..AppPrefs.MAX_FLOATING_OPACITY_PERCENT.toFloat()
                 )
+            }
+            HorizontalDivider(thickness = 0.5.dp)
+            Text("候选栏与微触控", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            SettingSwitchRow(
+                title = "候选栏微触控选词条",
+                subtitle = "分体打字时右手拇指直接滑选候选词，无需抬手点顶部",
+                checked = settings.enableCandidateTrackpad,
+                onCheckedChange = { AppPrefs.setEnableCandidateTrackpad(it) }
+            )
+            if (settings.enableCandidateTrackpad) {
                 SettingSwitchRow(
-                    title = "按键上滑快捷输入",
-                    subtitle = "轻上滑键帽直接输出顶角符号或自定义内容",
-                    checked = settings.enableFlickUpSubLabel,
-                    onCheckedChange = { AppPrefs.setEnableFlickUpSubLabel(it) }
+                    title = "微触控条放左侧",
+                    subtitle = "左手习惯用户可移到左侧拇指区",
+                    checked = settings.candidateTrackpadOnLeft,
+                    onCheckedChange = { AppPrefs.setCandidateTrackpadOnLeft(it) }
                 )
-                Text("字母键长按行为（26键）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "微触控条宽度：${settings.candidateTrackpadWidthDp} dp",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Slider(
+                    value = settings.candidateTrackpadWidthDp.toFloat(),
+                    onValueChange = { AppPrefs.setCandidateTrackpadWidthDp(it.roundToInt()) },
+                    valueRange = AppPrefs.MIN_CANDIDATE_TRACKPAD_WIDTH_DP.toFloat()..AppPrefs.MAX_CANDIDATE_TRACKPAD_WIDTH_DP.toFloat()
+                )
+            }
+            SettingSwitchRow(
+                title = "符号面板触控板松手即上屏",
+                subtitle = "滑动高亮目标符号后松开手指直接输入（与另一方向独立开关）",
+                checked = profile.symbolTrackpadReleaseToCommit,
+                onCheckedChange = { AppPrefs.setSymbolTrackpadReleaseToCommit(isLandscape = editingLandscape, releaseToCommit = it) }
+            )
+        }
+
+        // ───────────────────────────── CARD 2 · 全局键位排布 ─────────────────────────────
+        SoftKeyboardHubCard {
+            SoftKeyboardSectionHeader(
+                title = "全局键位排布",
+                badge = "竖屏与横屏共用",
+                subtitle = "数字行、底部垫高条与底行按键顺序对两个方向同时生效"
+            )
+            SettingSwitchRow(
+                title = "顶部独立数字行",
+                subtitle = "在合拢 26 / 18 / 14 键上方常驻 1–0 数字行",
+                checked = settings.softShowNumberRow,
+                onCheckedChange = { AppPrefs.setSoftShowNumberRow(it) }
+            )
+            SettingSwitchRow(
+                title = "底部快捷垫高条",
+                subtitle = "抬高键盘防误触底部手势条，支持切换输入法、快捷入口与底部长条光标",
+                checked = settings.softKeyboardBottomChinEnabled,
+                onCheckedChange = { AppPrefs.setSoftKeyboardBottomChinEnabled(it) }
+            )
+            if (settings.softKeyboardBottomChinEnabled) {
+                Text(
+                    text = "垫高条高度：${settings.softKeyboardBottomChinHeightDp} dp",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Slider(
+                    value = settings.softKeyboardBottomChinHeightDp.toFloat(),
+                    onValueChange = { AppPrefs.setSoftKeyboardBottomChinHeightDp(it.roundToInt()) },
+                    valueRange = AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP.toFloat()..AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP.toFloat()
+                )
+                Text(
+                    text = "底栏两侧避让间隔：${settings.softBottomChinHorizontalPaddingDp} dp（主键盘/剪贴板/符号面板同步）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Slider(
+                    value = settings.softBottomChinHorizontalPaddingDp.toFloat(),
+                    onValueChange = { AppPrefs.setSoftBottomChinHorizontalPaddingDp(it.roundToInt()) },
+                    valueRange = AppPrefs.MIN_BOTTOM_CHIN_HORIZ_PADDING_DP.toFloat()..AppPrefs.MAX_BOTTOM_CHIN_HORIZ_PADDING_DP.toFloat()
+                )
+                Text("底栏右侧快捷入口", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SoftLetterLongPressMode.entries.forEach { mode ->
+                    chinActions.forEach { (action, label) ->
                         FilterChip(
-                            selected = settings.softLetterLongPressMode == mode,
-                            onClick = { AppPrefs.setSoftLetterLongPressMode(mode) },
-                            label = { Text(mode.label) }
+                            selected = settings.softBottomChinRightAction == action,
+                            onClick = { AppPrefs.setSoftBottomChinRightAction(action) },
+                            label = { Text(label) }
                         )
                     }
                 }
+            }
+        }
+
+        // 底行按键排布（可在两个方向共用；展开后逐键调整顺序与显隐）
+        SoftBottomRowOrderCard(
+            settings = settings,
+            subtitle = "调整合拢 26 / 18 / 14 键底行按键顺序与显示隐藏（竖屏与横屏共用）"
+        )
+
+        // 逐键自定义上滑 / 长按内容（随当前方向的中文布局同步）
+        SoftKeyFlickEditorCard(settings = settings, activeLayout = activeLayout)
+
+        // 单布局配置导入 / 导出（分享方案）
+        SoftLayoutJsonShareCard(settings = settings)
+
+        // ───────────────────────────── CARD 3 · 按键与编辑手势 ─────────────────────────────
+        SoftKeyboardHubCard {
+            SoftKeyboardSectionHeader(
+                title = "按键与编辑手势",
+                subtitle = "长按、上滑、退格修正与滑移光标手感"
+            )
+            SettingSwitchRow(
+                title = "按键上滑快捷输入",
+                subtitle = "轻上滑键帽直接输出顶角符号或自定义内容",
+                checked = settings.enableFlickUpSubLabel,
+                onCheckedChange = { AppPrefs.setEnableFlickUpSubLabel(it) }
+            )
+            HorizontalDivider(thickness = 0.5.dp)
+            Text("字母键长按行为（26键）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SoftLetterLongPressMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = settings.softLetterLongPressMode == mode,
+                        onClick = { AppPrefs.setSoftLetterLongPressMode(mode) },
+                        label = { Text(mode.label) }
+                    )
+                }
+            }
+            Text(
+                text = when (settings.softLetterLongPressMode) {
+                    SoftLetterLongPressMode.SUB_SYMBOL -> "长按字母键输出顶角数字/符号（与上滑互不影响）"
+                    SoftLetterLongPressMode.UPPERCASE_LETTER -> "长按任意字母键直接输出对应大写字母（中文下无需切 Shift），上滑仍出顶角符号"
+                    SoftLetterLongPressMode.OFF -> "关闭字母键长按输出，仅保留上滑手势"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Column {
                 Text(
-                    text = when (settings.softLetterLongPressMode) {
-                        SoftLetterLongPressMode.SUB_SYMBOL -> "长按键帽 0.32 秒输出顶角符号（与上滑互不影响）"
-                        SoftLetterLongPressMode.UPPERCASE_LETTER -> "长按任意字母键直接输出对应大写字母（中文模式下也能单手快速输单个大写），上滑仍输出顶角符号"
-                        SoftLetterLongPressMode.OFF -> "关闭长按快捷输出，仅保留上滑手势"
-                    },
+                    text = "长按触发延时：${settings.softLongPressDelayMs} ms（${AppPrefs.MIN_SOFT_LONG_PRESS_DELAY_MS}–${AppPrefs.MAX_SOFT_LONG_PRESS_DELAY_MS} ms）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Slider(
+                    value = settings.softLongPressDelayMs.toFloat(),
+                    onValueChange = { AppPrefs.setSoftLongPressDelayMs(it.roundToInt()) },
+                    valueRange = AppPrefs.MIN_SOFT_LONG_PRESS_DELAY_MS.toFloat()..AppPrefs.MAX_SOFT_LONG_PRESS_DELAY_MS.toFloat()
+                )
+                Text(
+                    text = "调小更灵敏、调大更防误触；软键盘长按/上滑与退格连删共用该延时",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            HorizontalDivider(thickness = 0.5.dp)
+            Text("大写锁定开启方式", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SoftCapsLockMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = settings.softCapsLockMode == mode,
+                        onClick = { AppPrefs.setSoftCapsLockMode(mode) },
+                        label = { Text(mode.label) }
+                    )
+                }
+            }
+            SettingSwitchRow(
+                title = "中文模式单击 Shift 进入连续大写",
+                subtitle = "开启后中文输入时点一下 Shift 直接连续输大写字母，再点退出；英文模式仍保持单击单字大写",
+                checked = settings.cnShiftSingleTapCapsLock,
+                onCheckedChange = { AppPrefs.setCnShiftSingleTapCapsLock(it) }
+            )
+            HorizontalDivider(thickness = 0.5.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("退格删字后行为", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                FilterChip(
+                    selected = settings.syncSoftHwInputSettings,
+                    onClick = { AppPrefs.setSyncSoftHwInputSettings(!settings.syncSoftHwInputSettings) },
+                    label = { Text(if (settings.syncSoftHwInputSettings) "软硬已同步" else "软硬独立设置") }
+                )
+            }
+            if (!settings.syncSoftHwInputSettings) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = editingSoftHw,
+                        onClick = { editingSoftHw = true },
+                        label = { Text("软键盘") }
+                    )
+                    FilterChip(
+                        selected = !editingSoftHw,
+                        onClick = { editingSoftHw = false },
+                        label = { Text("外接键盘") }
+                    )
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                PostDeleteMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = effectiveDelMode == mode,
+                        onClick = { AppPrefs.setPostDeleteMode(isSoft = editingSoftHw, mode = mode) },
+                        label = { Text(mode.label) }
+                    )
+                }
+            }
+            Text(
+                text = when (effectiveDelMode) {
+                    PostDeleteMode.OFF -> "仅逐字删除，不弹替换候选"
+                    PostDeleteMode.CANDIDATES_ONLY -> "单字（含 d 等不完全拼写）出同声母/同音候选；多字出切词/换词候选"
+                    PostDeleteMode.RESTORE_PINYIN -> "刚打完的词或单字母误选（如 l→乐）按退格直接还原回拼音重改"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            HorizontalDivider(thickness = 0.5.dp)
+            Text("滑移光标触发范围", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                CursorGlideMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = settings.cursorGlideMode == mode,
+                        onClick = { AppPrefs.setCursorGlideMode(mode) },
+                        label = { Text(mode.label) }
+                    )
+                }
+            }
+            Text(
+                text = when (settings.cursorGlideMode) {
+                    CursorGlideMode.FULL_KEYBOARD ->
+                        "在主字母区与空格键均可横向滑移光标（触发后自由上下左右跨行）。注意：主字母区滑移光标与快速手写互斥，后续使用叠写手写可切换为「底部长条」或「仅空格键」。"
+                    CursorGlideMode.BOTTOM_BAR ->
+                        "在底部垫高条中间长条区域左右/上下滑动精调光标（轻点左右两端可单字微调），不占主字母区，与快速手写完全兼容。"
+                    CursorGlideMode.SPACE_ONLY ->
+                        "仅在空格键左右滑动移动光标，不占主字母区，与快速手写完全兼容。"
+                    CursorGlideMode.OFF ->
+                        "已关闭滑移光标手势（空格长按触控板仍可按需使用）。"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (settings.cursorGlideMode == CursorGlideMode.FULL_KEYBOARD) {
+                Column {
+                    Text(
+                        text = "全键盘触发距离：${settings.cursorGlideTriggerDp} dp（触发后自由上下左右跨行）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Slider(
+                        value = settings.cursorGlideTriggerDp.toFloat(),
+                        onValueChange = { AppPrefs.setCursorGlideTriggerDp(it.roundToInt()) },
+                        valueRange = AppPrefs.MIN_CURSOR_GLIDE_TRIGGER_DP.toFloat()..AppPrefs.MAX_CURSOR_GLIDE_TRIGGER_DP.toFloat()
+                    )
+                }
+            }
+            HorizontalDivider(thickness = 0.5.dp)
+            SettingSwitchRow(
+                title = "分体双空格分工（一侧移光标、一侧 2D 选区）",
+                subtitle = "无需按住 Shift，用指定侧空格直接滑选跨行文本",
+                checked = settings.enableSplitSpaceSelect,
+                onCheckedChange = { AppPrefs.setEnableSplitSpaceSelect(it) }
+            )
+            if (settings.enableSplitSpaceSelect) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !settings.splitSpaceSelectOnRight,
+                        onClick = { AppPrefs.setSplitSpaceSelectOnRight(false) },
+                        label = { Text("左空格选区") }
+                    )
+                    FilterChip(
+                        selected = settings.splitSpaceSelectOnRight,
+                        onClick = { AppPrefs.setSplitSpaceSelectOnRight(true) },
+                        label = { Text("右空格选区") }
+                    )
+                }
+            }
+            SettingSwitchRow(
+                title = "按住 Shift + 拖动 2D 跨行选区",
+                subtitle = "适合平板双手快速框选文字",
+                checked = settings.enableShiftRightSwipeSelect,
+                onCheckedChange = { AppPrefs.setEnableShiftRightSwipeSelect(it) }
+            )
         }
 
-        // 2. Layout-Synchronized Per-Key Custom Flick / Long-press Output Editor (collapsed by default for 120fps phone scroll)
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showFlickEditor = !showFlickEditor },
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "逐键自定义上滑 / 长按内容（当前：${activeLayout.label}）",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
+        // ───────────────────────────── CARD 4 · 触感与触控纠偏 ─────────────────────────────
+        SoftKeyboardHubCard {
+            SoftKeyboardSectionHeader(
+                title = "触感与触控纠偏",
+                subtitle = "分级线性马达、分场景震动与落点校准"
+            )
+            SettingSwitchRow(
+                title = "按键震动反馈（线性马达分级调校）",
+                subtitle = "区分字符轻点、退格/功能键、长按上滑与滑移光标的细腻触感",
+                checked = settings.enableSoftHapticFeedback,
+                onCheckedChange = { AppPrefs.setEnableSoftHapticFeedback(it) }
+            )
+            if (settings.enableSoftHapticFeedback) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SoftHapticStrength.entries.forEach { st ->
+                        FilterChip(
+                            selected = settings.softHapticStrength == st,
+                            onClick = {
+                                AppPrefs.setSoftHapticStrength(st)
+                                SoftHapticFeedback.perform(view, SoftHapticKind.CHAR_TAP)
+                            },
+                            label = { Text(st.label) }
                         )
+                    }
+                }
+                SettingSwitchRow(
+                    title = "兼容震动通道（OriginOS / 魔改系统）",
+                    subtitle = if (SoftHapticFeedback.isVivoOriginOs) {
+                        "当前为 vivo / iQOO 机型，已默认走 CONTEXT_CLICK / LONG_PRESS 兼容通道"
+                    } else {
+                        "若当前机型无震感可开启，强制改走 CONTEXT_CLICK / LONG_PRESS 通道"
+                    },
+                    checked = settings.softHapticCompatChannel || SoftHapticFeedback.isVivoOriginOs,
+                    onCheckedChange = { enabled ->
+                        AppPrefs.setSoftHapticCompatChannel(enabled)
+                        SoftHapticFeedback.perform(view, SoftHapticKind.CHAR_TAP)
+                    }
+                )
+                SoftHapticSceneChips(settings = settings)
+                SoftHapticDiagnosticBlock()
+            }
+            HorizontalDivider(thickness = 0.5.dp)
+            SettingSwitchRow(
+                title = "按键按下气泡弹窗",
+                subtitle = "按下字符键时上方浮现放大的字母提示",
+                checked = settings.enableSoftKeyPopup,
+                onCheckedChange = { AppPrefs.setEnableSoftKeyPopup(it) }
+            )
+            HorizontalDivider(thickness = 0.5.dp)
+            Text("触控热区与防误触", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            SettingSwitchRow(
+                title = "0.25 键心豁免 + 边缘邻键触控护栏",
+                subtitle = "键心精准点击绝不误纠人名/网址，仅在边缘打滑且拼不出合法音节时拉回紧邻键，并分姿态本地校准落点偏移",
+                checked = settings.enableSpatialTouchGuard,
+                onCheckedChange = { AppPrefs.setEnableSpatialTouchGuard(it) }
+            )
+            SettingSwitchRow(
+                title = "动态按键触控热区",
+                subtitle = "根据拼音预测自动放大下一个可能字母的点击范围",
+                checked = settings.enableDynamicKeyHitTarget,
+                onCheckedChange = { AppPrefs.setEnableDynamicKeyHitTarget(it) }
+            )
+            SettingSwitchRow(
+                title = "触控偏移自学习",
+                subtitle = "自动贴合个人拇指按压习惯（密码框与无痕输入框停用）",
+                checked = settings.enableDynamicKeyHitAutoLearn,
+                onCheckedChange = { AppPrefs.setEnableDynamicKeyHitAutoLearn(it) }
+            )
+            OutlinedButton(onClick = {
+                AppPrefs.resetKeyTouchOffsets()
+                Toast.makeText(context, "已重置触控偏移校准数据", Toast.LENGTH_SHORT).show()
+            }) { Text("重置触控偏移校准") }
+        }
+    }
+}
+
+/** Orientation-aware one-line description of the selected Chinese key layout. */
+private fun softLayoutDescription(layout: ChineseKeyLayout, landscape: Boolean): String = when (layout) {
+    ChineseKeyLayout.QWERTY_26 ->
+        if (landscape) "分体 26 键：中间重叠 T/Y/G/V/B，左右拇指各顾半边"
+        else "经典 26 键全键盘，支持动态触控热区与防误触"
+    ChineseKeyLayout.COMPACT_18 ->
+        if (landscape) "分体 18 键：中间重叠 RT/Y/FG/H/VB，大键帽更不容易误触"
+        else "18 键精简布局（7+6+5），保留常用单韵母大按键"
+    ChineseKeyLayout.COMPACT_14 ->
+        if (landscape) "分体 14 键：中间重叠 TY/GH/CV/BN，宽大双字母键"
+        else "14 键双字母大按键（5+5+4），按 QWERTY 习惯排布"
+    ChineseKeyLayout.T9_9 ->
+        if (landscape) "双手分体九键：左右两侧各配完整 3×3 九宫格（左侧带标点/音节列，右侧带退格/回车）"
+        else "经典九宫格，左侧实时拼音筛选"
+}
+
+/* ------------------------------------ bottom-row order card --------------------------------- */
+
+@Composable
+private fun SoftBottomRowOrderCard(
+    settings: PadKeySettings,
+    subtitle: String? = null
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("底行按键排布", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    if (!subtitle.isNullOrEmpty()) {
                         Text(
-                            text = "已自定义 ${settings.softKeyFlickMap.size} 键 · 键盘已随布局同步",
+                            text = subtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (showFlickEditor && settings.softKeyFlickMap.isNotEmpty()) {
-                            TextButton(onClick = {
-                                AppPrefs.resetSoftKeyFlickMap()
-                                editingKeyId = null
-                            }) { Text("全部还原") }
-                        }
-                        Text(
-                            text = if (showFlickEditor) "收起 ▴" else "展开 ▾",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
                 }
-
-                if (showFlickEditor) {
-                editorRows.forEach { rowCells ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        rowCells.forEach { cell ->
-                            val isCustom = settings.softKeyFlickMap.containsKey(cell.keyId)
-                            val shownSub = if (isCustom) settings.softKeyFlickMap[cell.keyId].orEmpty() else cell.defaultSub
-                            val selected = editingKeyId == cell.keyId
-                            Surface(
-                                shape = RoundedCornerShape(7.dp),
-                                color = when {
-                                    selected -> MaterialTheme.colorScheme.primaryContainer
-                                    isCustom -> MaterialTheme.colorScheme.secondaryContainer
-                                    else -> MaterialTheme.colorScheme.surface
-                                },
-                                border = BorderStroke(
-                                    width = if (selected || isCustom) 1.2.dp else 0.6.dp,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(46.dp)
-                                    .clickable {
-                                        if (selected) {
-                                            editingKeyId = null
-                                        } else {
-                                            editingKeyId = cell.keyId
-                                            editingKeyDisplay = cell.mainLabel
-                                            draftFlick = shownSub
-                                        }
-                                    }
-                            ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
-                                ) {
-                                    Text(
-                                        text = shownSub.ifEmpty { "空" }.take(3),
-                                        fontSize = 9.sp,
-                                        color = if (isCustom) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                                    )
-                                    Text(
-                                        text = cell.mainLabel,
-                                        fontSize = if (cell.mainLabel.length >= 3) 11.sp else 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (expanded) {
+                        TextButton(onClick = { AppPrefs.resetSoftBottomRow() }) { Text("恢复默认") }
+                    }
+                    Text(
+                        text = if (expanded) "收起 ▴" else "展开 ▾",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+            if (expanded) {
+                val order = SoftBottomKey.normalizeOrder(settings.softBottomRowOrder)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    order.forEachIndexed { idx, keyId ->
+                        val spec = SoftBottomKey.fromId(keyId) ?: return@forEachIndexed
+                        val visible = keyId !in settings.softBottomRowHidden
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.surface)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = spec.label,
+                                fontWeight = FontWeight.Medium,
+                                color = if (visible) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                if (spec.canHide) {
+                                    FilterChip(
+                                        selected = visible,
+                                        onClick = { AppPrefs.toggleSoftBottomKeyVisible(keyId) },
+                                        label = { Text(if (visible) "显示" else "隐藏") }
                                     )
                                 }
+                                OutlinedButton(
+                                    enabled = idx > 0,
+                                    onClick = {
+                                        val next = order.toMutableList()
+                                        val tmp = next[idx - 1]
+                                        next[idx - 1] = next[idx]
+                                        next[idx] = tmp
+                                        AppPrefs.setSoftBottomRowOrder(next)
+                                    }
+                                ) { Text("←") }
+                                OutlinedButton(
+                                    enabled = idx < order.lastIndex,
+                                    onClick = {
+                                        val next = order.toMutableList()
+                                        val tmp = next[idx + 1]
+                                        next[idx + 1] = next[idx]
+                                        next[idx] = tmp
+                                        AppPrefs.setSoftBottomRowOrder(next)
+                                    }
+                                ) { Text("→") }
                             }
                         }
-                    }
-                }
-
-                editingKeyId?.let { keyId ->
-                    HorizontalDivider(thickness = 0.5.dp)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = draftFlick,
-                            onValueChange = { draftFlick = it },
-                            modifier = Modifier.weight(1f),
-                            singleLine = true,
-                            label = { Text("「$editingKeyDisplay」上滑/长按输出（留空=禁用）") },
-                            placeholder = { Text("如：1 / ？ / (ﾟ∀。) / 常用短语") }
-                        )
-                        Button(onClick = {
-                            AppPrefs.setSoftKeyFlickOutput(keyId, draftFlick)
-                            editingKeyId = null
-                        }) { Text("保存") }
-                        OutlinedButton(onClick = {
-                            AppPrefs.setSoftKeyFlickOutput(keyId, null)
-                            editingKeyId = null
-                        }) { Text("默认") }
-                    }
-                }
-                }
-            }
-        }
-
-        // 3. Phone Height, Bottom Chin & Clipboard
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("手机尺寸与底部垫高条", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text("手机键盘高度", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0 to "紧凑", 1 to "标准", 2 to "舒适").forEach { (lvl, lbl) ->
-                        FilterChip(
-                            selected = port.heightLevel == lvl,
-                            onClick = { AppPrefs.setSoftHeightLevel(isLandscape = false, level = lvl) },
-                            label = { Text(lbl) }
-                        )
-                    }
-                }
-                SettingSwitchRow(
-                    title = "底部快捷垫高条",
-                    subtitle = "抬高键盘防误触底部手势条，提供切换输入法与快捷入口",
-                    checked = settings.softKeyboardBottomChinEnabled,
-                    onCheckedChange = { AppPrefs.setSoftKeyboardBottomChinEnabled(it) }
-                )
-                if (settings.softKeyboardBottomChinEnabled) {
-                    Text(
-                        text = "垫高条高度：${settings.softKeyboardBottomChinHeightDp} dp",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Slider(
-                        value = settings.softKeyboardBottomChinHeightDp.toFloat(),
-                        onValueChange = { AppPrefs.setSoftKeyboardBottomChinHeightDp(it.roundToInt()) },
-                        valueRange = AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP.toFloat()..AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP.toFloat()
-                    )
-                    Text(
-                        text = "底栏两侧避让间隔：${settings.softBottomChinHorizontalPaddingDp} dp（主键盘/剪贴板/符号面板同步）",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Slider(
-                        value = settings.softBottomChinHorizontalPaddingDp.toFloat(),
-                        onValueChange = { AppPrefs.setSoftBottomChinHorizontalPaddingDp(it.roundToInt()) },
-                        valueRange = AppPrefs.MIN_BOTTOM_CHIN_HORIZ_PADDING_DP.toFloat()..AppPrefs.MAX_BOTTOM_CHIN_HORIZ_PADDING_DP.toFloat()
-                    )
-                }
-                SettingSwitchRow(
-                    title = "竖屏 14 / 18 键左侧快捷符号栏",
-                    subtitle = "手机窄屏默认关闭以留出更宽字母键，需要时可单独开启（与横屏独立）",
-                    checked = port.compactLeftSymbolRail,
-                    onCheckedChange = { AppPrefs.setCompactLeftSymbolRail(isLandscape = false, enabled = it) }
-                )
-                SettingSwitchRow(
-                    title = "0.25 键心豁免 + 边缘邻键触控护栏",
-                    subtitle = "键心精准点击绝不误纠，边缘打滑自动拉回紧邻键",
-                    checked = settings.enableSpatialTouchGuard,
-                    onCheckedChange = { AppPrefs.setEnableSpatialTouchGuard(it) }
-                )
-                SettingSwitchRow(
-                    title = "手机剪贴板默认展开选中条目全文",
-                    subtitle = "关闭时点选条目后再点「全文」查看",
-                    checked = settings.phoneClipboardPreviewExpanded,
-                    onCheckedChange = { AppPrefs.setPhoneClipboardPreviewExpanded(it) }
-                )
-            }
-        }
-
-        // 4. Bottom-Row Key Order & Visibility Editor (shared with Tablet page)
-        SoftBottomRowOrderCard(settings = settings)
-
-        // 5. Shareable Layout JSON Export / Import
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("单布局配置导入 / 导出（分享方案）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Button(onClick = {
-                        val json = AppPrefs.exportSoftLayoutProfileJson(settings)
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("ChisaKeyLayout", json))
-                        Toast.makeText(context, "布局配置已复制到剪贴板", Toast.LENGTH_SHORT).show()
-                    }) { Text("复制当前布局配置") }
-                    OutlinedButton(onClick = { showJsonBox = !showJsonBox }) {
-                        Text(if (showJsonBox) "收起导入框" else "粘贴导入布局")
-                    }
-                }
-                AnimatedVisibility(visible = showJsonBox) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = jsonDraft,
-                            onValueChange = { jsonDraft = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            minLines = 3,
-                            maxLines = 6,
-                            label = { Text("粘贴布局配置 JSON") }
-                        )
-                        Button(onClick = {
-                            val ok = AppPrefs.importSoftLayoutProfileJson(jsonDraft)
-                            Toast.makeText(context, if (ok) "布局方案已导入" else "格式不对，导入失败", Toast.LENGTH_SHORT).show()
-                            if (ok) {
-                                jsonDraft = ""
-                                showJsonBox = false
-                            }
-                        }) { Text("确认导入") }
                     }
                 }
             }

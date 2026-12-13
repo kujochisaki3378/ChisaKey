@@ -66,6 +66,7 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import com.padkeyext.data.input.SmartInputHelper
 import com.padkeyext.data.pinyin.ImeCandidate
+import com.padkeyext.data.pinyin.ShuangpinScheme
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.ChineseKeyLayout
 import com.padkeyext.data.prefs.InputLanguage
@@ -807,8 +808,18 @@ internal fun SoftTopBar(
             // Floating pinyin pill above top-left of candidate bar (hidden when dedicated pinned row is active)
             if (!hideInlinePinyin) {
             val rawDisplay = state.composingDisplay.ifEmpty { state.composingRaw }
-            val caretOffset = SmartInputHelper.mapRawCursorToDisplayIndex(rawDisplay, state.composingCursor)
-                .coerceIn(0, rawDisplay.length)
+            val effectiveSpScheme = if (state.inputLanguage == InputLanguage.CHINESE) {
+                settings.shuangpinScheme
+            } else {
+                ShuangpinScheme.OFF
+            }
+            val caretOffset = SmartInputHelper.mapRawCursorToDisplayIndex(
+                display = rawDisplay,
+                rawCursor = state.composingCursor,
+                rawInput = state.composingRaw,
+                shuangpinScheme = effectiveSpScheme,
+                shuangpinShowRawKeys = settings.shuangpinDisplayRawKeys
+            ).coerceIn(0, rawDisplay.length)
             Popup(
                 alignment = Alignment.TopStart,
                 offset = IntOffset(floatingPinyinOffsetX, floatingPinyinOffsetY),
@@ -839,6 +850,9 @@ internal fun SoftTopBar(
                         letterSpacing = if (isEditingPinyin) 2.2.sp else 0.4.sp,
                         textColor = palette.keyText,
                         caretColor = palette.enterBg,
+                        composingRaw = state.composingRaw,
+                        shuangpinScheme = effectiveSpScheme,
+                        shuangpinShowRawKeys = settings.shuangpinDisplayRawKeys,
                         onSetComposingCursor = { pos ->
                             pinyinTappedEditing = true
                             onSetComposingCursor(pos)
@@ -1006,12 +1020,27 @@ internal fun SoftTopBar(
         if (swipeDeleteSteps > 0 && !(hideInlinePinyin && state.composingRaw.isNotEmpty())) {
             if (state.composingRaw.isNotEmpty()) {
                 val rawDisplay = state.composingDisplay.ifEmpty { state.composingRaw }
-                val caretOffset = SmartInputHelper.mapRawCursorToDisplayIndex(rawDisplay, state.composingCursor)
-                    .coerceIn(0, rawDisplay.length)
+                val effectiveSpScheme = if (state.inputLanguage == InputLanguage.CHINESE) {
+                    settings.shuangpinScheme
+                } else {
+                    ShuangpinScheme.OFF
+                }
+                val caretOffset = SmartInputHelper.mapRawCursorToDisplayIndex(
+                    display = rawDisplay,
+                    rawCursor = state.composingCursor,
+                    rawInput = state.composingRaw,
+                    shuangpinScheme = effectiveSpScheme,
+                    shuangpinShowRawKeys = settings.shuangpinDisplayRawKeys
+                ).coerceIn(0, rawDisplay.length)
                 val delCount = state.composingSwipeDeleteCount.coerceIn(0, state.composingCursor)
                 val delStartDisp = if (delCount > 0) {
-                    SmartInputHelper.mapRawCursorToDisplayIndex(rawDisplay, (state.composingCursor - delCount).coerceAtLeast(0))
-                        .coerceIn(0, caretOffset)
+                    SmartInputHelper.mapRawCursorToDisplayIndex(
+                        display = rawDisplay,
+                        rawCursor = (state.composingCursor - delCount).coerceAtLeast(0),
+                        rawInput = state.composingRaw,
+                        shuangpinScheme = effectiveSpScheme,
+                        shuangpinShowRawKeys = settings.shuangpinDisplayRawKeys
+                    ).coerceIn(0, caretOffset)
                 } else -1
                 Row(
                     modifier = Modifier
@@ -1228,8 +1257,18 @@ internal fun SoftTopBar(
             var tabletPinyinTappedEditing by remember(state.composingRaw.isEmpty()) { mutableStateOf(false) }
             val isEditingTabletPinyin = tabletPinyinTappedEditing || isGlidingCursor || state.composingCursor < state.composingRaw.length
             val rawDisplay = state.composingDisplay.ifEmpty { state.composingRaw }
-            val caretOffset = SmartInputHelper.mapRawCursorToDisplayIndex(rawDisplay, state.composingCursor)
-                .coerceIn(0, rawDisplay.length)
+            val effectiveSpScheme = if (state.inputLanguage == InputLanguage.CHINESE) {
+                settings.shuangpinScheme
+            } else {
+                ShuangpinScheme.OFF
+            }
+            val caretOffset = SmartInputHelper.mapRawCursorToDisplayIndex(
+                display = rawDisplay,
+                rawCursor = state.composingCursor,
+                rawInput = state.composingRaw,
+                shuangpinScheme = effectiveSpScheme,
+                shuangpinShowRawKeys = settings.shuangpinDisplayRawKeys
+            ).coerceIn(0, rawDisplay.length)
             BlinkingComposingText(
                 rawDisplay = rawDisplay,
                 composingRawLength = state.composingRaw.length,
@@ -1237,6 +1276,9 @@ internal fun SoftTopBar(
                 fontSize = if (isEditingTabletPinyin) 17.5.sp else 13.sp,
                 textColor = palette.accentText,
                 caretColor = palette.enterBg,
+                composingRaw = state.composingRaw,
+                shuangpinScheme = effectiveSpScheme,
+                shuangpinShowRawKeys = settings.shuangpinDisplayRawKeys,
                 onSetComposingCursor = { pos ->
                     tabletPinyinTappedEditing = true
                     onSetComposingCursor(pos)

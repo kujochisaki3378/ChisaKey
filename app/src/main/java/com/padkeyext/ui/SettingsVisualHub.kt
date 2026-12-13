@@ -1,14 +1,8 @@
 package com.padkeyext.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.content.Intent
-import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,8 +13,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -47,13 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -61,25 +47,26 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.padkeyext.data.input.SmartInputHelper
-import com.padkeyext.data.pinyin.ShuangpinScheme
-import com.padkeyext.data.pinyin.T9PinyinEngine
 import com.padkeyext.data.prefs.AppPrefs
-import com.padkeyext.data.prefs.CandidatePositionMode
 import com.padkeyext.data.prefs.ChineseKeyLayout
 import com.padkeyext.data.prefs.CursorGlideMode
-import com.padkeyext.data.prefs.HwSoftKeyboardPolicy
 import com.padkeyext.data.prefs.PadKeySettings
 import com.padkeyext.data.prefs.PostDeleteMode
-import com.padkeyext.data.prefs.SoftBottomKey
-import com.padkeyext.data.prefs.SoftCapsLockMode
-import com.padkeyext.data.prefs.SoftHapticStrength
 import com.padkeyext.data.prefs.SoftLetterLongPressMode
-import com.padkeyext.data.prefs.TriggerHotkey
-import com.padkeyext.data.symbol.SymbolRepository
 import com.padkeyext.ime.KeyboardThemePresets
-import com.padkeyext.ime.SoftHapticFeedback
-import com.padkeyext.ime.SoftHapticKind
 import kotlin.math.roundToInt
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
+import com.padkeyext.data.pinyin.ExtensionDictManager
+import com.padkeyext.data.symbol.CustomLexiconStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class KeyboardHotspot(val label: String) {
     TOOLBAR("候选栏与工具栏"),
@@ -97,31 +84,52 @@ data class SettingsQuickSearchEntry(
 )
 
 val SETTINGS_SEARCH_INDEX: List<SettingsQuickSearchEntry> = listOf(
-    SettingsQuickSearchEntry("平板横屏布局（26 / 18 / 14 / 九键）与分体宽度、微触控板", "平板 横屏 分体 宽度 微触控 悬浮 符号触控 fenti pingban hengping 18 14 26", "tablet"),
-    SettingsQuickSearchEntry("手机竖屏布局（26 / 18 / 14 / 九键）与左侧符号栏、逐键上滑", "手机 竖屏 26 18 14 九键 t9 布局 上滑 符号栏 shouji shuping buju", "phone", KeyboardHotspot.LETTERS),
-    SettingsQuickSearchEntry("顶部独立数字行 & 底行按键排布 & 垫高条", "数字行 5行 底行 逗号 句号 垫高条 小窗 shuzi dihang xiaochuang", "phone", KeyboardHotspot.BOTTOM_ROW),
+    // ── 首页 ──
+    SettingsQuickSearchEntry("新手演练场 & 点哪改哪：直接点击键盘区域快速调整", "演练场 新手 点哪改哪 键盘区域 快速 调整 yanlianchang diandangai", "home"),
+    SettingsQuickSearchEntry("问题排查与诊断日志（一键复制机型环境与最近崩溃日志）", "问题排查 诊断日志 崩溃 闪退 复制诊断 机型 环境 日志 wenanti zhenduan rizhi", "home"),
+    // ── 拼音与候选 ──
+    SettingsQuickSearchEntry("双拼方案（小鹤 / 自然码 / 微软 / 搜狗）、显示拼音/显示键位与模糊音总开关", "拼音 双拼 方案 小鹤 自然码 微软 搜狗 显示键位 显示拼音 编码 模糊音 shuangpin fangan jianwei xianshi mohuyin pinyin", "pinyin"),
+    SettingsQuickSearchEntry("模糊音单对精细调整（z↔zh / c↔ch / s↔sh / an↔ang / en↔eng / in↔ing / n↔l / f↔h / r↔l）", "模糊音 单对 精细 调整 平舌 翘舌 前后鼻音 南方 mohuyin danhui jingxi", "pinyin"),
+    SettingsQuickSearchEntry("拼音按键自动纠错（相邻键误触 / 漏键自动改写）", "拼音 自动纠错 误触 漏键 改写 相邻键 zidong jiucuo wuchu", "pinyin"),
+    SettingsQuickSearchEntry("单字自动调频学习 & 一键清空已学习词频与二元习惯", "单字 学习 调频 清空学习 词频 二元 习惯 danzi xuexi qingkong", "pinyin"),
+    SettingsQuickSearchEntry("下一词联想与自定义联想规则（如 呢 → ？）", "联想 下一词 自定义联想规则 关联 预测 问号 lianxiang guize yuce", "pinyin"),
+    SettingsQuickSearchEntry("人名候选过滤 & 自定义人名", "人名 屏蔽 过滤 姓名 自定义人名 renming xingming", "pinyin"),
+    SettingsQuickSearchEntry("中英混输 / 英文预测 / 云拼音", "中英 混输 英文 预测 云拼音 联网 zhongying hunshu yunpinyin", "pinyin"),
+    SettingsQuickSearchEntry("符号联想 / Emoji 联想 / 化学式快速输入 (vc 模式)", "符号 联想 emoji 颜文字 化学 化学式 离子 上标 下标 vc fuhao huaxue", "pinyin"),
+    // ── 软键盘与手势 ──
+    SettingsQuickSearchEntry("竖屏 / 横屏独立布局（26 / 18 / 14 / 九键）、分体宽度、悬浮小键盘", "竖屏 横屏 布局 26 18 14 九键 t9 分体 宽度 悬浮 小键盘 shuping hengping fenti xuanfu", "keyboard"),
+    SettingsQuickSearchEntry("顶部独立数字行 & 底部快捷垫高条 & 底行按键管理", "数字行 5行 底行 按键 管理 垫高条 小窗 shuzi dihang diangao", "keyboard"),
+    SettingsQuickSearchEntry("逐键上滑自定义 & 字母长按行为 & 长按触发延时", "逐键 上滑 自定义 长按 行为 延时 触发 shanghua changan yanshi", "keyboard"),
+    SettingsQuickSearchEntry("大写锁定触发方式 & 中文模式单击 Shift 连续大写", "大写 锁定 shift 双击 长按 caps 连续大写 字母大写 daxie suoding", "keyboard"),
+    SettingsQuickSearchEntry("退格删字后行为 & 左滑快删", "退格 删除 撤回 改选 切词 左滑 快删 tuige shanchu", "keyboard"),
+    SettingsQuickSearchEntry("滑移光标（仅空格 / 全键盘 / 底部长条 / 触发距离）", "光标 滑动 空格 吞键 灵敏度 距离 跨行 底部长条 guangbiao huadong", "keyboard"),
+    SettingsQuickSearchEntry("分体双空格分工 & Shift 拖动 2D 跨行选区", "分体 双空格 分工 选区 2d 跨行 拖动 fenti shuangkongge", "keyboard"),
+    SettingsQuickSearchEntry("按键震动 / 场景细分震动 / 按键气泡弹窗", "震动 马达 触感 场景 细分 气泡 弹窗 originos zhendong qipao", "keyboard"),
+    SettingsQuickSearchEntry("触控护栏 / 动态热区 / 热区自学习 / 重置触控偏移校准", "触控 护栏 动态 热区 自学习 偏移 校准 重置 chukong hrequ", "keyboard"),
+    // ── 外观与主题 ──
+    SettingsQuickSearchEntry("外观主题 & 主题预设 & 跟随系统日夜配对 & 自定义配色与圆角", "皮肤 主题 预设 配色 圆角 跟随系统 日夜 浅色 深色 zhuti pifu yushe peise riye", "appearance"),
+    SettingsQuickSearchEntry("工具栏按钮顺序与对齐", "工具栏 顺序 排列 对齐 按钮 gongjulan shunxu duiqi", "appearance"),
+    SettingsQuickSearchEntry("桌面应用图标样式切换", "桌面 图标 样式 应用图标 launcher tubiao", "appearance"),
+    SettingsQuickSearchEntry("拼音候选单独顶行 & 空格键极简图形", "拼音 候选 单独 一行 顶出 空格 图形 极简 图标 pinyin houxuan kongge", "appearance"),
+    // ── 剪贴板与排版 ──
+    SettingsQuickSearchEntry("顶栏快捷粘贴 / 验证码胶囊 & 自动忽略敏感剪贴板 & 手机剪贴板默认展开", "粘贴 胶囊 验证码 隐私 敏感 剪贴板 忽略 手机 展开 zhantie jiandban yinsi", "clipboard"),
+    SettingsQuickSearchEntry("一键清空非置顶剪贴板历史", "清空 剪贴板 历史 置顶 qingkong jiandban lishi", "clipboard"),
+    SettingsQuickSearchEntry("符号面板微触控（松手即上屏 / 同侧 / 靠左 / 侧栏宽度 / 触控宽度）", "符号 微触控 松手 上屏 同侧 靠左 侧栏 宽度 触控 fuhao weichukong", "clipboard"),
+    SettingsQuickSearchEntry("智能标点与排版（全角 / 智能半角 / 成对括号 / 中英空格 / 数学运算符空格）", "标点 全角 半角 智能 括号 成对 中英 空格 数学 运算符 biaodian quanjuo", "clipboard"),
+    // ── 外接键盘 ──
     SettingsQuickSearchEntry("外接键盘候选条大小调整（80%–150%）", "外接 物理 候选条 大小 缩放 字号 waijie wuli houxuan daxiao", "hardware"),
-    SettingsQuickSearchEntry("外接物理键盘时弹出虚拟键盘（智能按需切换）", "物理键盘 虚拟键盘 软键盘 一体壳 弹出 ruanjianpan wuli", "hardware"),
+    SettingsQuickSearchEntry("外接物理键盘时弹出虚拟键盘（软键盘策略）", "物理键盘 虚拟键盘 软键盘 策略 一体壳 弹出 ruanjianpan wuli", "hardware"),
+    SettingsQuickSearchEntry("外接键盘快捷键、热键、浮条与字母长按", "实体 物理 蓝牙 快捷键 热键 alt+v alt+s 浮条 角落 长按 kuaijiejian", "hardware"),
     SettingsQuickSearchEntry("应用屏蔽 / 直通列表（Moonlight 串流 / Termux 终端 / 密码管理器）", "屏蔽 直通 moonlight termux parsec steam 串流 终端 密码 pingbi zhitong", "hardware"),
-    SettingsQuickSearchEntry("外接键盘快捷键、浮条与字母长按", "实体 物理 蓝牙 快捷键 alt+v alt+s 浮条 角落 长按 kuaijiejian", "hardware"),
-    SettingsQuickSearchEntry("线性马达分级震动 & OriginOS 触感反馈检测 & 兼容通道", "震动 马达 触感反馈 originos vivo 轻柔 强劲 没震动 zhendong zd mada chugan", "general"),
-    SettingsQuickSearchEntry("外观皮肤 & 跟随系统日夜配对 & 自定义主题预设", "皮肤 主题 配色 圆角 预设 自定义主题 跟随系统 日夜 浅色 深色 zhuti pifu yushe peise riye", "appearance"),
-    SettingsQuickSearchEntry("大写锁定 / 中文单击连续大写 / 长按字母输出大写", "大写 锁定 shift 双击 长按 caps 连续大写 字母大写 daxie suoding", "general"),
-    SettingsQuickSearchEntry("自定义下一词联想规则（如 呢 → ？）", "联想 自定义 下一词 规则 问号 呢 吗 标点 lianxiang guize", "general"),
-    SettingsQuickSearchEntry("人名候选开关 & 自定义人名", "人名 屏蔽 过滤 姓名 自定义人名 renming xingming", "general"),
-    SettingsQuickSearchEntry("拼音候选栏样式（独立顶出一行 / 悬浮拼音胶囊）", "拼音 候选 单独 一行 顶出 悬浮 遮挡 pinyin houxuan yihang", "general", KeyboardHotspot.TOOLBAR),
-    SettingsQuickSearchEntry("符号联想开关 & 分组白名单 & 长按降频/屏蔽", "符号 联想 屏蔽 降频 数学 希腊 箭头 颜文字 emoji fuhao lianxiang", "general"),
-    SettingsQuickSearchEntry("上滑 / 长按快捷输入独立开关", "上滑 长按 快捷 分开 开关 shanghua changan", "general"),
-    SettingsQuickSearchEntry("退格删字后行为 & 左滑快删 & 软/硬键盘独立设置", "退格 删除 撤回 改选 切词 拼音 同步 联想 预测 tuige shanchu", "general", KeyboardHotspot.BACKSPACE),
-    SettingsQuickSearchEntry("滑移光标（仅空格 / 全键盘 / 底部长条 / 触发距离）", "光标 滑动 空格 吞键 灵敏度 距离 跨行 底部长条 guangbiao huadong", "general", KeyboardHotspot.SPACE),
-    SettingsQuickSearchEntry("双拼方案与模糊音", "双拼 小鹤 自然码 微软 搜狗 模糊音 纠错 云拼音 shuangpin mohuyin", "general"),
-    SettingsQuickSearchEntry("化学式 & 化合物快速输入 (vc 模式)", "化学 化学式 离子 上标 下标 化合物 vc huaxue", "general"),
-    SettingsQuickSearchEntry("空格键图形样式（极简线条 / 文字）", "空格 图形 图标 样式 space kongge", "general"),
-    SettingsQuickSearchEntry("扩展专业词库（化学/地质/医学/萌娘/游戏/热词）与备份", "导出 导入 备份 词库 化学 物理 地质 医学 动漫 游戏 新番 热词 萌娘 ciku beifen", "lexicon")
+    // ── 词库与备份 ──
+    SettingsQuickSearchEntry("扩展专业词库（白霜 / 万象 / 萌娘 / 搜狗直导）与 Tier-3 权重归一化", "专业词库 ext dict 扩展 词库 tier-3 归一化 权重 白霜 万象 萌娘 搜狗 ciku", "lexicon"),
+    SettingsQuickSearchEntry("本地导入词库（.scel / .yaml）与一键清空本地导入词库", "本地 导入 词库 scel yaml 清空 bendi daoru", "lexicon"),
+    SettingsQuickSearchEntry("颜文字 / 自定义符号库 / 自定义 V 模式（vm / vtex 分组）", "颜文字 符号库 自定义 v 模式 分组 快捷语 yanwenzi fuhaoku", "lexicon"),
+    SettingsQuickSearchEntry("自定义词条与学习词条 & 选择性配置导出与备份恢复", "词条 自定义 学习 导出 导入 备份 恢复 选择性 cikao beifen", "lexicon")
 )
 
 val SETTINGS_SUGGESTED_QUERIES: List<String> = listOf(
-    "震动", "横竖屏", "主题预设", "Moonlight", "符号联想", "独立拼音行", "大写锁定", "退格"
+    "双拼", "模糊音", "震动", "主题预设", "分体", "符号微触控", "标点", "Tier-3"
 )
 
 fun searchSettingsIndex(rawQuery: String): List<SettingsQuickSearchEntry> {
@@ -535,6 +543,18 @@ fun InteractiveKeyboardSettingsMap(
                 }
             }
 
+            Text(
+                text = "快速前往",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = { onJumpToPage("pinyin") }) { Text("拼音与候选 →") }
+                TextButton(onClick = { onJumpToPage("keyboard") }) { Text("软键盘与手势 →") }
+                TextButton(onClick = { onJumpToPage("appearance") }) { Text("外观与主题 →") }
+                TextButton(onClick = { onJumpToPage("clipboard") }) { Text("剪贴板与排版 →") }
+            }
+
             AnimatedVisibility(visible = selectedHotspot != null) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -561,8 +581,8 @@ fun InteractiveKeyboardSettingsMap(
                                     checked = settings.enableTopBarClipboardSuggestion,
                                     onCheckedChange = { AppPrefs.setEnableTopBarClipboardSuggestion(it) }
                                 )
-                                TextButton(onClick = { onJumpToPage("general") }) {
-                                    Text("去通用设置调整工具栏与皮肤 →")
+                                TextButton(onClick = { onJumpToPage("appearance") }) {
+                                    Text("去外观与主题调整工具栏与皮肤 →")
                                 }
                             }
                             KeyboardHotspot.LETTERS -> {
@@ -592,8 +612,8 @@ fun InteractiveKeyboardSettingsMap(
                                         )
                                     }
                                 }
-                                TextButton(onClick = { onJumpToPage("phone") }) {
-                                    Text("去手机软键盘逐键自定义上滑内容 →")
+                                TextButton(onClick = { onJumpToPage("keyboard") }) {
+                                    Text("去软键盘与手势逐键自定义上滑内容 →")
                                 }
                             }
                             KeyboardHotspot.BACKSPACE -> {
@@ -607,8 +627,8 @@ fun InteractiveKeyboardSettingsMap(
                                         )
                                     }
                                 }
-                                TextButton(onClick = { onJumpToPage("general") }) {
-                                    Text("去通用设置分开调软/硬键盘 →")
+                                TextButton(onClick = { onJumpToPage("keyboard") }) {
+                                    Text("去软键盘与手势分开调软/硬键盘 →")
                                 }
                             }
                             KeyboardHotspot.SPACE -> {
@@ -642,8 +662,8 @@ fun InteractiveKeyboardSettingsMap(
                                     checked = settings.softKeyboardBottomChinEnabled,
                                     onCheckedChange = { AppPrefs.setSoftKeyboardBottomChinEnabled(it) }
                                 )
-                                TextButton(onClick = { onJumpToPage("phone") }) {
-                                    Text("去手机软键盘调整底行按键排布 →")
+                                TextButton(onClick = { onJumpToPage("keyboard") }) {
+                                    Text("去软键盘与手势调整底行按键排布 →")
                                 }
                             }
                             null -> Unit
@@ -652,5 +672,404 @@ fun InteractiveKeyboardSettingsMap(
                 }
             }
         }
+    }
+}
+
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SettingsCustomVGroupsCard() {
+    val groups by CustomLexiconStore.customVGroups.collectAsState()
+    var prefixInput by remember { mutableStateOf("") }
+    var titleInput by remember { mutableStateOf("") }
+    var selectedPrefix by remember { mutableStateOf<String?>(null) }
+    var itemContent by remember { mutableStateOf("") }
+    var itemKey by remember { mutableStateOf("") }
+    var itemLabel by remember { mutableStateOf("") }
+    var msg by remember { mutableStateOf("") }
+
+    val activeGroup = groups.firstOrNull { it.prefix == selectedPrefix } ?: groups.firstOrNull()
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("自定义符号库 & 自定义 V 模式（快速检索）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "自定义 v<前缀> 分组（如 vm 常用语 / vtex 公式），打 v<前缀><简码> 秒出候选，并同步显示在符号面板「自定」分类中。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = prefixInput,
+                    onValueChange = { prefixInput = it },
+                    modifier = Modifier.weight(0.9f),
+                    singleLine = true,
+                    label = { Text("前缀(如 m)") },
+                    prefix = { Text("v") }
+                )
+                OutlinedTextField(
+                    value = titleInput,
+                    onValueChange = { titleInput = it },
+                    modifier = Modifier.weight(1.3f),
+                    singleLine = true,
+                    label = { Text("分组名(如 常用语)") }
+                )
+                Button(
+                    onClick = {
+                        val norm = CustomLexiconStore.normalizeVPrefix(prefixInput)
+                        if (CustomLexiconStore.upsertVGroup(prefixInput, titleInput)) {
+                            selectedPrefix = norm
+                            prefixInput = ""
+                            titleInput = ""
+                            msg = "已保存分组 v$norm"
+                        } else {
+                            msg = "请输入英文字母/数字前缀"
+                        }
+                    }
+                ) { Text("新建") }
+            }
+
+            if (groups.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    groups.forEach { g ->
+                        FilterChip(
+                            selected = activeGroup?.prefix == g.prefix,
+                            onClick = { selectedPrefix = g.prefix },
+                            label = { Text("v${g.prefix} · ${g.title} (${g.items.size})") }
+                        )
+                    }
+                }
+            }
+
+            if (activeGroup != null) {
+                HorizontalDivider(thickness = 0.5.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "当前分组：v${activeGroup.prefix}（${activeGroup.title}）",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium
+                    )
+                    TextButton(
+                        onClick = {
+                            CustomLexiconStore.deleteVGroup(activeGroup.prefix)
+                            selectedPrefix = null
+                            msg = "已删除分组 v${activeGroup.prefix}"
+                        }
+                    ) { Text("删除分组") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = itemKey,
+                        onValueChange = { itemKey = it },
+                        modifier = Modifier.weight(0.8f),
+                        singleLine = true,
+                        label = { Text("简码(如 yx)") }
+                    )
+                    OutlinedTextField(
+                        value = itemLabel,
+                        onValueChange = { itemLabel = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text("说明(可选)") }
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = itemContent,
+                        onValueChange = { itemContent = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text("符号或常用语内容") }
+                    )
+                    Button(
+                        onClick = {
+                            val ok = CustomLexiconStore.addVGroupItem(
+                                activeGroup.prefix,
+                                com.padkeyext.data.symbol.CustomVGroupItem(
+                                    content = itemContent,
+                                    label = itemLabel,
+                                    key = itemKey
+                                )
+                            )
+                            if (ok) {
+                                itemContent = ""
+                                itemKey = ""
+                                itemLabel = ""
+                                msg = "已添加到 v${activeGroup.prefix}"
+                            } else {
+                                msg = "请填写符号或常用语内容"
+                            }
+                        }
+                    ) { Text("添加") }
+                }
+
+                if (activeGroup.items.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        activeGroup.items.forEach { item ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(item.content, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                                        val meta = buildString {
+                                            append("v${activeGroup.prefix}${item.key}")
+                                            if (item.label.isNotEmpty()) append(" · ${item.label}")
+                                        }
+                                        Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                    TextButton(
+                                        onClick = { CustomLexiconStore.removeVGroupItem(activeGroup.prefix, item.content) }
+                                    ) { Text("删") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (msg.isNotEmpty()) {
+                Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SettingsExtDictPacksCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val statuses by ExtensionDictManager.packStatuses.collectAsState()
+    val totalExtWords by ExtensionDictManager.totalActiveWords.collectAsState()
+    var selectedCategory by remember { mutableStateOf("全部") }
+    var busyPackId by remember { mutableStateOf<String?>(null) }
+    var statusMsg by remember { mutableStateOf("") }
+    var localImportedCount by remember { mutableStateOf(0) }
+    var showClearLocalDialog by remember { mutableStateOf(false) }
+
+    fun refreshLocalImportedCount() {
+        scope.launch {
+            localImportedCount = withContext(Dispatchers.IO) { ExtensionDictManager.localCustomWordCount() }
+        }
+    }
+    LaunchedEffect(Unit) { refreshLocalImportedCount() }
+
+    val importLocalRimeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busyPackId = "_local_"
+        statusMsg = "正在解析本地词库（支持 .scel / .dict.yaml / .txt）..."
+        scope.launch(Dispatchers.IO) {
+            val res = runCatching {
+                val bytes = context.contentResolver.openInputStream(uri)
+                    ?.use { it.readBytes() }
+                    ?: error("无法读取文件")
+                val isScel = ExtensionDictManager.isSogouScelBytes(bytes)
+                val count = ExtensionDictManager.importLocalDictBytes(context, bytes).getOrThrow()
+                count to isScel
+            }
+            val newLocalCount = ExtensionDictManager.localCustomWordCount()
+            withContext(Dispatchers.Main) {
+                busyPackId = null
+                localImportedCount = newLocalCount
+                statusMsg = res.fold(
+                    onSuccess = { (n, isScel) ->
+                        if (isScel) "搜狗 .scel 细胞词库导入成功（共 $n 词，已即时生效）"
+                        else "本地 Rime / 文本词库导入成功（共 $n 词，已即时生效）"
+                    },
+                    onFailure = { e -> "导入失败：${e.message}" }
+                )
+            }
+        }
+    }
+
+    val categories = remember { listOf("全部", "理工学科", "医学健康", "动漫游戏", "热词百科") }
+    val filteredPacks = remember(selectedCategory) {
+        if (selectedCategory == "全部") ExtensionDictManager.catalog
+        else ExtensionDictManager.catalog.filter { it.category == selectedCategory }
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("扩展专业词库（白霜 · 万象 · 萌娘 · 搜狗直导）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "全线升级 2026 现役词库源，支持简拼命中，手机/平板均可在本地原生直读搜狗 .scel 细胞词库" +
+                            if (totalExtWords > 0) " · 当前已加载 $totalExtWords 扩展词" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "扩展词库已按 Tier-3 自动归一化权重，不会污染日常高频词",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "本地导入词库：$localImportedCount 词",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (localImportedCount > 0) {
+                            OutlinedButton(onClick = { showClearLocalDialog = true }) {
+                                Text("清空本地导入词库")
+                            }
+                        }
+                    }
+                }
+                OutlinedButton(
+                    enabled = busyPackId == null,
+                    onClick = { importLocalRimeLauncher.launch(arrayOf("*/*")) }
+                ) { Text("导入 .scel / .yaml") }
+            }
+
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                categories.forEach { cat ->
+                    FilterChip(
+                        selected = selectedCategory == cat,
+                        onClick = { selectedCategory = cat },
+                        label = { Text(cat) }
+                    )
+                }
+            }
+
+            if (statusMsg.isNotEmpty()) {
+                Text(statusMsg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                filteredPacks.forEach { pack ->
+                    val st = statuses[pack.id]
+                    val isBusy = busyPackId == pack.id
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "${pack.title}  (${pack.sizeHint})",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = pack.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (st?.downloaded == true) {
+                                    Text(
+                                        text = if (st.enabled) "已启用 · ${st.wordCount} 词" else "已下载未启用 · ${st.wordCount} 词",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (st.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            if (st?.downloaded == true) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Switch(
+                                        checked = st.enabled,
+                                        onCheckedChange = { enabled ->
+                                            scope.launch(Dispatchers.IO) {
+                                                ExtensionDictManager.setPackEnabled(pack.id, enabled)
+                                            }
+                                        }
+                                    )
+                                    TextButton(
+                                        enabled = busyPackId == null,
+                                        onClick = {
+                                            scope.launch(Dispatchers.IO) {
+                                                ExtensionDictManager.deletePack(pack.id)
+                                            }
+                                            statusMsg = "已删除「${pack.title}」"
+                                        }
+                                    ) { Text("删") }
+                                }
+                            } else {
+                                Button(
+                                    enabled = busyPackId == null,
+                                    onClick = {
+                                        busyPackId = pack.id
+                                        statusMsg = "正在下载并编译「${pack.title}」..."
+                                        scope.launch {
+                                            val res = ExtensionDictManager.downloadAndInstallPack(context, pack)
+                                            busyPackId = null
+                                            statusMsg = res.fold(
+                                                onSuccess = { n -> "「${pack.title}」安装成功（$n 词已启用）" },
+                                                onFailure = { e -> "下载失败：${e.message ?: "请检查网络或代理"}" }
+                                            )
+                                        }
+                                    }
+                                ) {
+                                    Text(if (isBusy) "下载中..." else "下载")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showClearLocalDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearLocalDialog = false },
+            title = { Text("清空本地导入词库？") },
+            text = { Text("将删除本机导入的 .scel / .yaml 本地词库（不影响已下载的线上扩展词库包），确定清空吗？") },
+            confirmButton = {
+                Button(onClick = {
+                    showClearLocalDialog = false
+                    scope.launch {
+                        withContext(Dispatchers.IO) { ExtensionDictManager.clearLocalCustomDict() }
+                        localImportedCount = 0
+                        statusMsg = "已清空本地导入词库"
+                        Toast.makeText(context, "已清空本地导入词库", Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("清空") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearLocalDialog = false }) { Text("取消") }
+            }
+        )
     }
 }

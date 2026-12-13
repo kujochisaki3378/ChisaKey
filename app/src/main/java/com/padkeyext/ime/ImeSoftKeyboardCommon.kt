@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +54,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import com.padkeyext.data.input.SmartInputHelper
+import com.padkeyext.data.pinyin.ShuangpinScheme
+import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.InputLanguage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -70,6 +73,18 @@ internal val LocalSoftSpaceGraphic = compositionLocalOf { true }
 internal val LocalSoftShiftHeld = compositionLocalOf { false }
 
 internal val LocalSoftSelecting2D = compositionLocalOf { false }
+
+/**
+ * Runtime-configurable soft-key long-press delay (PadKeySettings.softLongPressDelayMs, default 320 ms).
+ * Collected as Compose state — this file must never read `AppPrefs.settings.value` inside composition
+ * (compose lint StateFlowValueCalledInComposition). Callers use the value directly or capture it with
+ * `rememberUpdatedState(...)` for pointer/coroutine handlers.
+ */
+@Composable
+internal fun rememberSoftLongPressDelayMs(): Long {
+    val prefs by AppPrefs.settings.collectAsState()
+    return prefs.softLongPressDelayMs.toLong()
+}
 
 internal typealias SoftKbPalette = ResolvedKeyboardPalette
 
@@ -129,7 +144,10 @@ internal fun BlinkingComposingText(
     deleteHighlightStartDisplay: Int = -1,
     deleteHighlightEndDisplay: Int = -1,
     dangerBg: Color = Color.Unspecified,
-    dangerText: Color = Color.Unspecified
+    dangerText: Color = Color.Unspecified,
+    composingRaw: String = "",
+    shuangpinScheme: ShuangpinScheme = ShuangpinScheme.OFF,
+    shuangpinShowRawKeys: Boolean = false
 ) {
     val view = LocalView.current
     val density = LocalDensity.current
@@ -172,7 +190,7 @@ internal fun BlinkingComposingText(
     }
     Box(
         modifier = modifier
-            .pointerInput(rawDisplay, caretOffset, composingRawLength, padHPx) {
+            .pointerInput(rawDisplay, caretOffset, composingRawLength, padHPx, composingRaw, shuangpinScheme, shuangpinShowRawKeys) {
                 detectTapGestures { pos ->
                     val layout = textLayout ?: return@detectTapGestures
                     val adjX = (pos.x - padHPx).coerceIn(0f, layout.size.width.toFloat())
@@ -182,7 +200,10 @@ internal fun BlinkingComposingText(
                         rawDisplay = rawDisplay,
                         caretDisplayOffset = caretOffset,
                         tappedAnnotatedOffset = tappedOffset,
-                        rawLength = composingRawLength
+                        rawLength = composingRawLength,
+                        rawInput = composingRaw,
+                        shuangpinScheme = shuangpinScheme,
+                        shuangpinShowRawKeys = shuangpinShowRawKeys
                     )
                     SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
                     onSetComposingCursor(targetRawCursor)
@@ -354,7 +375,8 @@ internal fun RowScope.SoftKeyCap(
     subBottom: String = "",
     isSpaceKey: Boolean = false,
     enableFlickUp: Boolean = false,
-    longPressMs: Long = 320L,
+    // 0L = follow the runtime PadKeySettings.softLongPressDelayMs; >0L = explicit per-key override.
+    longPressMs: Long = 0L,
     fixedWidth: Dp? = null,
     repeatOnHold: Boolean = false,
     onTap: () -> Unit,
@@ -370,6 +392,8 @@ internal fun RowScope.SoftKeyCap(
     val scope = rememberCoroutineScope()
     val hapticEnabled by rememberUpdatedState(LocalSoftHapticEnabled.current)
     val popupEnabled = LocalSoftKeyPopupEnabled.current
+    val softLongPressDelayMs = rememberSoftLongPressDelayMs()
+    val effectiveLongPressMs = if (longPressMs > 0L) longPressMs else softLongPressDelayMs
     var pressed by remember { mutableStateOf(false) }
 
     val latestOnTap by rememberUpdatedState(onTap)
@@ -379,7 +403,7 @@ internal fun RowScope.SoftKeyCap(
     val latestLongState by rememberUpdatedState(onLongPressStateChange)
     val latestPressedChanged by rememberUpdatedState(onPressedChanged)
     val latestEnableFlick by rememberUpdatedState(enableFlickUp)
-    val latestLongPressMs by rememberUpdatedState(longPressMs)
+    val latestLongPressMs by rememberUpdatedState(effectiveLongPressMs)
     val latestRepeatOnHold by rememberUpdatedState(repeatOnHold)
 
     val flickUpPx = with(density) { 26.dp.toPx() }
@@ -599,6 +623,8 @@ internal fun RowScope.SoftBackspaceKey(
     val hapticEnabled by rememberUpdatedState(LocalSoftHapticEnabled.current)
     val shiftHeld by rememberUpdatedState(LocalSoftShiftHeld.current)
     val selecting2D by rememberUpdatedState(LocalSoftSelecting2D.current)
+    val softLongPressDelayMs = rememberSoftLongPressDelayMs()
+    val latestRepeatStartDelayMs by rememberUpdatedState(softLongPressDelayMs)
     var pressed by remember { mutableStateOf(false) }
 
     val latestOnBackspace by rememberUpdatedState(onBackspace)
@@ -640,7 +666,9 @@ internal fun RowScope.SoftBackspaceKey(
                         var consumedByShiftSelect = false
 
                         val repeatJob = if (startedWithShift) null else scope.launch {
-                            delay(350L)
+                            // Backspace auto-repeat starts after the user-configured long-press delay
+                            // (replaces the old hardcoded 350 ms hold).
+                            delay(latestRepeatStartDelayMs)
                             if (!swipingDelete && pressed && !shiftHeld && !selecting2D) {
                                 repeatFired = true
                                 var ticks = 0

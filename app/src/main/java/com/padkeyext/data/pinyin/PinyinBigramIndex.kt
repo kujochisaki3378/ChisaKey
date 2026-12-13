@@ -34,6 +34,16 @@ object PinyinBigramIndex {
     private const val USER_BIGRAM_BONUS = 1.95
     private const val MAX_USER_BIGRAM_KEYS = 256
 
+    /**
+     * High-frequency function/particle chars with no lexical payload of their own. When the trailing
+     * context resolves to a lone function char (e.g. "...方案" + "的"), the word before it becomes a
+     * weaker secondary Bigram anchor so predictions like "的 -> 实现" / "的 -> 问题" still get context.
+     */
+    private val FUNCTION_CONTEXT_CHARS = setOf(
+        '的', '了', '是', '在', '和', '与', '地', '得', '着', '过', '很', '也', '都', '就', '还',
+        '吗', '呢', '呀', '啊', '把', '被', '给', '让', '对', '向', '从', '到', '为', '于', '以', '之'
+    )
+
     private class MappedBigram(
         val buf: ByteBuffer,
         val wordCount: Int,
@@ -186,6 +196,13 @@ object PinyinBigramIndex {
         }
     }
 
+    /** Clears the live session user-bigram memory (the static mmap Bigram table is untouched). */
+    fun clearUserBigrams() {
+        synchronized(userBigramLock) {
+            userBigrams.clear()
+        }
+    }
+
     private fun mapAssetOrRead(context: Context, assetName: String): ByteBuffer {
         return try {
             context.assets.openFd(assetName).use { afd ->
@@ -299,6 +316,27 @@ object PinyinBigramIndex {
     }
 
     /**
+     * Dual-anchor variant of [extractContextWord]: when the primary anchor is a lone function char
+     * (的/了/是/...), also extract the word immediately before it as a weaker secondary anchor.
+     * Returns `primary to secondary`; `secondary` is empty when no dual anchor applies.
+     */
+    fun extractContextAnchors(textBeforeCursor: CharSequence?): Pair<String, String> {
+        val primary = extractContextWord(textBeforeCursor)
+        if (primary.length != 1 || primary[0] !in FUNCTION_CONTEXT_CHARS || textBeforeCursor == null) {
+            return primary to ""
+        }
+        // Mirror extractContextWord's trailing zero-width handling, then drop the function char itself
+        // so the preceding word (e.g. "方案" in "…方案的") becomes the secondary anchor.
+        var prefix = textBeforeCursor.toString()
+        while (prefix.isNotEmpty() && prefix[prefix.length - 1] == '\u200B') {
+            prefix = prefix.substring(0, prefix.length - 1)
+        }
+        if (prefix.isEmpty()) return primary to ""
+        val secondary = extractContextWord(prefix.substring(0, prefix.length - 1))
+        return primary to secondary
+    }
+
+    /**
      * Computes a log-probability transition bonus for `(prevWord -> nextWord)`.
      * Falls back to trailing 1-char suffix of `prevWord` when the full `prevWord` has no direct edge.
      */
@@ -335,6 +373,17 @@ object PinyinBigramIndex {
             }
         }
         return bonus
+    }
+
+    /**
+     * Contextual Bigram bonus using both anchors from [extractContextAnchors]: the primary anchor
+     * keeps full weight, while the secondary (word before a function char) is discounted to 78% so
+     * it can only refine ties instead of overriding the primary transition.
+     */
+    fun contextualBigramBonus(primaryCtx: String, secondaryCtx: String, nextWord: String): Double {
+        val b1 = bigramBonus(primaryCtx, nextWord)
+        val b2 = if (secondaryCtx.isNotEmpty()) bigramBonus(secondaryCtx, nextWord) * 0.78 else 0.0
+        return maxOf(b1, b2)
     }
 
     /**

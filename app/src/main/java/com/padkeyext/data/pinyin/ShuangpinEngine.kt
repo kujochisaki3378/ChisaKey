@@ -23,9 +23,18 @@ enum class ShuangpinScheme(val id: String, val label: String) {
     }
 }
 
+data class ShuangpinTokenSpan(
+    val rawStart: Int,
+    val rawEnd: Int,
+    val fullSyllable: String,
+    val rawKeyChunk: String
+)
+
 data class ShuangpinDecoded(
     val fullPinyin: String,
-    val displayPinyin: String
+    val displayPinyin: String,
+    val rawKeyDisplay: String = displayPinyin,
+    val spans: List<ShuangpinTokenSpan> = emptyList()
 )
 
 object ShuangpinEngine {
@@ -164,14 +173,15 @@ object ShuangpinEngine {
     }
 
     /**
-     * Decodes a raw Shuangpin input string (respecting explicit `'`) into apostrophe-delimited full pinyin.
+     * Decodes a raw Shuangpin input string (respecting explicit `'`) into apostrophe-delimited full pinyin,
+     * paired raw-key display (e.g. `dc'ni'mk'bj`), and exact per-token raw-to-display spans.
      */
     fun decode(rawInput: String, scheme: ShuangpinScheme): ShuangpinDecoded {
         if (scheme == ShuangpinScheme.OFF || rawInput.isEmpty()) {
-            return ShuangpinDecoded(rawInput, rawInput)
+            return ShuangpinDecoded(rawInput, rawInput, rawInput, emptyList())
         }
         val lower = rawInput.lowercase()
-        val syllables = ArrayList<String>(lower.length / 2 + 1)
+        val spans = ArrayList<ShuangpinTokenSpan>(lower.length / 2 + 1)
         var i = 0
         val n = lower.length
         while (i < n) {
@@ -184,16 +194,120 @@ object ShuangpinEngine {
                 val c2 = lower[i + 1]
                 val decoded = decodePair(c1, c2, scheme)
                 if (decoded != null) {
-                    syllables.add(decoded)
+                    spans.add(
+                        ShuangpinTokenSpan(
+                            rawStart = i,
+                            rawEnd = i + 2,
+                            fullSyllable = decoded,
+                            rawKeyChunk = rawInput.substring(i, i + 2)
+                        )
+                    )
                     i += 2
                     continue
                 }
             }
             // Trailing incomplete initial (or unmatched single key)
-            syllables.add(initialFor(c1))
+            spans.add(
+                ShuangpinTokenSpan(
+                    rawStart = i,
+                    rawEnd = i + 1,
+                    fullSyllable = initialFor(c1),
+                    rawKeyChunk = rawInput.substring(i, i + 1)
+                )
+            )
             i++
         }
-        val joined = syllables.joinToString("'")
-        return ShuangpinDecoded(fullPinyin = joined, displayPinyin = joined)
+        val joinedFull = spans.joinToString("'") { it.fullSyllable }
+        val joinedRawKeys = spans.joinToString("'") { it.rawKeyChunk }
+        return ShuangpinDecoded(
+            fullPinyin = joinedFull,
+            displayPinyin = joinedFull,
+            rawKeyDisplay = joinedRawKeys,
+            spans = spans
+        )
+    }
+
+    /**
+     * Maps a raw Shuangpin cursor position (`0..rawInput.length`) to its exact character offset in
+     * either the expanded full-pinyin display (`showRawKeys = false`) or the paired raw-key display
+     * (`showRawKeys = true`).
+     */
+    fun mapRawCursorToDisplay(
+        rawInput: String,
+        rawCursor: Int,
+        scheme: ShuangpinScheme,
+        showRawKeys: Boolean
+    ): Int {
+        val decoded = decode(rawInput, scheme)
+        val display = if (showRawKeys) decoded.rawKeyDisplay else decoded.displayPinyin
+        val c = rawCursor.coerceIn(0, rawInput.length)
+        if (display.isEmpty() || c <= 0) return 0
+        if (c >= rawInput.length) return display.length
+
+        var dispStart = 0
+        for ((idx, span) in decoded.spans.withIndex()) {
+            if (idx > 0) dispStart++ // account for '\'' separator
+            val tokenText = if (showRawKeys) span.rawKeyChunk else span.fullSyllable
+            val dispEnd = dispStart + tokenText.length
+            if (c <= span.rawStart) {
+                return dispStart.coerceIn(0, display.length)
+            }
+            if (c < span.rawEnd) {
+                if (showRawKeys) {
+                    return (dispStart + (c - span.rawStart)).coerceIn(0, dispEnd)
+                }
+                val initLen = initialFor(rawInput[span.rawStart].lowercaseChar()).length
+                    .coerceIn(1, tokenText.length)
+                return (dispStart + initLen).coerceIn(0, dispEnd)
+            }
+            // If c == span.rawEnd and there is a following span, continue so the caret sits
+            // right before the next syllable (after the '\''), matching SmartInputHelper's convention.
+            dispStart = dispEnd
+        }
+        return display.length
+    }
+
+    /**
+     * Inverse of [mapRawCursorToDisplay]: maps a character offset inside the Shuangpin display
+     * string back to the corresponding raw cursor position in `0..rawInput.length`.
+     */
+    fun mapDisplayOffsetToRawCursor(
+        rawInput: String,
+        displayOffset: Int,
+        scheme: ShuangpinScheme,
+        showRawKeys: Boolean
+    ): Int {
+        val decoded = decode(rawInput, scheme)
+        val display = if (showRawKeys) decoded.rawKeyDisplay else decoded.displayPinyin
+        if (rawInput.isEmpty() || display.isEmpty() || displayOffset <= 0) return 0
+        val offset = displayOffset.coerceIn(0, display.length)
+        if (offset >= display.length) return rawInput.length
+
+        var dispStart = 0
+        for ((idx, span) in decoded.spans.withIndex()) {
+            if (idx > 0) dispStart++
+            val tokenText = if (showRawKeys) span.rawKeyChunk else span.fullSyllable
+            val dispEnd = dispStart + tokenText.length
+            if (offset <= dispStart) {
+                return span.rawStart.coerceIn(0, rawInput.length)
+            }
+            if (offset < dispEnd) {
+                if (showRawKeys) {
+                    return (span.rawStart + (offset - dispStart)).coerceIn(span.rawStart, span.rawEnd)
+                }
+                if (span.rawEnd - span.rawStart <= 1) {
+                    return if (offset - dispStart <= tokenText.length / 2) span.rawStart else span.rawEnd
+                }
+                val initLen = initialFor(rawInput[span.rawStart].lowercaseChar()).length
+                    .coerceIn(1, tokenText.length)
+                val mid = (initLen + tokenText.length) / 2
+                return if (offset - dispStart <= mid) span.rawStart + 1 else span.rawEnd
+            }
+            if (offset == dispEnd) {
+                return span.rawEnd.coerceIn(0, rawInput.length)
+            }
+            dispStart = dispEnd
+        }
+        return rawInput.length
     }
 }

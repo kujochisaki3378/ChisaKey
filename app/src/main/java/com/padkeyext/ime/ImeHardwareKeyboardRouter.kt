@@ -445,7 +445,8 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
                 val nextCursor = PinyinEngine.nextSyllableCursor(
                     raw = state.composingRaw,
                     cursor = state.composingCursor,
-                    forward = !event.isShiftPressed
+                    forward = !event.isShiftPressed,
+                    shuangpinScheme = AppPrefs.settings.value.shuangpinScheme
                 )
                 _uiState.update { it.copy(composingCursor = nextCursor) }
                 return true

@@ -81,9 +81,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.padkeyext.R
 import com.padkeyext.data.db.AppDatabase
 import com.padkeyext.data.db.UserWordEntity
-import com.padkeyext.data.english.EnglishDictIndex
-import com.padkeyext.data.japanese.JapaneseDictIndex
-import com.padkeyext.data.pinyin.ExtDictPackSpec
 import com.padkeyext.data.pinyin.ExtensionDictManager
 import com.padkeyext.data.pinyin.PinyinDictIndex
 import com.padkeyext.data.prefs.AppPrefs
@@ -95,10 +92,8 @@ import com.padkeyext.data.prefs.CrashGuard
 import com.padkeyext.data.prefs.PadKeySettings
 import com.padkeyext.data.symbol.CustomLexiconStore
 import com.padkeyext.data.symbol.CustomWordRecord
-import com.padkeyext.data.symbol.RadicalDictIndex
 import com.padkeyext.data.symbol.SymbolAssetsIndex
 import com.padkeyext.ime.PadKeyImeService
-import com.padkeyext.service.KeyInterceptAccessibilityService
 import com.padkeyext.ui.theme.PadKeyExtTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -111,17 +106,22 @@ private enum class SettingsNav(
     val subtitle: String,
     val showInPrimaryNav: Boolean = true
 ) {
-    HOME("home", R.drawable.chisa_mascot_sparkle, "首页", "演练场 · 点哪改哪"),
-    TABLET("tablet", R.drawable.chisa_mascot_keygrid, "平板软键盘", "分体 · 微触控 · 悬浮"),
-    PHONE("phone", R.drawable.chisa_mascot_avatar, "手机软键盘", "26/18/14/9键 · 上滑 · 底行"),
-    HARDWARE("hardware", R.drawable.chisa_mascot_sleep, "外接键盘", "候选大小 · 软键盘弹出 · 热键"),
-    GENERAL("general", R.drawable.chisa_mascot_cursor_i, "通用设置", "外观 · 震动 · 联想 · 退格 · 双拼"),
-    LEXICON("lexicon", R.drawable.chisa_mascot_bubble, "词库与备份", "颜文字 · 词条 · 选择性导出"),
-    APPEARANCE("appearance", R.drawable.chisa_mascot_avatar, "外观与皮肤定制", "配色 · 圆角 · 工具栏", showInPrimaryNav = false);
+    HOME("home", R.drawable.chisa_mascot_sparkle, "首页", "演练场 · 搜索 · 点哪改哪"),
+    PINYIN("pinyin", R.drawable.chisa_mascot_cursor_i, "拼音与候选", "双拼 · 模糊音 · 纠错 · 联想 · 学习"),
+    KEYBOARD("keyboard", R.drawable.chisa_mascot_keygrid, "软键盘与手势", "竖/横屏布局 · 键位 · 手势 · 触感"),
+    APPEARANCE("appearance", R.drawable.chisa_mascot_avatar, "外观与主题", "主题 · 日夜配对 · 配色 · 工具栏"),
+    HARDWARE("hardware", R.drawable.chisa_mascot_sleep, "外接键盘", "候选大小 · 软键盘策略 · 热键 · 屏蔽"),
+    CLIPBOARD("clipboard", R.drawable.chisa_mascot_bubble, "剪贴板与排版", "粘贴胶囊 · 隐私 · 符号微触控 · 标点"),
+    LEXICON("lexicon", R.drawable.chisa_mascot_bubble, "词库与备份", "专业词库 · 颜文字 · 词条 · 备份");
 
     companion object {
         val primaryEntries: List<SettingsNav> = entries.filter { it.showInPrimaryNav }
-        fun fromId(id: String?): SettingsNav = entries.firstOrNull { it.id == id } ?: HOME
+
+        fun fromId(id: String?): SettingsNav = when (id) {
+            "general" -> PINYIN
+            "tablet", "phone" -> KEYBOARD
+            else -> entries.firstOrNull { it.id == id } ?: HOME
+        }
     }
 }
 
@@ -211,8 +211,8 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
     var canOverlay by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var imeStatus by remember { mutableStateOf(checkImeStatus(context)) }
 
-    BackHandler(enabled = currentNav == SettingsNav.APPEARANCE || (!useSidebar && currentNav != SettingsNav.HOME)) {
-        currentNav = if (currentNav == SettingsNav.APPEARANCE) SettingsNav.GENERAL else SettingsNav.HOME
+    BackHandler(enabled = !useSidebar && currentNav != SettingsNav.HOME) {
+        currentNav = SettingsNav.HOME
     }
 
     // Lightweight startup: only load zero-GC mmap PinyinDictIndex (<2ms, 0 MB JVM heap) and enabled ext dicts.
@@ -383,7 +383,7 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                         }
                         Spacer(Modifier.height(8.dp))
                         SettingsNav.primaryEntries.forEach { nav ->
-                            val selected = currentNav == nav || (currentNav == SettingsNav.APPEARANCE && nav == SettingsNav.GENERAL)
+                            val selected = currentNav == nav
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface.copy(alpha = 0.0f),
@@ -489,17 +489,6 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                             .padding(horizontal = 24.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedButton(onClick = { currentNav = SettingsNav.GENERAL }) { Text("← 返回通用设置") }
-                            Text(
-                                text = currentNav.label,
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
                         SettingsAppearanceSection(
                             settings = settings,
                             modifier = Modifier
@@ -599,8 +588,8 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                             )
                         }
                     } else {
-                        val backTarget = if (currentNav == SettingsNav.APPEARANCE) SettingsNav.GENERAL else SettingsNav.HOME
-                        val backLabel = if (currentNav == SettingsNav.APPEARANCE) "← 通用" else "← 首页"
+                        val backTarget = SettingsNav.HOME
+                        val backLabel = "← 首页"
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -687,16 +676,13 @@ private fun SettingsPageBody(
             onSelectHotspot = onSelectHotspot,
             onJumpToPage = onJumpToPage
         )
-        SettingsNav.TABLET -> SettingsTabletSoftSection(settings = settings)
-        SettingsNav.PHONE -> SettingsPhoneSoftSection(settings = settings)
+        SettingsNav.PINYIN -> SettingsPinyinAndCandidateSection(settings, database)
+        SettingsNav.KEYBOARD -> SettingsSoftKeyboardHubSection(settings)
         SettingsNav.HARDWARE -> SettingsHardwareSection(
             settings = settings,
             letterLongPressEditor = { LetterLongPressMappingEditor(letterMap = settings.letterLongPressMap) }
         )
-        SettingsNav.GENERAL -> SettingsGeneralSection(
-            settings = settings,
-            onOpenAppearanceDialog = { onJumpToPage(SettingsNav.APPEARANCE.id) }
-        )
+        SettingsNav.CLIPBOARD -> SettingsClipboardAndFormattingSection(settings, database)
         SettingsNav.APPEARANCE -> SettingsAppearanceSection(settings = settings)
         SettingsNav.LEXICON -> SettingsLexiconAndBackupPage(
             settings = settings,
@@ -844,12 +830,13 @@ private fun SettingsHomeDashboard(
         onJumpToPage = onJumpToPage
     )
 
-    // 4. Clean 5 Device-Oriented Category Cards
+    // 4. Clean 6 Device-Oriented Category Cards
     val categories = listOf(
-        SettingsNav.TABLET,
-        SettingsNav.PHONE,
+        SettingsNav.PINYIN,
+        SettingsNav.KEYBOARD,
+        SettingsNav.APPEARANCE,
         SettingsNav.HARDWARE,
-        SettingsNav.GENERAL,
+        SettingsNav.CLIPBOARD,
         SettingsNav.LEXICON
     )
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -908,6 +895,29 @@ private fun SettingsHomeDashboard(
             shape = RoundedCornerShape(12.dp),
             label = { Text("在这里试打验证手感（试试 vc 化学式、左滑删字、滑光标）") }
         )
+    }
+
+    // 6. Manual Diagnostic & Crash Log Export Card (re-hosted here after the General tab was merged away)
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("问题排查与诊断日志", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "遇到闪退、震动或外接键盘异常时，可一键复制机型环境与最近崩溃日志发给开发者（纯本地生成，不含输入内容）",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = {
+                    val report = com.padkeyext.data.prefs.CrashGuard.buildDiagnosticReport(context)
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("ChisaKeyDiagnostic", report))
+                    Toast.makeText(context, "诊断日志已复制到剪贴板", Toast.LENGTH_SHORT).show()
+                }) { Text("复制诊断与崩溃日志") }
+            }
+        }
     }
 }
 
@@ -1085,13 +1095,6 @@ private fun SettingsLexiconAndBackupPage(
             if (backupFeedback.isNotEmpty()) {
                 Text(backupFeedback, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             }
-            HorizontalDivider(thickness = 0.5.dp)
-            SettingSwitchRow(
-                title = "自动忽略密码与敏感剪贴板",
-                subtitle = "密码管理器复制的敏感内容不写入剪贴板历史",
-                checked = settings.ignoreSensitiveClips,
-                onCheckedChange = { AppPrefs.setIgnoreSensitiveClips(it) }
-            )
         }
     }
 
@@ -1102,351 +1105,6 @@ private fun SettingsLexiconAndBackupPage(
         customWords = customWords,
         learnedWords = learnedWords
     )
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun SettingsCustomVGroupsCard() {
-    val groups by CustomLexiconStore.customVGroups.collectAsState()
-    var prefixInput by remember { mutableStateOf("") }
-    var titleInput by remember { mutableStateOf("") }
-    var selectedPrefix by remember { mutableStateOf<String?>(null) }
-    var itemContent by remember { mutableStateOf("") }
-    var itemKey by remember { mutableStateOf("") }
-    var itemLabel by remember { mutableStateOf("") }
-    var msg by remember { mutableStateOf("") }
-
-    val activeGroup = groups.firstOrNull { it.prefix == selectedPrefix } ?: groups.firstOrNull()
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-    ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("自定义符号库 & 自定义 V 模式（快速检索）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text(
-                text = "自定义 v<前缀> 分组（如 vm 常用语 / vtex 公式），打 v<前缀><简码> 秒出候选，并同步显示在符号面板「自定」分类中。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = prefixInput,
-                    onValueChange = { prefixInput = it },
-                    modifier = Modifier.weight(0.9f),
-                    singleLine = true,
-                    label = { Text("前缀(如 m)") },
-                    prefix = { Text("v") }
-                )
-                OutlinedTextField(
-                    value = titleInput,
-                    onValueChange = { titleInput = it },
-                    modifier = Modifier.weight(1.3f),
-                    singleLine = true,
-                    label = { Text("分组名(如 常用语)") }
-                )
-                Button(
-                    onClick = {
-                        val norm = CustomLexiconStore.normalizeVPrefix(prefixInput)
-                        if (CustomLexiconStore.upsertVGroup(prefixInput, titleInput)) {
-                            selectedPrefix = norm
-                            prefixInput = ""
-                            titleInput = ""
-                            msg = "已保存分组 v$norm"
-                        } else {
-                            msg = "请输入英文字母/数字前缀"
-                        }
-                    }
-                ) { Text("新建") }
-            }
-
-            if (groups.isNotEmpty()) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    groups.forEach { g ->
-                        FilterChip(
-                            selected = activeGroup?.prefix == g.prefix,
-                            onClick = { selectedPrefix = g.prefix },
-                            label = { Text("v${g.prefix} · ${g.title} (${g.items.size})") }
-                        )
-                    }
-                }
-            }
-
-            if (activeGroup != null) {
-                HorizontalDivider(thickness = 0.5.dp)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "当前分组：v${activeGroup.prefix}（${activeGroup.title}）",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Medium
-                    )
-                    TextButton(
-                        onClick = {
-                            CustomLexiconStore.deleteVGroup(activeGroup.prefix)
-                            selectedPrefix = null
-                            msg = "已删除分组 v${activeGroup.prefix}"
-                        }
-                    ) { Text("删除分组") }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = itemKey,
-                        onValueChange = { itemKey = it },
-                        modifier = Modifier.weight(0.8f),
-                        singleLine = true,
-                        label = { Text("简码(如 yx)") }
-                    )
-                    OutlinedTextField(
-                        value = itemLabel,
-                        onValueChange = { itemLabel = it },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        label = { Text("说明(可选)") }
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = itemContent,
-                        onValueChange = { itemContent = it },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        label = { Text("符号或常用语内容") }
-                    )
-                    Button(
-                        onClick = {
-                            val ok = CustomLexiconStore.addVGroupItem(
-                                activeGroup.prefix,
-                                com.padkeyext.data.symbol.CustomVGroupItem(
-                                    content = itemContent,
-                                    label = itemLabel,
-                                    key = itemKey
-                                )
-                            )
-                            if (ok) {
-                                itemContent = ""
-                                itemKey = ""
-                                itemLabel = ""
-                                msg = "已添加到 v${activeGroup.prefix}"
-                            } else {
-                                msg = "请填写符号或常用语内容"
-                            }
-                        }
-                    ) { Text("添加") }
-                }
-
-                if (activeGroup.items.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        activeGroup.items.forEach { item ->
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(item.content, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
-                                        val meta = buildString {
-                                            append("v${activeGroup.prefix}${item.key}")
-                                            if (item.label.isNotEmpty()) append(" · ${item.label}")
-                                        }
-                                        Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                    }
-                                    TextButton(
-                                        onClick = { CustomLexiconStore.removeVGroupItem(activeGroup.prefix, item.content) }
-                                    ) { Text("删") }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (msg.isNotEmpty()) {
-                Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun SettingsExtDictPacksCard() {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val statuses by ExtensionDictManager.packStatuses.collectAsState()
-    val totalExtWords by ExtensionDictManager.totalActiveWords.collectAsState()
-    var selectedCategory by remember { mutableStateOf("全部") }
-    var busyPackId by remember { mutableStateOf<String?>(null) }
-    var statusMsg by remember { mutableStateOf("") }
-
-    val importLocalRimeLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        busyPackId = "_local_"
-        statusMsg = "正在解析本地词库（支持 .scel / .dict.yaml / .txt）..."
-        scope.launch(Dispatchers.IO) {
-            val res = runCatching {
-                val bytes = context.contentResolver.openInputStream(uri)
-                    ?.use { it.readBytes() }
-                    ?: error("无法读取文件")
-                val isScel = ExtensionDictManager.isSogouScelBytes(bytes)
-                val count = ExtensionDictManager.importLocalDictBytes(context, bytes).getOrThrow()
-                count to isScel
-            }
-            withContext(Dispatchers.Main) {
-                busyPackId = null
-                statusMsg = res.fold(
-                    onSuccess = { (n, isScel) ->
-                        if (isScel) "搜狗 .scel 细胞词库导入成功（共 $n 词，已即时生效）"
-                        else "本地 Rime / 文本词库导入成功（共 $n 词，已即时生效）"
-                    },
-                    onFailure = { e -> "导入失败：${e.message}" }
-                )
-            }
-        }
-    }
-
-    val categories = remember { listOf("全部", "理工学科", "医学健康", "动漫游戏", "热词百科") }
-    val filteredPacks = remember(selectedCategory) {
-        if (selectedCategory == "全部") ExtensionDictManager.catalog
-        else ExtensionDictManager.catalog.filter { it.category == selectedCategory }
-    }
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-    ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("扩展专业词库（白霜 · 万象 · 萌娘 · 搜狗直导）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = "全线升级 2026 现役词库源，支持简拼命中，手机/平板均可在本地原生直读搜狗 .scel 细胞词库" +
-                            if (totalExtWords > 0) " · 当前已加载 $totalExtWords 扩展词" else "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                OutlinedButton(
-                    enabled = busyPackId == null,
-                    onClick = { importLocalRimeLauncher.launch(arrayOf("*/*")) }
-                ) { Text("导入 .scel / .yaml") }
-            }
-
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                categories.forEach { cat ->
-                    FilterChip(
-                        selected = selectedCategory == cat,
-                        onClick = { selectedCategory = cat },
-                        label = { Text(cat) }
-                    )
-                }
-            }
-
-            if (statusMsg.isNotEmpty()) {
-                Text(statusMsg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                filteredPacks.forEach { pack ->
-                    val st = statuses[pack.id]
-                    val isBusy = busyPackId == pack.id
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "${pack.title}  (${pack.sizeHint})",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = pack.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                if (st?.downloaded == true) {
-                                    Text(
-                                        text = if (st.enabled) "已启用 · ${st.wordCount} 词" else "已下载未启用 · ${st.wordCount} 词",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (st.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            if (st?.downloaded == true) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Switch(
-                                        checked = st.enabled,
-                                        onCheckedChange = { enabled ->
-                                            scope.launch(Dispatchers.IO) {
-                                                ExtensionDictManager.setPackEnabled(pack.id, enabled)
-                                            }
-                                        }
-                                    )
-                                    TextButton(
-                                        enabled = busyPackId == null,
-                                        onClick = {
-                                            scope.launch(Dispatchers.IO) {
-                                                ExtensionDictManager.deletePack(pack.id)
-                                            }
-                                            statusMsg = "已删除「${pack.title}」"
-                                        }
-                                    ) { Text("删") }
-                                }
-                            } else {
-                                Button(
-                                    enabled = busyPackId == null,
-                                    onClick = {
-                                        busyPackId = pack.id
-                                        statusMsg = "正在下载并编译「${pack.title}」..."
-                                        scope.launch {
-                                            val res = ExtensionDictManager.downloadAndInstallPack(context, pack)
-                                            busyPackId = null
-                                            statusMsg = res.fold(
-                                                onSuccess = { n -> "「${pack.title}」安装成功（$n 词已启用）" },
-                                                onFailure = { e -> "下载失败：${e.message ?: "请检查网络或代理"}" }
-                                            )
-                                        }
-                                    }
-                                ) {
-                                    Text(if (isBusy) "下载中..." else "下载")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable
@@ -1613,14 +1271,4 @@ private fun checkImeStatus(context: Context): ImeStatus {
     val isDefault = defaultIme.equals(expectedId, ignoreCase = true) ||
         defaultIme.equals(ComponentName(context, PadKeyImeService::class.java).flattenToString(), ignoreCase = true)
     return ImeStatus(isEnabled = enabled, isDefault = isDefault)
-}
-
-private fun isAccessibilitySettingEnabled(context: Context): Boolean {
-    val enabledServices = Settings.Secure.getString(
-        context.contentResolver,
-        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-    ) ?: return false
-    val expected = ComponentName(context, KeyInterceptAccessibilityService::class.java)
-        .flattenToString()
-    return enabledServices.split(':').any { it.equals(expected, ignoreCase = true) }
 }
