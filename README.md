@@ -7,7 +7,7 @@
 **为安卓平板与手机设计的双形态轻量离线输入法**  
 手持触控时「拇指不离舒适区」，连接物理键盘时「智能按需、全程不触屏」
 
-[![Version](https://img.shields.io/badge/version-v1.7.1--beta.1-F29BB3?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.7.1-F29BB3?style=flat-square)](CHANGELOG.md)
 [![APK Size](https://img.shields.io/badge/APK-~21.7%20MB-3E313B?style=flat-square)](../../releases)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026--34)-E26D8A?style=flat-square)](#安装与上手)
 [![Offline First](https://img.shields.io/badge/Engine-零%20GC%20mmap%20离线引擎%20·%20无广告-281F26?style=flat-square)](#隐私与权限说明)
@@ -135,7 +135,7 @@
 
 ## 安装与上手
 
-1. 前往 [**Releases 页面**](../../releases) 下载最新正式签名包 `ChisaKey-v1.7.1-beta.1-release.apk`（`~21.7 MB`，Android 8.0+）。
+1. 前往 [**Releases 页面**](../../releases) 下载最新正式签名包 `ChisaKey-v1.7.1-release.apk`（`~21.7 MB`，Android 8.0+）。
 2. 打开 **ChisaKey**，按首页指引启用并设为默认输入法，可花 30 秒体验首页「新手演练场」。
 3. **权限提示**：手机与平板触控模式**无需悬浮窗权限**；仅在外接实体键盘并启用「光标跟随悬浮条」时，才需按提示授予悬浮窗权限。
 

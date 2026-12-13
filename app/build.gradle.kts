@@ -22,8 +22,8 @@ android {
         applicationId = "com.padkeyext"
         minSdk = 26
         targetSdk = 34
-        versionCode = 18
-        versionName = "1.7.1-beta.1"
+        versionCode = 19
+        versionName = "1.7.1"
     }
 
     signingConfigs {

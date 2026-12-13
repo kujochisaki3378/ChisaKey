@@ -1,6 +1,6 @@
 # ChisaKey 开发上下文与架构速查（给新对话 / 协作者）
 
-> 最后更新：2026-12-13 · 当前最新版本：**v1.7.1-beta.1**（`versionCode = 18`）  
+> 最后更新：2026-12-13 · 当前最新版本：**v1.7.1**（`versionCode = 19`）  
 > GitHub 仓库：https://github.com/kujochisaki3378/ChisaKey  
 > 本地工作区：`C:\Users\kaoruko\.gemini\antigravity\scratch\PadKeyExt`
 
@@ -16,7 +16,7 @@
 
 ---
 
-## 2. 已落地核心功能总览（截至 v1.7.1-beta.1）
+## 2. 已落地核心功能总览（截至 v1.7.1）
 
 ### A. 离线输入引擎（零 GC `mmap`）
 - **核心拼音词库**：`app/src/main/assets/pinyin_dict.bin`（`13.16 MB` / 45 万+ 万象词库，5-bit 码池 + UTF-16LE 词池，通过 `AssetFileDescriptor` 直接 `FileChannel.map`，冷启动 `< 2 ms`，`0 MB` JVM 堆占用）。
