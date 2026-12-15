@@ -165,8 +165,8 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
     val shellScope = rememberCoroutineScope()
 
     val currentVersionName = remember(context) {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.7.1" }
-            .getOrDefault("1.7.1")
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.7.2" }
+            .getOrDefault("1.7.2")
     }
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateStatusHint by remember { mutableStateOf("") }
@@ -933,18 +933,61 @@ private fun SettingsLexiconAndBackupPage(
     val scope = rememberCoroutineScope()
     var backupFeedback by remember { mutableStateOf("") }
     var exportSelection by remember { mutableStateOf(BackupExportSelection()) }
+    var restoreTouchOffsetsOnImport by remember { mutableStateOf(false) }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val payload = ChisaBackupManager.buildBackupJson(
-            settings = settings,
-            customWords = customWords.map { CustomWordRecord(it.code, it.word, it.weight) },
-            selection = exportSelection
-        )
+        val selectionSnapshot = exportSelection
+        val settingsSnapshot = settings
+        val customWordsSnapshot = customWords.map { CustomWordRecord(it.code, it.word, it.weight) }
         scope.launch(Dispatchers.IO) {
             val ok = runCatching {
+                val learningProfile = if (selectionSnapshot.includeLearningHabits) {
+                    val learned = database.userWordDao().getAllWords()
+                        .filter { !it.isCustom }
+                        .map {
+                            com.padkeyext.data.prefs.LearnedWordRecord(
+                                code = it.code,
+                                word = it.word,
+                                weight = it.weight,
+                                useCount = it.useCount,
+                                lastUsedAt = it.lastUsedAt
+                            )
+                        }
+                    val bigrams = database.userBigramDao().getRecentBigrams().map {
+                        com.padkeyext.data.prefs.UserBigramRecord(
+                            prevWord = it.prevWord,
+                            nextWord = it.nextWord,
+                            useCount = it.useCount,
+                            lastUsedAt = it.lastUsedAt
+                        )
+                    }
+                    val symUsage = database.symbolUsageDao().getAllUsage().map {
+                        com.padkeyext.data.prefs.SymbolUsageRecord(
+                            symbol = it.symbol,
+                            useCount = it.useCount,
+                            lastUsedAt = it.lastUsedAt
+                        )
+                    }
+                    com.padkeyext.data.prefs.LearningProfilePayload(
+                        learnedWords = learned,
+                        userBigrams = bigrams,
+                        symbolUsage = symUsage,
+                        customNextWordRules = settingsSnapshot.customNextWordRules,
+                        customPersonNames = settingsSnapshot.customPersonNames,
+                        keyTouchOffsetJson = settingsSnapshot.keyTouchOffsetJson
+                    )
+                } else {
+                    null
+                }
+                val payload = ChisaBackupManager.buildBackupJson(
+                    settings = settingsSnapshot,
+                    customWords = customWordsSnapshot,
+                    selection = selectionSnapshot,
+                    learningProfile = learningProfile
+                )
                 context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(payload) }
             }.isSuccess
             withContext(Dispatchers.Main) {
@@ -957,6 +1000,7 @@ private fun SettingsLexiconAndBackupPage(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
+        val applyTouchOffsets = restoreTouchOffsetsOnImport
         scope.launch(Dispatchers.IO) {
             val res = runCatching {
                 val raw = context.contentResolver.openInputStream(uri)
@@ -964,24 +1008,60 @@ private fun SettingsLexiconAndBackupPage(
                     ?.use { it.readText() }
                     ?: error("无法读取文件内容")
                 val parsed = ChisaBackupManager.parseBackupJson(raw)
+                val prevTouchOffsets = AppPrefs.settings.value.keyTouchOffsetJson
                 parsed.settingsJson?.let { AppPrefs.importSettingsJson(it) }
+                if (!applyTouchOffsets) {
+                    AppPrefs.setKeyTouchOffsetJson(prevTouchOffsets)
+                }
                 parsed.customWords.forEach { rec ->
                     database.userWordDao().upsert(
                         UserWordEntity(code = rec.code, word = rec.word, weight = rec.weight, isCustom = true)
                     )
                 }
                 if (parsed.customKaomojis.isNotEmpty() || parsed.hiddenKaomojis.isNotEmpty() ||
-                    parsed.customSymbols.isNotEmpty() || parsed.hiddenSymbols.isNotEmpty()
+                    parsed.customSymbols.isNotEmpty() || parsed.hiddenSymbols.isNotEmpty() ||
+                    parsed.hasEmojiSection
                 ) {
                     CustomLexiconStore.restoreAll(
                         customKaomojis = parsed.customKaomojis,
                         hiddenKaomojis = parsed.hiddenKaomojis,
                         customSymbols = parsed.customSymbols,
-                        hiddenSymbols = parsed.hiddenSymbols
+                        hiddenSymbols = parsed.hiddenSymbols,
+                        customEmojis = if (parsed.hasEmojiSection) parsed.customEmojis else null,
+                        hiddenEmojis = if (parsed.hasEmojiSection) parsed.hiddenEmojis else null
                     )
                 }
                 if (parsed.customVGroups.isNotEmpty()) {
                     CustomLexiconStore.restoreCustomVGroups(parsed.customVGroups)
+                }
+                parsed.learningProfile?.let { lp ->
+                    val wordDao = database.userWordDao()
+                    lp.learnedWords.forEach { rec ->
+                        val existing = wordDao.findExact(rec.code, rec.word)
+                        wordDao.upsert(ChisaBackupManager.mergeLearnedWord(existing, rec))
+                    }
+                    val bigramDao = database.userBigramDao()
+                    lp.userBigrams.forEach { rec ->
+                        val existing = bigramDao.findExact(rec.prevWord, rec.nextWord)
+                        bigramDao.upsert(ChisaBackupManager.mergeUserBigram(existing, rec))
+                    }
+                    if (lp.userBigrams.isNotEmpty()) bigramDao.trimToLimit()
+                    val symDao = database.symbolUsageDao()
+                    lp.symbolUsage.forEach { rec ->
+                        val existing = symDao.getBySymbol(rec.symbol)
+                        symDao.upsert(ChisaBackupManager.mergeSymbolUsage(existing, rec))
+                    }
+                    lp.customNextWordRules.forEach { (trigger, cands) ->
+                        AppPrefs.upsertCustomNextWordRule(trigger, cands)
+                    }
+                    lp.customPersonNames.forEach { name ->
+                        AppPrefs.addCustomPersonName(name)
+                    }
+                    if (applyTouchOffsets && lp.keyTouchOffsetJson.isNotEmpty()) {
+                        val sanitized = com.padkeyext.data.prefs.AppPrefsSerialization
+                            .sanitizeImportedTouchOffsetJson(lp.keyTouchOffsetJson, prevTouchOffsets)
+                        AppPrefs.setKeyTouchOffsetJson(sanitized)
+                    }
                 }
                 parsed
             }
@@ -992,7 +1072,11 @@ private fun SettingsLexiconAndBackupPage(
                         if (LauncherIconSwitcher.currentStyle(context) != iconStyle) {
                             LauncherIconSwitcher.switchTo(context, iconStyle)
                         }
-                        backupFeedback = "恢复成功（已按文件包含项合并）：${parsed.customWords.size} 词条 · ${parsed.customKaomojis.size} 颜文 · ${parsed.customSymbols.size} 符号"
+                        val lp = parsed.learningProfile
+                        val learnSummary = if (lp != null) {
+                            " · 学习词 ${lp.learnedWords.size} · 联词 ${lp.userBigrams.size} · 符号频次 ${lp.symbolUsage.size}"
+                        } else ""
+                        backupFeedback = "恢复成功（已按文件包含项智能合并）：${parsed.customWords.size} 词条 · ${parsed.customKaomojis.size} 颜文 · ${parsed.customEmojis.size} Emoji · ${parsed.customSymbols.size} 符号$learnSummary"
                     },
                     onFailure = { err -> backupFeedback = "恢复失败：${err.message}" }
                 )
@@ -1056,7 +1140,12 @@ private fun SettingsLexiconAndBackupPage(
                 FilterChip(
                     selected = exportSelection.includeKaomojiAndSymbols,
                     onClick = { exportSelection = exportSelection.copy(includeKaomojiAndSymbols = !exportSelection.includeKaomojiAndSymbols) },
-                    label = { Text("符号集/颜文字/置顶") }
+                    label = { Text("符号集/颜文字/Emoji") }
+                )
+                FilterChip(
+                    selected = exportSelection.includeLearningHabits,
+                    onClick = { exportSelection = exportSelection.copy(includeLearningHabits = !exportSelection.includeLearningHabits) },
+                    label = { Text("输入学习习惯") }
                 )
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1068,7 +1157,8 @@ private fun SettingsLexiconAndBackupPage(
                         includeHardwarePrefs = false,
                         includeShortcuts = true,
                         includeCustomWords = false,
-                        includeKaomojiAndSymbols = false
+                        includeKaomojiAndSymbols = false,
+                        includeLearningHabits = false
                     )
                 }) { Text("仅选快捷输入快捷键") }
                 TextButton(onClick = {
@@ -1079,10 +1169,28 @@ private fun SettingsLexiconAndBackupPage(
                         includeHardwarePrefs = false,
                         includeShortcuts = false,
                         includeCustomWords = false,
-                        includeKaomojiAndSymbols = true
+                        includeKaomojiAndSymbols = true,
+                        includeLearningHabits = false
                     )
                 }) { Text("仅选符号集与颜文字") }
+                TextButton(onClick = {
+                    exportSelection = BackupExportSelection(
+                        includeAppearance = false,
+                        includeSoftLayout = false,
+                        includeInputPrefs = false,
+                        includeHardwarePrefs = false,
+                        includeShortcuts = false,
+                        includeCustomWords = true,
+                        includeKaomojiAndSymbols = false,
+                        includeLearningHabits = true
+                    )
+                }) { Text("仅选词库与学习习惯") }
             }
+            FilterChip(
+                selected = restoreTouchOffsetsOnImport,
+                onClick = { restoreTouchOffsetsOnImport = !restoreTouchOffsetsOnImport },
+                label = { Text("导入时同步触控热区偏移（仅同机型换机建议开启）") }
+            )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     enabled = exportSelection.hasAnything,

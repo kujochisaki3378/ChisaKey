@@ -63,6 +63,7 @@ private enum class LexiconTab(val label: String) {
     WORDS("自定义词库 / 短语"),
     LEARNED("自动学习词条"),
     KAOMOJI("颜文字触发词"),
+    EMOJI("Emoji 触发词"),
     SYMBOLS("直出符号库")
 }
 
@@ -78,6 +79,8 @@ fun SettingsLexiconSection(
 
     val customKaomojis by CustomLexiconStore.customKaomojis.collectAsState()
     val hiddenKaomojis by CustomLexiconStore.hiddenKaomojis.collectAsState()
+    val customEmojis by CustomLexiconStore.customEmojis.collectAsState()
+    val hiddenEmojis by CustomLexiconStore.hiddenEmojis.collectAsState()
     val customSymbols by CustomLexiconStore.customSymbols.collectAsState()
     val hiddenSymbols by CustomLexiconStore.hiddenSymbols.collectAsState()
 
@@ -98,13 +101,15 @@ fun SettingsLexiconSection(
     fun currentTemplate(): String = when (activeTab) {
         LexiconTab.WORDS, LexiconTab.LEARNED -> CustomLexiconStore.WORDS_TXT_TEMPLATE
         LexiconTab.KAOMOJI -> CustomLexiconStore.KAOMOJI_TXT_TEMPLATE
+        LexiconTab.EMOJI -> CustomLexiconStore.EMOJI_TXT_TEMPLATE
         LexiconTab.SYMBOLS -> CustomLexiconStore.SYMBOLS_TXT_TEMPLATE
     }
 
     fun currentFormatHint(): String = when (activeTab) {
-        LexiconTab.WORDS -> "格式：每行 编码<Tab>词条（也支持空格分隔或 .json 数组 [{\"code\":\"ck\",\"word\":\"ChisaKey\"}]）"
-        LexiconTab.LEARNED -> "自动学习词条记录你高频打出的新词，可在下方搜索、删除错学词或升级为自定义常驻词条。"
+        LexiconTab.WORDS -> "自动兼容：ChisaKey TSV（编码<Tab>词条[<Tab>权重]）、Rime .dict.yaml、搜狗/百度/QQ短语（编码,1=词条 / 编码=词条）、Gboard 词典与 JSON"
+        LexiconTab.LEARNED -> "自动学习词条记录你高频打出的新词，可在此搜索/删除错学词或升级为常驻词；完整学习习惯（含联词与符号频次）可在上方整机备份中一键迁移。"
         LexiconTab.KAOMOJI -> "格式：每行 触发词1,触发词2<Tab>颜文字<Tab>备注（支持 .txt / .json，会覆盖同颜文字内置触发词）"
+        LexiconTab.EMOJI -> "格式：每行 触发词1,触发词2<Tab>Emoji<Tab>名称（支持自定义新增任意 Emoji/组合表情，vb 与拼音联想即时生效）"
         LexiconTab.SYMBOLS -> "格式：每行 编码1,编码2<Tab>符号<Tab>名称（支持 .txt / .json，中英文免 v 模式与 vf 均即时生效）"
     }
 
@@ -122,6 +127,17 @@ fun SettingsLexiconSection(
                 "# ChisaKey 颜文字触发词（每行：触发词(逗号分隔)<Tab>颜文字<Tab>备注）"
             )
         }
+        LexiconTab.EMOJI -> {
+            val all = if (customEmojis.isNotEmpty()) {
+                customEmojis
+            } else {
+                SymbolAssetsIndex.emojiEntries.take(80).map { CustomSymbolRecord(it.symbol, it.name, it.aliases) }
+            }
+            CustomLexiconStore.formatSymbolsTsv(
+                all,
+                "# ChisaKey Emoji 触发词（每行：触发词(逗号分隔)<Tab>Emoji<Tab>名称）"
+            )
+        }
         LexiconTab.SYMBOLS -> {
             val all = customSymbols + SymbolRepository.searchCuratedSymbols("", emptyMap(), limit = 40)
                 .filter { e -> customSymbols.none { it.symbol == e.symbol } }
@@ -136,9 +152,10 @@ fun SettingsLexiconSection(
     fun applyImportRaw(raw: String) {
         when (activeTab) {
             LexiconTab.WORDS, LexiconTab.LEARNED -> {
-                val parsed = CustomLexiconStore.parseWordText(raw)
+                val summary = CustomLexiconStore.parseWordTextDetailed(raw)
+                val parsed = summary.records
                 if (parsed.isEmpty()) {
-                    feedback = "未解析到有效词条，请检查每行是否为「编码<Tab>词条」或标准 JSON"
+                    feedback = "未解析到有效词条，支持 TSV、Rime .dict.yaml、搜狗/百度短语（编码,1=词条）或 JSON"
                     return
                 }
                 scope.launch(Dispatchers.IO) {
@@ -148,13 +165,18 @@ fun SettingsLexiconSection(
                         )
                     }
                     withContext(Dispatchers.Main) {
-                        feedback = "已成功导入 ${parsed.size} 条自定义词库，即时生效"
+                        val skipHint = if (summary.skippedLines > 0) "（跳过 ${summary.skippedLines} 行无效内容）" else ""
+                        feedback = "已识别「${summary.detectedFormat}」并导入 ${parsed.size} 条自定义词库$skipHint，即时生效"
                     }
                 }
             }
             LexiconTab.KAOMOJI -> {
                 val count = CustomLexiconStore.importCustomKaomojis(raw)
                 feedback = if (count > 0) "已导入 $count 条颜文字触发词（vy 与符号面板即时生效）" else "未解析到有效颜文字条目"
+            }
+            LexiconTab.EMOJI -> {
+                val count = CustomLexiconStore.importCustomEmojis(raw)
+                feedback = if (count > 0) "已导入 $count 条自定义 Emoji（vb、符号面板与拼音联想即时生效）" else "未解析到有效 Emoji 条目"
             }
             LexiconTab.SYMBOLS -> {
                 val count = CustomLexiconStore.importCustomSymbols(raw)
@@ -235,6 +257,14 @@ fun SettingsLexiconSection(
                         label = { Text("${LexiconTab.KAOMOJI.label} (+${customKaomojis.size})") }
                     )
                     FilterChip(
+                        selected = activeTab == LexiconTab.EMOJI,
+                        onClick = {
+                            activeTab = LexiconTab.EMOJI
+                            editingWordId = null; codeInput = ""; valueInput = ""; nameInput = ""; feedback = ""
+                        },
+                        label = { Text("${LexiconTab.EMOJI.label} (+${customEmojis.size})") }
+                    )
+                    FilterChip(
                         selected = activeTab == LexiconTab.SYMBOLS,
                         onClick = {
                             activeTab = LexiconTab.SYMBOLS
@@ -308,6 +338,7 @@ fun SettingsLexiconSection(
                                 LexiconTab.WORDS -> "chisakey_words.txt"
                                 LexiconTab.LEARNED -> "chisakey_learned_words.txt"
                                 LexiconTab.KAOMOJI -> "chisakey_kaomoji.txt"
+                                LexiconTab.EMOJI -> "chisakey_emoji.txt"
                                 LexiconTab.SYMBOLS -> "chisakey_symbols.txt"
                             }
                             createDocLauncher.launch(fileName)
@@ -337,6 +368,14 @@ fun SettingsLexiconSection(
                             onClick = {
                                 CustomLexiconStore.resetKaomojiDefaults()
                                 feedback = "已恢复全部内置颜文字默认触发词"
+                            }
+                        ) { Text("恢复默认") }
+                    }
+                    if (activeTab == LexiconTab.EMOJI && (customEmojis.isNotEmpty() || hiddenEmojis.isNotEmpty())) {
+                        TextButton(
+                            onClick = {
+                                CustomLexiconStore.resetEmojiDefaults()
+                                feedback = "已恢复全部内置 Emoji 默认触发词"
                             }
                         ) { Text("恢复默认") }
                     }
@@ -410,6 +449,7 @@ fun SettingsLexiconSection(
                             when (activeTab) {
                                 LexiconTab.WORDS, LexiconTab.LEARNED -> { codeInput = "ck"; valueInput = "ChisaKey"; nameInput = "" }
                                 LexiconTab.KAOMOJI -> { codeInput = "yygq, yyr"; valueInput = "(\u3000^ω^)"; nameInput = "阴阳人" }
+                                LexiconTab.EMOJI -> { codeInput = "chigua, cg"; valueInput = "🍉"; nameInput = "吃瓜" }
                                 LexiconTab.SYMBOLS -> { codeInput = "ohm, oumu"; valueInput = "Ω"; nameInput = "欧姆" }
                             }
                         }
@@ -431,6 +471,7 @@ fun SettingsLexiconSection(
                                 when (activeTab) {
                                     LexiconTab.WORDS, LexiconTab.LEARNED -> "编码 (如 ck)"
                                     LexiconTab.KAOMOJI -> "触发拼音 (逗号分隔)"
+                                    LexiconTab.EMOJI -> "触发拼音 (逗号分隔)"
                                     LexiconTab.SYMBOLS -> "直出编码 (逗号分隔)"
                                 }
                             )
@@ -446,6 +487,7 @@ fun SettingsLexiconSection(
                                 when (activeTab) {
                                     LexiconTab.WORDS, LexiconTab.LEARNED -> "词条 / 常用语"
                                     LexiconTab.KAOMOJI -> "颜文字本体"
+                                    LexiconTab.EMOJI -> "Emoji 本体 (如 🍉)"
                                     LexiconTab.SYMBOLS -> "符号本体 (如 Ω)"
                                 }
                             )
@@ -492,6 +534,12 @@ fun SettingsLexiconSection(
                                     val trigs = rawCode.split(',', '，', ';', '；').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
                                     CustomLexiconStore.upsertCustomKaomoji(CustomSymbolRecord(rawVal, nameInput.trim().ifEmpty { rawVal }, trigs))
                                     feedback = "已保存颜文字：${trigs.joinToString(",")} → $rawVal"
+                                    codeInput = ""; valueInput = ""; nameInput = ""
+                                }
+                                LexiconTab.EMOJI -> {
+                                    val trigs = rawCode.split(',', '，', ';', '；').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+                                    CustomLexiconStore.upsertCustomEmoji(CustomSymbolRecord(rawVal, nameInput.trim().ifEmpty { rawVal }, trigs))
+                                    feedback = "已保存 Emoji：${trigs.joinToString(",")} → $rawVal"
                                     codeInput = ""; valueInput = ""; nameInput = ""
                                 }
                                 LexiconTab.SYMBOLS -> {
@@ -611,6 +659,43 @@ fun SettingsLexiconSection(
                                     onDelete = {
                                         CustomLexiconStore.removeOrHideKaomoji(entry.symbol, isBuiltIn)
                                         feedback = if (isBuiltIn) "已隐藏内置颜文字：${entry.symbol}" else "已删除自定义颜文字：${entry.symbol}"
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    LexiconTab.EMOJI -> {
+                        val customSet = remember(customEmojis) { customEmojis.map { it.symbol }.toHashSet() }
+                        val builtInSet = remember(SymbolAssetsIndex.emojiEntries) {
+                            SymbolAssetsIndex.emojiEntries.map { it.symbol }.toHashSet()
+                        }
+                        val merged = remember(customEmojis, hiddenEmojis, SymbolAssetsIndex.emojiEntries, q) {
+                            CustomLexiconStore.mergeEmojiEntries(SymbolAssetsIndex.emojiEntries)
+                                .filter { e ->
+                                    q.isEmpty() || e.symbol.contains(q, true) || e.name.contains(q, true) ||
+                                        e.aliases.any { it.contains(q, true) }
+                                }
+                                .take(80)
+                        }
+                        if (merged.isEmpty()) {
+                            LexiconEmptyMascot("暂无匹配的 Emoji（共内置 ${SymbolAssetsIndex.emojiEntries.size} 个，可在上方新增或导入）")
+                        } else {
+                            merged.forEach { entry ->
+                                val isCustom = entry.symbol in customSet
+                                val isBuiltIn = entry.symbol in builtInSet
+                                LexiconItemRow(
+                                    code = entry.aliases.take(4).joinToString(", "),
+                                    value = entry.symbol,
+                                    tag = if (isCustom) "${entry.name} · 自定义" else entry.name,
+                                    onEdit = {
+                                        codeInput = entry.aliases.joinToString(", ")
+                                        valueInput = entry.symbol
+                                        nameInput = entry.name
+                                        feedback = "已载入「${entry.symbol}」，在上方修改触发词后点保存即可"
+                                    },
+                                    onDelete = {
+                                        CustomLexiconStore.removeOrHideEmoji(entry.symbol, isBuiltIn)
+                                        feedback = if (isBuiltIn) "已隐藏内置 Emoji：${entry.symbol}" else "已删除自定义 Emoji：${entry.symbol}"
                                     }
                                 )
                             }

@@ -47,6 +47,7 @@ import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.CandidatePositionMode
 import com.padkeyext.data.prefs.HwSoftKeyboardPolicy
 import com.padkeyext.data.prefs.PadKeySettings
+import com.padkeyext.data.prefs.PostDeleteMode
 import com.padkeyext.data.prefs.TriggerHotkey
 import com.padkeyext.ime.KeyboardThemePresets
 import kotlin.math.roundToInt
@@ -476,6 +477,58 @@ fun SettingsHardwareSection(
                     onValueChange = { AppPrefs.setHwCandidateBarScalePercent(it.roundToInt()) },
                     valueRange = AppPrefs.MIN_HW_BAR_SCALE_PERCENT.toFloat()..AppPrefs.MAX_HW_BAR_SCALE_PERCENT.toFloat()
                 )
+            }
+        }
+
+        // 1.5 Hardware Keyboard Idle Suggestions (Next-Word Prediction & Post-Delete Correction)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("外接键盘猜词与删后改选", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+
+                SettingSwitchRow(
+                    title = "开启外接键盘猜词功能",
+                    subtitle = "打完字自动联想下一词、退格删字后弹出同音/切词改选（关闭后物理键盘不弹出闲置猜词条）",
+                    checked = settings.enableHwIdleSuggestions,
+                    onCheckedChange = { AppPrefs.setEnableHwIdleSuggestions(it) }
+                )
+
+                AnimatedVisibility(visible = settings.enableHwIdleSuggestions) {
+                    val effHwPred = settings.effectiveNextWordPrediction(isSoft = false)
+                    val effHwDel = settings.effectivePostDeleteMode(isSoft = false)
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        HorizontalDivider(thickness = 0.5.dp)
+
+                        SettingSwitchRow(
+                            title = "输入后猜词（下一词联想）",
+                            subtitle = "选词上屏后在候选浮条推荐下一词，支持自定义联想规则",
+                            checked = effHwPred,
+                            onCheckedChange = { AppPrefs.setHwNextWordPredictionIndependent(it) }
+                        )
+
+                        Text("删除后猜词（退格改选）", style = MaterialTheme.typography.labelLarge)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            PostDeleteMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = effHwDel == mode,
+                                    onClick = { AppPrefs.setHwPostDeleteModeIndependent(mode) },
+                                    label = { Text(mode.label) }
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "键盘选词：1–9 直接选词 · -/= 翻页 · ↑/↓ 选词后 Enter 上屏 · 空格打空格并关闭 · Esc 取消",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
         }
 

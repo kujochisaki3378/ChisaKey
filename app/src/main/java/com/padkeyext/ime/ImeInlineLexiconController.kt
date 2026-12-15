@@ -582,12 +582,13 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
     fun startInlineLexiconEdit(entry: SymbolEntry) : Unit = service.run {
         val cat = when (entry.category) {
             SymbolRepository.CAT_KAOMOJI -> InlineLexiconCategory.KAOMOJI
+            SymbolRepository.CAT_EMOJI -> InlineLexiconCategory.EMOJI
             else -> InlineLexiconCategory.SYMBOL
         }
-        val isBuiltIn = if (cat == InlineLexiconCategory.KAOMOJI) {
-            SymbolAssetsIndex.kaomojiEntries.any { it.symbol == entry.symbol }
-        } else {
-            true
+        val isBuiltIn = when (cat) {
+            InlineLexiconCategory.KAOMOJI -> SymbolAssetsIndex.kaomojiEntries.any { it.symbol == entry.symbol }
+            InlineLexiconCategory.EMOJI -> SymbolAssetsIndex.emojiEntries.any { it.symbol == entry.symbol }
+            else -> true
         }
         val draft = InlineLexiconDraft(
             category = cat,
@@ -608,6 +609,7 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
     fun startInlineLexiconNew(activeTabIndex: Int) : Unit = service.run {
         val cat = when (activeTabIndex) {
             SymbolRepository.CAT_KAOMOJI -> InlineLexiconCategory.KAOMOJI
+            SymbolRepository.CAT_EMOJI -> InlineLexiconCategory.EMOJI
             else -> InlineLexiconCategory.SYMBOL
         }
         val draft = InlineLexiconDraft(
@@ -625,6 +627,7 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
 
     fun deleteSymbolEntryFromOverlay(entry: SymbolEntry) : Unit = service.run {
         val isKaomoji = entry.category == SymbolRepository.CAT_KAOMOJI
+        val isEmoji = entry.category == SymbolRepository.CAT_EMOJI
         val removedFromVGroup = if (entry.category == SymbolRepository.CAT_CUSTOM) {
             var hit = false
             for (g in CustomLexiconStore.customVGroups.value) {
@@ -639,12 +642,17 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
         if (isKaomoji) {
             val isBuiltIn = SymbolAssetsIndex.kaomojiEntries.any { it.symbol == entry.symbol }
             CustomLexiconStore.removeOrHideKaomoji(entry.symbol, isBuiltIn)
+        } else if (isEmoji) {
+            val isBuiltIn = SymbolAssetsIndex.emojiEntries.any { it.symbol == entry.symbol }
+            CustomLexiconStore.removeOrHideEmoji(entry.symbol, isBuiltIn)
         } else if (!removedFromVGroup) {
             val isBuiltIn = SymbolRepository.allSymbols.any { it.symbol == entry.symbol }
             CustomLexiconStore.removeOrHideSymbol(entry.symbol, isBuiltIn = isBuiltIn)
             if (entry.category == SymbolRepository.CAT_CUSTOM) {
                 val isBuiltInKm = SymbolAssetsIndex.kaomojiEntries.any { it.symbol == entry.symbol }
                 CustomLexiconStore.removeOrHideKaomoji(entry.symbol, isBuiltIn = isBuiltInKm)
+                val isBuiltInEm = SymbolAssetsIndex.emojiEntries.any { it.symbol == entry.symbol }
+                CustomLexiconStore.removeOrHideEmoji(entry.symbol, isBuiltIn = isBuiltInEm)
             }
         }
         val ov = _uiState.value.overlayState
@@ -699,6 +707,7 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
         if (origSym != null && (origSym != cleanBody || origCat != draft.category)) {
             when (origCat) {
                 InlineLexiconCategory.KAOMOJI -> CustomLexiconStore.removeOrHideKaomoji(origSym, draft.isBuiltIn)
+                InlineLexiconCategory.EMOJI -> CustomLexiconStore.removeOrHideEmoji(origSym, draft.isBuiltIn)
                 InlineLexiconCategory.SYMBOL -> CustomLexiconStore.removeOrHideSymbol(origSym, draft.isBuiltIn)
                 InlineLexiconCategory.PHRASE -> Unit
             }
@@ -708,6 +717,12 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
             InlineLexiconCategory.KAOMOJI -> {
                 val triggers = rawTriggers.ifEmpty { listOf("zdy${System.currentTimeMillis() % 10000}") }
                 CustomLexiconStore.upsertCustomKaomoji(
+                    CustomSymbolRecord(symbol = cleanBody, name = cleanNote, triggers = triggers)
+                )
+            }
+            InlineLexiconCategory.EMOJI -> {
+                val triggers = rawTriggers.ifEmpty { listOf("zdy${System.currentTimeMillis() % 10000}") }
+                CustomLexiconStore.upsertCustomEmoji(
                     CustomSymbolRecord(symbol = cleanBody, name = cleanNote, triggers = triggers)
                 )
             }

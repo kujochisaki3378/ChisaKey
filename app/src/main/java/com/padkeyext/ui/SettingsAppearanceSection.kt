@@ -864,10 +864,16 @@ private fun AppearanceDetailStyleCard(settings: PadKeySettings) {
                 fontWeight = FontWeight.SemiBold
             )
             SettingSwitchRow(
-                title = "拼音候选条：拼音单独顶出一行",
-                subtitle = "保留现有外观，开启后在候选条上方独立占一行显示拼音，绝不遮挡上方输入框",
-                checked = settings.softPinnedPinyinRow,
-                onCheckedChange = { AppPrefs.setSoftPinnedPinyinRow(it) }
+                title = "竖屏拼音候选条：拼音单独顶出一行",
+                subtitle = "竖屏开启后在候选条上方独立占一行显示拼音，绝不遮挡上方输入框",
+                checked = settings.effectivePinnedPinyinRow(isLandscape = false),
+                onCheckedChange = { AppPrefs.setSoftPinnedPinyinRow(isLandscape = false, enabled = it) }
+            )
+            SettingSwitchRow(
+                title = "横屏拼音候选条：拼音单独顶出一行",
+                subtitle = "横屏独立控制（关闭时保持轻巧悬浮气泡，节省横屏竖向视野）",
+                checked = settings.effectivePinnedPinyinRow(isLandscape = true),
+                onCheckedChange = { AppPrefs.setSoftPinnedPinyinRow(isLandscape = true, enabled = it) }
             )
             SettingSwitchRow(
                 title = "空格键显示极简图形",

@@ -253,7 +253,7 @@ fun ImeSoftKeyboard(
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val tappableBottom = WindowInsets.tappableElement.asPaddingValues().calculateBottomPadding()
-    val showBottomChin = !isFloating && themeSettings.softKeyboardBottomChinEnabled
+    val showBottomChin = !isFloating && themeSettings.effectiveBottomChinEnabled(isLandscape)
     val safeBottom = when {
         isFloating -> 8.dp
         showBottomChin && tappableBottom < 20.dp -> navBottom.coerceIn(6.dp, 16.dp)
@@ -429,7 +429,8 @@ fun ImeSoftKeyboard(
         LocalSoftKeyPopupEnabled provides themeSettings.enableSoftKeyPopup,
         LocalSoftSpaceGraphic provides themeSettings.softSpacebarGraphic,
         LocalSoftShiftHeld provides isShiftHeld,
-        LocalSoftSelecting2D provides isSelecting2D
+        LocalSoftSelecting2D provides isSelecting2D,
+        LocalSoftComposingActive provides state.composingRaw.isNotEmpty()
     ) {
     Column(
         modifier = outerModifier,
@@ -482,8 +483,8 @@ fun ImeSoftKeyboard(
             }
         }
 
-        // Optional dedicated pinned pinyin row above candidate strip (user toggle: softPinnedPinyinRow)
-        val usePinnedPinyinRow = themeSettings.softPinnedPinyinRow &&
+        // Optional dedicated pinned pinyin row above candidate strip (independent per orientation)
+        val usePinnedPinyinRow = themeSettings.effectivePinnedPinyinRow(isLandscape) &&
             state.composingRaw.isNotEmpty() &&
             !isEditPanelOpen &&
             !isSelecting2D
@@ -726,7 +727,7 @@ fun ImeSoftKeyboard(
 
         val gridRowGap = if (isFloating) 4.dp else if (isCompactPhone) 5.dp else 6.dp
         val activeCnLayoutForHeight = activeCnLayoutNow
-        val showNumberRowNow = !isFloating && !is123Page && themeSettings.softShowNumberRow &&
+        val showNumberRowNow = !isFloating && !is123Page && themeSettings.effectiveShowNumberRow(isLandscape) &&
             (state.inputLanguage != InputLanguage.CHINESE || activeCnLayoutForHeight != ChineseKeyLayout.T9_9)
         val numberRowExtraHeight = if (showNumberRowNow) {
             (keyHeight * 0.72f).coerceAtLeast(32.dp) + gridRowGap
@@ -1131,7 +1132,7 @@ fun ImeSoftKeyboard(
                             config = SoftAbcSplitConfig(
                                 halfPct = halfPct,
                                 showExtraMidlineKeys = themeSettings.splitRepeatExtraMidlineKeys,
-                                showNumberRow = themeSettings.softShowNumberRow,
+                                showNumberRow = themeSettings.effectiveShowNumberRow(isLandscape),
                                 enableSpatialGuard = themeSettings.enableSpatialTouchGuard,
                                 composingRaw = state.composingRaw,
                                 palette = palette,
@@ -1174,7 +1175,10 @@ fun ImeSoftKeyboard(
                                 onShiftTap = onShiftTap,
                                 onShiftLongPress = onShiftLongPress,
                                 onShiftPressedChanged = onShiftPressedChanged,
-                                onBackspaceActiveChange = { isBackspaceActive = it },
+                                onBackspaceActiveChange = { active ->
+                        isBackspaceActive = active
+                        softInputActions.onBackspaceHoldChange(active)
+                    },
                                 onEnterVMode = enterVModeAction,
                                 onTo123 = { onSet123Page(true) },
                                 onLeftSpaceLongPress = { onSpaceLongPressForSide(0) },
@@ -1248,11 +1252,11 @@ fun ImeSoftKeyboard(
                                         shiftMode = shiftMode,
                                         keyHeight = keyHeight,
                                         keyGap = keyGap,
-                                        showNumberRow = themeSettings.softShowNumberRow,
+                                        showNumberRow = themeSettings.effectiveShowNumberRow(isLandscape),
                                         showLeftSymbolRail = showCompactRailNow,
                                         customFlickMap = themeSettings.softKeyFlickMap,
-                                        bottomRowOrder = themeSettings.softBottomRowOrder,
-                                        bottomRowHidden = themeSettings.softBottomRowHidden,
+                                        bottomRowOrder = themeSettings.effectiveBottomRowOrder(isLandscape),
+                                        bottomRowHidden = themeSettings.effectiveBottomRowHidden(isLandscape),
                                         enableFlick = enableFlick,
                                         enableLongPress = enableLongPressSub,
                                         langLabel = langLabel,
@@ -1297,10 +1301,10 @@ fun ImeSoftKeyboard(
                                         enableFlick = enableFlick,
                                         enableLongPress = enableLongPressSub,
                                         longPressUppercase = longPressUppercase,
-                                        showNumberRow = themeSettings.softShowNumberRow,
+                                        showNumberRow = themeSettings.effectiveShowNumberRow(isLandscape),
                                         customFlickMap = themeSettings.softKeyFlickMap,
-                                        bottomRowOrder = themeSettings.softBottomRowOrder,
-                                        bottomRowHidden = themeSettings.softBottomRowHidden
+                                        bottomRowOrder = themeSettings.effectiveBottomRowOrder(isLandscape),
+                                        bottomRowHidden = themeSettings.effectiveBottomRowHidden(isLandscape)
                                     ),
                                     inputLanguage = state.inputLanguage,
                                     spaceIsSelectRole = themeSettings.enableSplitSpaceSelect && !themeSettings.splitSpaceSelectOnRight,
@@ -1337,7 +1341,10 @@ fun ImeSoftKeyboard(
                                     enterLabel = enterLabel,
                                     onText = onText,
                                     onBackspace = onBackspace,
-                                    onBackspaceActiveChange = { isBackspaceActive = it },
+                                    onBackspaceActiveChange = { active ->
+                        isBackspaceActive = active
+                        softInputActions.onBackspaceHoldChange(active)
+                    },
                                     onBackspaceSwipeSteps = { steps ->
                                         swipeDeleteSteps = steps
                                         onBackspaceSwipePreview(steps)
@@ -1424,7 +1431,10 @@ fun ImeSoftKeyboard(
                                     ),
                                     gestureActions = SoftAbcGestureActions(
                                         onSubSymbol = onSubSymbolInput,
-                                        onBackspaceActiveChange = { isBackspaceActive = it },
+                                        onBackspaceActiveChange = { active ->
+                        isBackspaceActive = active
+                        softInputActions.onBackspaceHoldChange(active)
+                    },
                                         onTo123 = { onSet123Page(true) },
                                         onSpaceLongPress = { onSpaceLongPressForSide(1) },
                                         onSpacePressedChanged = { held ->
@@ -1443,11 +1453,11 @@ fun ImeSoftKeyboard(
                                         shiftMode = shiftMode,
                                         keyHeight = keyHeight,
                                         keyGap = keyGap,
-                                        showNumberRow = themeSettings.softShowNumberRow,
+                                        showNumberRow = themeSettings.effectiveShowNumberRow(isLandscape),
                                         showLeftSymbolRail = showCompactRailNow,
                                         customFlickMap = themeSettings.softKeyFlickMap,
-                                        bottomRowOrder = themeSettings.softBottomRowOrder,
-                                        bottomRowHidden = themeSettings.softBottomRowHidden,
+                                        bottomRowOrder = themeSettings.effectiveBottomRowOrder(isLandscape),
+                                        bottomRowHidden = themeSettings.effectiveBottomRowHidden(isLandscape),
                                         enableFlick = enableFlick,
                                         enableLongPress = enableLongPressSub,
                                         langLabel = langLabel,
@@ -1474,7 +1484,10 @@ fun ImeSoftKeyboard(
                                     ),
                                     gestureActions = SoftAbcGestureActions(
                                         onSubSymbol = onSubSymbolInput,
-                                        onBackspaceActiveChange = { isBackspaceActive = it },
+                                        onBackspaceActiveChange = { active ->
+                        isBackspaceActive = active
+                        softInputActions.onBackspaceHoldChange(active)
+                    },
                                         onTo123 = { onSet123Page(true) },
                                         onSpaceLongPress = { onSpaceLongPressForSide(1) },
                                         onSpacePressedChanged = { held ->
@@ -1498,10 +1511,10 @@ fun ImeSoftKeyboard(
                                         enableFlick = enableFlick,
                                         enableLongPress = enableLongPressSub,
                                         longPressUppercase = longPressUppercase,
-                                        showNumberRow = themeSettings.softShowNumberRow,
+                                        showNumberRow = themeSettings.effectiveShowNumberRow(isLandscape),
                                         customFlickMap = themeSettings.softKeyFlickMap,
-                                        bottomRowOrder = themeSettings.softBottomRowOrder,
-                                        bottomRowHidden = themeSettings.softBottomRowHidden
+                                        bottomRowOrder = themeSettings.effectiveBottomRowOrder(isLandscape),
+                                        bottomRowHidden = themeSettings.effectiveBottomRowHidden(isLandscape)
                                     ),
                                     spaceIsSelectRole = themeSettings.enableSplitSpaceSelect && themeSettings.splitSpaceSelectOnRight,
                                     langLabel = langLabel,
@@ -1530,7 +1543,10 @@ fun ImeSoftKeyboard(
                                         onShiftTap = onShiftTap,
                                         onShiftLongPress = onShiftLongPress,
                                         onShiftPressedChanged = onShiftPressedChanged,
-                                        onBackspaceActiveChange = { isBackspaceActive = it },
+                                        onBackspaceActiveChange = { active ->
+                        isBackspaceActive = active
+                        softInputActions.onBackspaceHoldChange(active)
+                    },
                                         onSpaceLongPress = { onSpaceLongPressForSide(1) },
                                         onSpacePressedChanged = { held ->
                                             activeSpaceSide = if (held) 1 else if (activeSpaceSide == 1) -1 else activeSpaceSide
@@ -1569,7 +1585,10 @@ fun ImeSoftKeyboard(
                                     enterLabel = enterLabel,
                                     onText = onText,
                                     onBackspace = onBackspace,
-                                    onBackspaceActiveChange = { isBackspaceActive = it },
+                                    onBackspaceActiveChange = { active ->
+                        isBackspaceActive = active
+                        softInputActions.onBackspaceHoldChange(active)
+                    },
                                     onBackspaceSwipeSteps = { steps ->
                                         swipeDeleteSteps = steps
                                         onBackspaceSwipePreview(steps)
@@ -1643,7 +1662,10 @@ fun ImeSoftKeyboard(
                             ),
                             gestureActions = SoftAbcGestureActions(
                                 onSubSymbol = onSubSymbolInput,
-                                onBackspaceActiveChange = { isBackspaceActive = it },
+                                onBackspaceActiveChange = { active ->
+                        isBackspaceActive = active
+                        softInputActions.onBackspaceHoldChange(active)
+                    },
                                 onEnterVMode = enterVModeAction,
                                 onTo123 = { onSet123Page(true) },
                                 onSpaceLongPress = onSpaceLongPress,
@@ -1665,11 +1687,11 @@ fun ImeSoftKeyboard(
                                 shiftMode = shiftMode,
                                 keyHeight = keyHeight,
                                 keyGap = keyGap,
-                                showNumberRow = themeSettings.softShowNumberRow,
+                                showNumberRow = themeSettings.effectiveShowNumberRow(isLandscape),
                                 showLeftSymbolRail = showCompactRailNow,
                                 customFlickMap = themeSettings.softKeyFlickMap,
-                                bottomRowOrder = themeSettings.softBottomRowOrder,
-                                bottomRowHidden = themeSettings.softBottomRowHidden,
+                                bottomRowOrder = themeSettings.effectiveBottomRowOrder(isLandscape),
+                                bottomRowHidden = themeSettings.effectiveBottomRowHidden(isLandscape),
                                 enableFlick = enableFlick,
                                 enableLongPress = enableLongPressSub,
                                 langLabel = langLabel,
@@ -1704,7 +1726,10 @@ fun ImeSoftKeyboard(
                                 onShiftLongPress = onShiftLongPress,
                                 onShiftPressedChanged = onShiftPressedChanged,
                                 onSubSymbol = onSubSymbolInput,
-                                onBackspaceActiveChange = { isBackspaceActive = it },
+                                onBackspaceActiveChange = { active ->
+                        isBackspaceActive = active
+                        softInputActions.onBackspaceHoldChange(active)
+                    },
                                 onEnterVMode = enterVModeAction,
                                 onTo123 = { onSet123Page(true) },
                                 onSpaceLongPress = onSpaceLongPress,
@@ -1728,10 +1753,10 @@ fun ImeSoftKeyboard(
                                 enableFlick = enableFlick,
                                 enableLongPress = enableLongPressSub,
                                 longPressUppercase = longPressUppercase,
-                                showNumberRow = themeSettings.softShowNumberRow,
+                                showNumberRow = themeSettings.effectiveShowNumberRow(isLandscape),
                                 customFlickMap = themeSettings.softKeyFlickMap,
-                                bottomRowOrder = themeSettings.softBottomRowOrder,
-                                bottomRowHidden = themeSettings.softBottomRowHidden
+                                bottomRowOrder = themeSettings.effectiveBottomRowOrder(isLandscape),
+                                bottomRowHidden = themeSettings.effectiveBottomRowHidden(isLandscape)
                             ),
                             composingRaw = state.composingRaw,
                             inputLanguage = state.inputLanguage,
@@ -1768,7 +1793,10 @@ fun ImeSoftKeyboard(
                                 onShiftTap = onShiftTap,
                                 onShiftLongPress = onShiftLongPress,
                                 onShiftPressedChanged = onShiftPressedChanged,
-                                onBackspaceActiveChange = { isBackspaceActive = it },
+                                onBackspaceActiveChange = { active ->
+                        isBackspaceActive = active
+                        softInputActions.onBackspaceHoldChange(active)
+                    },
                                 onEnterVMode = enterVModeAction,
                                 onTo123 = { onSet123Page(true) },
                                 onSpaceLongPress = onSpaceLongPress,
@@ -1789,7 +1817,10 @@ fun ImeSoftKeyboard(
                             onText = onText,
                             onSubSymbol = onSubSymbolInput,
                             onBackspace = onTrackedBackspace,
-                            onBackspaceActiveChange = { isBackspaceActive = it },
+                            onBackspaceActiveChange = { active ->
+                        isBackspaceActive = active
+                        softInputActions.onBackspaceHoldChange(active)
+                    },
                             onBackspaceSwipeSteps = { steps ->
                                 swipeDeleteSteps = steps
                                 onBackspaceSwipePreview(steps)
@@ -1817,7 +1848,10 @@ fun ImeSoftKeyboard(
                             onText = onText,
                             onPairSymbol = onPairSymbol,
                             onBackspace = onTrackedBackspace,
-                            onBackspaceActiveChange = { isBackspaceActive = it },
+                            onBackspaceActiveChange = { active ->
+                        isBackspaceActive = active
+                        softInputActions.onBackspaceHoldChange(active)
+                    },
                             onBackspaceSwipeSteps = { steps ->
                                 swipeDeleteSteps = steps
                                 onBackspaceSwipePreview(steps)
@@ -1845,8 +1879,8 @@ fun ImeSoftKeyboard(
         val isBottomBarCursorEnabled = themeSettings.cursorGlideMode == CursorGlideMode.BOTTOM_BAR
         if (showBottomChin) {
             SoftBottomChinBar(
-                heightDp = themeSettings.softKeyboardBottomChinHeightDp,
-                horizontalPaddingDp = themeSettings.softBottomChinHorizontalPaddingDp,
+                heightDp = themeSettings.effectiveBottomChinHeightDp(isLandscape),
+                horizontalPaddingDp = themeSettings.effectiveBottomChinHorizontalPaddingDp(isLandscape),
                 rightActionId = themeSettings.softBottomChinRightAction,
                 palette = palette,
                 enableCursorTrackpad = isBottomBarCursorEnabled,

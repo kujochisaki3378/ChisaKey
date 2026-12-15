@@ -158,7 +158,7 @@ fun OverlayPanel(
         val isWideScreen = screenWidthDp >= 640
         val isCompactPhone = !isWideScreen
         val isSplit = isWideScreen && softProfile.splitEnabled
-        val showBottomChin = settings.softKeyboardBottomChinEnabled
+        val showBottomChin = softProfile.bottomChinEnabled
         val isBottomBarCursorEnabled = settings.cursorGlideMode == CursorGlideMode.BOTTOM_BAR
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val tappableBottom = WindowInsets.tappableElement.asPaddingValues().calculateBottomPadding()
@@ -174,7 +174,7 @@ fun OverlayPanel(
         }
         val rowGap = if (isCompactPhone) 5.dp else 6.dp
         val activeCnLayout = settings.effectiveChineseKeyLayout(isLandscape)
-        val numberRowExtra = if (settings.softShowNumberRow && activeCnLayout != ChineseKeyLayout.T9_9) {
+        val numberRowExtra = if (softProfile.showNumberRow && activeCnLayout != ChineseKeyLayout.T9_9) {
             (keyHeight * 0.72f).coerceAtLeast(32.dp) + rowGap
         } else {
             0.dp
@@ -270,11 +270,11 @@ fun OverlayPanel(
                     }
                 }
                 if (showBottomChin) {
-                    val chinH = settings.softKeyboardBottomChinHeightDp.coerceIn(
+                    val chinH = softProfile.bottomChinHeightDp.coerceIn(
                         AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP,
                         AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP
                     ).dp
-                    val chinHorizPad = settings.softBottomChinHorizontalPaddingDp.coerceIn(
+                    val chinHorizPad = softProfile.bottomChinHorizontalPaddingDp.coerceIn(
                         AppPrefs.MIN_BOTTOM_CHIN_HORIZ_PADDING_DP,
                         AppPrefs.MAX_BOTTOM_CHIN_HORIZ_PADDING_DP
                     ).dp

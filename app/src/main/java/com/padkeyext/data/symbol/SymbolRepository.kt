@@ -9,7 +9,8 @@ data class SymbolEntry(
     val category: Int,
     val aliases: List<String>,
     val radicals: List<String> = emptyList(),
-    val pinyin: String = ""
+    val pinyin: String = "",
+    val emojiGroup: String = ""
 )
 
 object SymbolRepository {
@@ -880,7 +881,7 @@ object SymbolRepository {
         if (trimmed.isEmpty()) {
             val base = when (activeTabIndex) {
                 CAT_FREQUENT -> return getFrequentSymbols(usageMap, now, pinnedSymbols)
-                CAT_EMOJI -> SymbolAssetsIndex.emojiEntries
+                CAT_EMOJI -> CustomLexiconStore.mergeEmojiEntries(SymbolAssetsIndex.emojiEntries)
                 CAT_KAOMOJI -> CustomLexiconStore.mergeKaomojiEntries(SymbolAssetsIndex.kaomojiEntries)
                 CAT_MATH -> CustomLexiconStore.mergeCuratedSymbols(allSymbols.filter { it.category == activeTabIndex }).map { it.withPinyin() }
                 CAT_CUSTOM -> CustomLexiconStore.buildCustomPanelEntries()
@@ -911,7 +912,8 @@ object SymbolRepository {
             entry.withPinyin() to (matchScore + frecency * 40.0)
         }.sortedByDescending { it.second }.map { it.first }
 
-        val assetPool = SymbolAssetsIndex.emojiEntries + CustomLexiconStore.mergeKaomojiEntries(SymbolAssetsIndex.kaomojiEntries)
+        val assetPool = CustomLexiconStore.mergeEmojiEntries(SymbolAssetsIndex.emojiEntries) +
+            CustomLexiconStore.mergeKaomojiEntries(SymbolAssetsIndex.kaomojiEntries)
         val assetMatches = SymbolAssetsIndex.searchEntries(assetPool, trimmed, usageMap, now, limit = 36)
         val dictMatches = RadicalDictIndex.search(trimmed, usageMap, now, maxResults = 36)
 

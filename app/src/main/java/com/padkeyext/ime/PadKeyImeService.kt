@@ -451,6 +451,7 @@ class PadKeyImeService : InputMethodService() {
                         onText = { text -> softGesture.handleSoftText(text) },
                         onPairSymbol = { sym -> softGesture.handleSoftPairSymbol(sym) },
                         onBackspace = { softGesture.handleSoftBackspace() },
+                        onBackspaceHoldChange = { active -> softGesture.handleSoftBackspaceHoldChange(active) },
                         onBackspaceSwipePreview = { steps -> softGesture.handleSoftBackspaceSwipePreview(steps) },
                         onBackspaceSwipeCommit = { steps -> softGesture.handleSoftBackspaceSwipeCommit(steps) },
                         onUndo = { softGesture.handleSoftUndo() },
@@ -974,6 +975,7 @@ class PadKeyImeService : InputMethodService() {
     }
 
     internal fun clearIdleSuggestions() {
+        hwRouter.idleSuggestionNavigated = false
         val st = _uiState.value
         if (st.composingRaw.isEmpty() && st.candidates.isNotEmpty()) {
             _uiState.update {
@@ -1018,6 +1020,7 @@ class PadKeyImeService : InputMethodService() {
             }.take(16)
         }
         if (preds.isNotEmpty()) {
+            hwRouter.idleSuggestionNavigated = false
             _uiState.update {
                 it.copy(
                     candidates = preds,
@@ -1126,6 +1129,7 @@ class PadKeyImeService : InputMethodService() {
             settings = settings
         )
         if (corrections.isNotEmpty()) {
+            hwRouter.idleSuggestionNavigated = false
             _uiState.update {
                 it.copy(
                     candidates = corrections,

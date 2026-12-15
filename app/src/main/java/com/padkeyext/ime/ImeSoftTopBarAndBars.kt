@@ -1224,9 +1224,9 @@ internal fun SoftTopBar(
                 return@Row
             }
 
-            val showMicroTrackpad = isSplit && settings.enableCandidateTrackpad && allCandidates.isNotEmpty()
+            val showMicroTrackpad = isSplit && settings.effectiveEnableCandidateTrackpad(isLandscape) && allCandidates.isNotEmpty()
             val maxAllowedW = ((screenWidthDp * splitHalfPercent / 100f) - 24f).coerceAtLeast(AppPrefs.MIN_CANDIDATE_TRACKPAD_WIDTH_DP.toFloat())
-            val trackpadWidthDp = settings.candidateTrackpadWidthDp
+            val trackpadWidthDp = settings.effectiveCandidateTrackpadWidthDp(isLandscape)
                 .toFloat()
                 .coerceIn(AppPrefs.MIN_CANDIDATE_TRACKPAD_WIDTH_DP.toFloat(), maxAllowedW.coerceAtMost(AppPrefs.MAX_CANDIDATE_TRACKPAD_WIDTH_DP.toFloat()))
                 .dp
@@ -1248,7 +1248,7 @@ internal fun SoftTopBar(
                 )
             }
 
-            if (showMicroTrackpad && settings.candidateTrackpadOnLeft) {
+            if (showMicroTrackpad && settings.effectiveCandidateTrackpadOnLeft(isLandscape)) {
                 microTrackpadSlot()
             }
 
@@ -1367,7 +1367,7 @@ internal fun SoftTopBar(
                 }
             }
 
-            if (showMicroTrackpad && !settings.candidateTrackpadOnLeft) {
+            if (showMicroTrackpad && !settings.effectiveCandidateTrackpadOnLeft(isLandscape)) {
                 microTrackpadSlot()
             }
             if (allCandidates.size > 5) {

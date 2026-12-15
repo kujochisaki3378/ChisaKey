@@ -5,11 +5,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import java.text.Normalizer
 
 data class CustomWordRecord(
     val code: String,
     val word: String,
     val weight: Int = 80_000
+)
+
+data class WordParseSummary(
+    val records: List<CustomWordRecord>,
+    val skippedLines: Int = 0,
+    val detectedFormat: String = "TSV"
 )
 
 data class CustomSymbolRecord(
@@ -47,12 +54,15 @@ object CustomLexiconStore {
 
     private const val FILE_CUSTOM_KAOMOJI = "custom_kaomoji.tsv"
     private const val FILE_HIDDEN_KAOMOJI = "hidden_kaomoji.txt"
+    private const val FILE_CUSTOM_EMOJI = "custom_emoji.tsv"
+    private const val FILE_HIDDEN_EMOJI = "hidden_emoji.txt"
     private const val FILE_CUSTOM_SYMBOLS = "custom_symbols.tsv"
     private const val FILE_HIDDEN_SYMBOLS = "hidden_symbols.txt"
     private const val FILE_CUSTOM_V_GROUPS = "custom_v_groups.tsv"
 
     const val WORDS_TXT_TEMPLATE = "# 每行一条：编码<Tab>词条（兼容 Rime / 搜狗纯文本）\nck\tChisaKey\nyx\tname@example.com\ndz\t上海市徐汇区xx路xx号"
     const val KAOMOJI_TXT_TEMPLATE = "# 触发词(逗号分隔)<Tab>颜文字<Tab>备注(可选)\nyygq,yyr\t(\u3000^ω^)\t阴阳人\ncl,ciallo\t(<ゝω・) ☆\tCiallo\nhh,haha\t(ﾟ∀。)\t哈哈"
+    const val EMOJI_TXT_TEMPLATE = "# 触发词(逗号分隔)<Tab>Emoji<Tab>名称(可选)\nliuhan,ganga\t😅\t流汗黄豆\nchigua,cg\t🍉\t吃瓜\nshandian,sd\t⚡\t闪电"
     const val SYMBOLS_TXT_TEMPLATE = "# 编码(逗号分隔)<Tab>符号<Tab>名称(可选)\nohm,oumu\tΩ\t欧姆\nangstrom,ai\tÅ\t埃\ndelta,sj\tΔ\t增量"
 
     @Volatile
@@ -63,6 +73,12 @@ object CustomLexiconStore {
 
     private val _hiddenKaomojis = MutableStateFlow<Set<String>>(emptySet())
     val hiddenKaomojis: StateFlow<Set<String>> = _hiddenKaomojis.asStateFlow()
+
+    private val _customEmojis = MutableStateFlow<List<CustomSymbolRecord>>(emptyList())
+    val customEmojis: StateFlow<List<CustomSymbolRecord>> = _customEmojis.asStateFlow()
+
+    private val _hiddenEmojis = MutableStateFlow<Set<String>>(emptySet())
+    val hiddenEmojis: StateFlow<Set<String>> = _hiddenEmojis.asStateFlow()
 
     private val _customSymbols = MutableStateFlow<List<CustomSymbolRecord>>(emptyList())
     val customSymbols: StateFlow<List<CustomSymbolRecord>> = _customSymbols.asStateFlow()
@@ -95,6 +111,19 @@ object CustomLexiconStore {
             val hidKaoFile = File(dir, FILE_HIDDEN_KAOMOJI)
             if (hidKaoFile.exists()) {
                 _hiddenKaomojis.value = hidKaoFile.readLines(Charsets.UTF_8)
+                    .map { unescape(it.trim()) }.filter { it.isNotEmpty() }.toSet()
+            }
+        }
+        runCatching {
+            val emojiFile = File(dir, FILE_CUSTOM_EMOJI)
+            if (emojiFile.exists()) {
+                _customEmojis.value = parseSymbolText(emojiFile.readText(Charsets.UTF_8))
+            }
+        }
+        runCatching {
+            val hidEmojiFile = File(dir, FILE_HIDDEN_EMOJI)
+            if (hidEmojiFile.exists()) {
+                _hiddenEmojis.value = hidEmojiFile.readLines(Charsets.UTF_8)
                     .map { unescape(it.trim()) }.filter { it.isNotEmpty() }.toSet()
             }
         }
@@ -162,6 +191,49 @@ object CustomLexiconStore {
         saveHiddenKaomojis()
     }
 
+    fun upsertCustomEmoji(record: CustomSymbolRecord) {
+        val sym = record.symbol.trim()
+        val triggers = record.triggers.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
+        if (sym.isEmpty() || triggers.isEmpty()) return
+        val clean = CustomSymbolRecord(sym, record.name.trim().ifEmpty { sym }, triggers)
+        val updated = listOf(clean) + _customEmojis.value.filterNot { it.symbol == sym }
+        _customEmojis.value = updated
+        if (sym in _hiddenEmojis.value) {
+            _hiddenEmojis.value = _hiddenEmojis.value - sym
+            saveHiddenEmojis()
+        }
+        saveCustomEmojis()
+    }
+
+    fun importCustomEmojis(raw: String): Int {
+        val parsed = parseSymbolText(raw)
+        if (parsed.isEmpty()) return 0
+        val map = LinkedHashMap<String, CustomSymbolRecord>()
+        for (item in parsed) map[item.symbol] = item
+        for (existing in _customEmojis.value) map.putIfAbsent(existing.symbol, existing)
+        _customEmojis.value = map.values.toList()
+        _hiddenEmojis.value = _hiddenEmojis.value - parsed.map { it.symbol }.toSet()
+        saveCustomEmojis()
+        saveHiddenEmojis()
+        return parsed.size
+    }
+
+    fun removeOrHideEmoji(symbol: String, isBuiltIn: Boolean) {
+        _customEmojis.value = _customEmojis.value.filterNot { it.symbol == symbol }
+        saveCustomEmojis()
+        if (isBuiltIn) {
+            _hiddenEmojis.value = _hiddenEmojis.value + symbol
+            saveHiddenEmojis()
+        }
+    }
+
+    fun resetEmojiDefaults() {
+        _customEmojis.value = emptyList()
+        _hiddenEmojis.value = emptySet()
+        saveCustomEmojis()
+        saveHiddenEmojis()
+    }
+
     fun upsertCustomSymbol(record: CustomSymbolRecord) {
         val sym = record.symbol.trim()
         val triggers = record.triggers.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
@@ -209,7 +281,9 @@ object CustomLexiconStore {
         customKaomojis: List<CustomSymbolRecord>,
         hiddenKaomojis: Set<String>,
         customSymbols: List<CustomSymbolRecord>,
-        hiddenSymbols: Set<String>
+        hiddenSymbols: Set<String>,
+        customEmojis: List<CustomSymbolRecord>? = null,
+        hiddenEmojis: Set<String>? = null
     ) {
         _customKaomojis.value = customKaomojis
         _hiddenKaomojis.value = hiddenKaomojis
@@ -219,6 +293,49 @@ object CustomLexiconStore {
         saveHiddenKaomojis()
         saveCustomSymbols()
         saveHiddenSymbols()
+        if (customEmojis != null || hiddenEmojis != null) {
+            if (customEmojis != null) {
+                _customEmojis.value = customEmojis
+                saveCustomEmojis()
+            }
+            if (hiddenEmojis != null) {
+                _hiddenEmojis.value = hiddenEmojis
+                saveHiddenEmojis()
+            }
+        }
+    }
+
+    /** Merged emoji entries for SymbolAssetsIndex & SymbolRepository (custom overrides first, hidden excluded). */
+    fun mergeEmojiEntries(builtIn: List<SymbolEntry>): List<SymbolEntry> {
+        val customs = _customEmojis.value
+        val hidden = _hiddenEmojis.value
+        if (customs.isEmpty() && hidden.isEmpty()) return builtIn
+        val customMap = customs.associateBy { it.symbol }
+        val builtInGroupMap = builtIn.associate { it.symbol to it.emojiGroup }
+        val customEntries = customs.map {
+            SymbolEntry(
+                symbol = it.symbol,
+                name = it.name,
+                category = SymbolRepository.CAT_EMOJI,
+                aliases = it.triggers,
+                emojiGroup = builtInGroupMap[it.symbol].orEmpty().ifEmpty { "custom" }
+            )
+        }
+        val filteredBuiltIn = builtIn.filter { it.symbol !in customMap && it.symbol !in hidden }
+        return customEntries + filteredBuiltIn
+    }
+
+    fun matchCustomEmojiForPinyin(cleanLowerCode: String): SymbolEntry? {
+        val customs = _customEmojis.value
+        if (customs.isEmpty()) return null
+        val hit = customs.firstOrNull { rec -> rec.triggers.any { it == cleanLowerCode } } ?: return null
+        return SymbolEntry(
+            symbol = hit.symbol,
+            name = hit.name,
+            category = SymbolRepository.CAT_EMOJI,
+            aliases = hit.triggers,
+            emojiGroup = "custom"
+        )
     }
 
     /** Merged kaomoji entries for SymbolAssetsIndex (custom overrides first, hidden excluded). */
@@ -272,38 +389,196 @@ object CustomLexiconStore {
         return customEntries + filteredBuiltIn
     }
 
-    // ---- Pure-Kotlin Parsers & Serializers (TSV + JSON, JVM-testable) ----
+    // ---- Pure-Kotlin Parsers & Serializers (TSV + JSON + Sogou/Baidu/Rime/Gboard, JVM-testable) ----
 
-    fun parseWordText(raw: String): List<CustomWordRecord> {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return emptyList()
+    fun parseWordText(raw: String): List<CustomWordRecord> = parseWordTextDetailed(raw).records
+
+    /**
+     * Universal word/phrase importer supporting:
+     * - ChisaKey TSV (`code<Tab>word[<Tab>weight]`) & whitespace-separated 2-col text
+     * - JSON array `[{"code","word","weight"}]` or `{"customWords":[...]}`
+     * - Rime `.dict.yaml` (skips YAML `--- ...` header; flips `word<Tab>pin yin[<Tab>freq]` automatically)
+     * - Sogou custom phrase (`code,pos=word`) & Baidu/QQ custom phrase (`pos,code=word` or `code=word`)
+     * - Gboard personal dictionary TSV (`code<Tab>word<Tab>zh-CN`)
+     */
+    fun parseWordTextDetailed(raw: String): WordParseSummary {
+        val trimmed = raw.removePrefix("\uFEFF").trim()
+        if (trimmed.isEmpty()) return WordParseSummary(emptyList(), 0, "空内容")
         if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
             val fromJson = parseWordsFromJson(trimmed)
-            if (fromJson.isNotEmpty()) return fromJson
+            if (fromJson.isNotEmpty()) return WordParseSummary(fromJson, 0, "JSON")
         }
         val out = mutableListOf<CustomWordRecord>()
         val seen = HashSet<String>()
+        var skipped = 0
+        var inYamlHeader = false
+        val formatHits = LinkedHashMap<String, Int>()
+        fun bumpFmt(name: String) {
+            formatHits[name] = (formatHits[name] ?: 0) + 1
+        }
+
         for (line in trimmed.lineSequence()) {
             val s = line.trim()
-            if (s.isEmpty() || s.startsWith("#") || s.startsWith("//")) continue
-            val parts = if ('\t' in s) s.split('\t') else s.split(Regex("\\s+"), limit = 2)
-            if (parts.size < 2) continue
-            val code = parts[0].trim().lowercase().replace(" ", "")
-            val word = unescape(parts[1].trim())
-            if (code.isEmpty() || word.isEmpty()) continue
+            if (s.isEmpty()) continue
+            if (s == "---") {
+                inYamlHeader = true
+                continue
+            }
+            if (inYamlHeader) {
+                if (s == "...") inYamlHeader = false
+                continue
+            }
+            if (s.startsWith("#") || s.startsWith("//") || s.startsWith(";") || s.startsWith("[")) continue
+
+            var code = ""
+            var word = ""
+            var weight = 80_000
+
+            if ('\t' !in s && '=' in s) {
+                val eqIdx = s.indexOf('=')
+                val lhs = s.substring(0, eqIdx).trim()
+                val rhs = unescape(s.substring(eqIdx + 1).trim())
+                if (lhs.isNotEmpty() && rhs.isNotEmpty()) {
+                    word = rhs
+                    if (',' in lhs) {
+                        val commaParts = lhs.split(',', limit = 2).map { it.trim() }
+                        val p0 = commaParts[0]
+                        val p1 = commaParts[1]
+                        val pos1 = p1.toIntOrNull()
+                        val pos0 = p0.toIntOrNull()
+                        when {
+                            pos1 != null && p0.isNotEmpty() -> {
+                                // Sogou: code,pos=word
+                                code = normalizeCustomCode(p0)
+                                weight = positionToWeight(pos1)
+                                bumpFmt("搜狗短语")
+                            }
+                            pos0 != null && p1.isNotEmpty() -> {
+                                // Baidu/QQ: pos,code=word
+                                code = normalizeCustomCode(p1)
+                                weight = positionToWeight(pos0)
+                                bumpFmt("百度/QQ短语")
+                            }
+                            else -> {
+                                code = normalizeCustomCode(p0)
+                                bumpFmt("自定义短语(=)")
+                            }
+                        }
+                    } else {
+                        code = normalizeCustomCode(lhs)
+                        bumpFmt("短语(=)")
+                    }
+                }
+            } else {
+                val parts = if ('\t' in s) s.split('\t') else s.split(Regex("\\s+"), limit = 3)
+                if (parts.size < 2) {
+                    skipped++
+                    continue
+                }
+                val c0 = parts[0].trim()
+                val c1 = parts[1].trim()
+                val c2 = parts.getOrNull(2)?.trim().orEmpty()
+                if (containsCjk(c0) && isRimePinyinColumn(c1)) {
+                    // Rime .dict.yaml: word<Tab>pin yin[<Tab>freq]
+                    word = unescape(c0)
+                    code = normalizeRimePinyin(c1)
+                    weight = parseOptionalWeight(c2, 80_000)
+                    bumpFmt("Rime 词库")
+                } else {
+                    // ChisaKey / Gboard TSV: code<Tab>word[<Tab>weight_or_locale]
+                    code = normalizeCustomCode(c0)
+                    word = unescape(c1)
+                    if (isBcp47LocaleTag(c2)) {
+                        weight = 80_000
+                        bumpFmt("Gboard 词典")
+                    } else {
+                        weight = parseOptionalWeight(c2, 80_000)
+                        bumpFmt("TSV")
+                    }
+                }
+            }
+
+            if (code.isEmpty() || word.isEmpty()) {
+                skipped++
+                continue
+            }
             val key = "$code|$word"
             if (seen.add(key)) {
-                out.add(CustomWordRecord(code = code, word = word))
+                out.add(CustomWordRecord(code = code, word = word, weight = weight))
             }
         }
-        return out
+        val detected = formatHits.maxByOrNull { it.value }?.key ?: "TSV"
+        return WordParseSummary(records = out, skippedLines = skipped, detectedFormat = detected)
+    }
+
+    private fun positionToWeight(pos: Int): Int {
+        if (pos <= 0) return 80_000
+        return (90_000 - ((pos - 1).coerceIn(0, 15) * 1_000)).coerceAtLeast(60_000)
+    }
+
+    private fun normalizeCustomCode(raw: String): String =
+        stripDiacritics(raw.trim().lowercase())
+            .replace(" ", "")
+            .replace("'", "")
+            .filter { it in 'a'..'z' || it in '0'..'9' }
+
+    private fun normalizeRimePinyin(raw: String): String {
+        val sb = StringBuilder()
+        for (token in raw.trim().lowercase().split(Regex("[\\s']+"))) {
+            if (token.isEmpty()) continue
+            val beforeAux = token.substringBefore(';')
+            val clean = stripDiacritics(beforeAux).filter { it in 'a'..'z' }
+            sb.append(clean)
+        }
+        return sb.toString()
+    }
+
+    private fun stripDiacritics(s: String): String {
+        val replaced = s.replace('ü', 'v').replace('ǖ', 'v').replace('ǘ', 'v').replace('ǚ', 'v').replace('ǜ', 'v')
+        val nfd = Normalizer.normalize(replaced, Normalizer.Form.NFD)
+        return nfd.filter { Character.getType(it) != Character.NON_SPACING_MARK.toInt() }
+    }
+
+    private fun containsCjk(s: String): Boolean = s.any { ch ->
+        val code = ch.code
+        code in 0x4E00..0x9FFF || code in 0x3400..0x4DBF
+    }
+
+    private fun isRimePinyinColumn(s: String): Boolean {
+        if (s.isEmpty() || containsCjk(s)) return false
+        var hasLetter = false
+        for (ch in s) {
+            when {
+                ch in 'a'..'z' || ch in 'A'..'Z' -> hasLetter = true
+                ch == ' ' || ch == '\'' || ch == ';' || ch in '0'..'9' -> Unit
+                ch in "āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜü" -> hasLetter = true
+                else -> return false
+            }
+        }
+        return hasLetter
+    }
+
+    private fun isBcp47LocaleTag(s: String): Boolean {
+        if (s.isEmpty()) return false
+        return Regex("^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})+$").matches(s)
+    }
+
+    private fun parseOptionalWeight(raw: String?, defaultWeight: Int): Int {
+        val clean = raw?.trim().orEmpty().removeSuffix("%")
+        if (clean.isEmpty()) return defaultWeight
+        val n = clean.toIntOrNull() ?: return defaultWeight
+        return n.coerceIn(1, 500_000)
     }
 
     fun formatWordsTsv(words: List<CustomWordRecord>): String {
         val sb = StringBuilder()
         sb.appendLine("# ChisaKey 自定义词库（每行：编码<Tab>词条）")
         for (w in words) {
-            sb.append(w.code).append('\t').append(escape(w.word)).append('\n')
+            sb.append(w.code).append('\t').append(escape(w.word))
+            if (w.weight != 80_000 && w.weight > 0) {
+                sb.append('\t').append(w.weight)
+            }
+            sb.append('\n')
         }
         return sb.toString()
     }
@@ -312,7 +587,8 @@ object CustomLexiconStore {
         val sb = StringBuilder("[\n")
         words.forEachIndexed { idx, w ->
             sb.append("  {\"code\":\"").append(jsonEsc(w.code))
-                .append("\",\"word\":\"").append(jsonEsc(w.word)).append("\"}")
+                .append("\",\"word\":\"").append(jsonEsc(w.word))
+                .append("\",\"weight\":").append(w.weight).append("}")
             if (idx < words.lastIndex) sb.append(',')
             sb.append('\n')
         }
@@ -321,7 +597,7 @@ object CustomLexiconStore {
     }
 
     fun parseSymbolText(raw: String): List<CustomSymbolRecord> {
-        val trimmed = raw.trim()
+        val trimmed = raw.removePrefix("\uFEFF").trim()
         if (trimmed.isEmpty()) return emptyList()
         if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
             val fromJson = parseSymbolsFromJson(trimmed)
@@ -331,7 +607,7 @@ object CustomLexiconStore {
         val seen = HashSet<String>()
         for (line in trimmed.lineSequence()) {
             val s = line.trim()
-            if (s.isEmpty() || s.startsWith("#") || s.startsWith("//")) continue
+            if (s.isEmpty() || s.startsWith("#") || s.startsWith("//") || s.startsWith(";")) continue
             val parts = if ('\t' in s) s.split('\t') else s.split(Regex("\\s+"), limit = 3)
             if (parts.size < 2) continue
             val triggers = parts[0].split(',', '，', ';', '；')
@@ -378,13 +654,18 @@ object CustomLexiconStore {
 
     private fun parseWordsFromJson(json: String): List<CustomWordRecord> {
         val out = mutableListOf<CustomWordRecord>()
-        val arr = com.padkeyext.data.prefs.SimpleJson.parseArray(json) ?: return emptyList()
+        val parsed = com.padkeyext.data.prefs.SimpleJson.parse(json) ?: return emptyList()
+        val arr = when (parsed) {
+            is List<*> -> parsed
+            is Map<*, *> -> (parsed["customWords"] as? List<*>) ?: (parsed["words"] as? List<*>) ?: return emptyList()
+            else -> return emptyList()
+        }
         for (elem in arr) {
             @Suppress("UNCHECKED_CAST")
             val obj = elem as? Map<String, Any?> ?: continue
-            val code = (obj["code"] as? String).orEmpty().trim().lowercase()
+            val code = normalizeCustomCode((obj["code"] as? String).orEmpty())
             val word = (obj["word"] as? String).orEmpty().trim()
-            val weight = (obj["weight"] as? Number)?.toInt() ?: 80_000
+            val weight = ((obj["weight"] as? Number)?.toInt() ?: 80_000).coerceIn(1, 500_000)
             if (code.isNotEmpty() && word.isNotEmpty()) {
                 out.add(CustomWordRecord(code = code, word = word, weight = weight))
             }
@@ -394,7 +675,12 @@ object CustomLexiconStore {
 
     private fun parseSymbolsFromJson(json: String): List<CustomSymbolRecord> {
         val out = mutableListOf<CustomSymbolRecord>()
-        val arr = com.padkeyext.data.prefs.SimpleJson.parseArray(json) ?: return emptyList()
+        val parsed = com.padkeyext.data.prefs.SimpleJson.parse(json) ?: return emptyList()
+        val arr = when (parsed) {
+            is List<*> -> parsed
+            is Map<*, *> -> (parsed["items"] as? List<*>) ?: (parsed["symbols"] as? List<*>) ?: return emptyList()
+            else -> return emptyList()
+        }
         for (elem in arr) {
             @Suppress("UNCHECKED_CAST")
             val obj = elem as? Map<String, Any?> ?: continue
@@ -438,6 +724,23 @@ object CustomLexiconStore {
             writeTextAtomic(
                 File(dir, FILE_HIDDEN_KAOMOJI),
                 _hiddenKaomojis.value.joinToString("\n") { escape(it) }
+            )
+        }
+    }
+
+    private fun saveCustomEmojis() {
+        val dir = appFilesDir ?: return
+        runCatching {
+            writeTextAtomic(File(dir, FILE_CUSTOM_EMOJI), formatSymbolsTsv(_customEmojis.value))
+        }
+    }
+
+    private fun saveHiddenEmojis() {
+        val dir = appFilesDir ?: return
+        runCatching {
+            writeTextAtomic(
+                File(dir, FILE_HIDDEN_EMOJI),
+                _hiddenEmojis.value.joinToString("\n") { escape(it) }
             )
         }
     }
@@ -637,6 +940,19 @@ object CustomLexiconStore {
                 }
             }
         }
+        for (em in _customEmojis.value) {
+            if (seen.add(em.symbol)) {
+                out.add(
+                    SymbolEntry(
+                        symbol = em.symbol,
+                        name = em.name,
+                        category = SymbolRepository.CAT_CUSTOM,
+                        aliases = em.triggers,
+                        emojiGroup = "custom"
+                    )
+                )
+            }
+        }
         for (sym in _customSymbols.value) {
             if (seen.add(sym.symbol)) {
                 out.add(
@@ -697,6 +1013,8 @@ object CustomLexiconStore {
         appFilesDir = null
         _customKaomojis.value = emptyList()
         _hiddenKaomojis.value = emptySet()
+        _customEmojis.value = emptyList()
+        _hiddenEmojis.value = emptySet()
         _customSymbols.value = emptyList()
         _hiddenSymbols.value = emptySet()
         _customVGroups.value = emptyList()

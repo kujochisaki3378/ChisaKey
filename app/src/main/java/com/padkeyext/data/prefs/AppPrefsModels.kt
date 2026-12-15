@@ -195,13 +195,14 @@ data class BackupExportSelection(
     val includeHardwarePrefs: Boolean = true,
     val includeShortcuts: Boolean = true,
     val includeCustomWords: Boolean = true,
-    val includeKaomojiAndSymbols: Boolean = true
+    val includeKaomojiAndSymbols: Boolean = true,
+    val includeLearningHabits: Boolean = true
 ) {
     val hasAnySettings: Boolean
         get() = includeAppearance || includeSoftLayout || includeInputPrefs ||
             includeHardwarePrefs || includeShortcuts || includeKaomojiAndSymbols
     val hasAnything: Boolean
-        get() = hasAnySettings || includeCustomWords || includeKaomojiAndSymbols
+        get() = hasAnySettings || includeCustomWords || includeKaomojiAndSymbols || includeLearningHabits
 }
 
 data class SoftKeyboardOrientationProfile(
@@ -216,7 +217,17 @@ data class SoftKeyboardOrientationProfile(
     val symbolSidebarWidthDp: Int,
     val symbolTrackpadWidthDp: Int,
     val chineseKeyLayout: ChineseKeyLayout = ChineseKeyLayout.QWERTY_26,
-    val compactLeftSymbolRail: Boolean = true
+    val compactLeftSymbolRail: Boolean = true,
+    val bottomChinEnabled: Boolean = true,
+    val bottomChinHeightDp: Int = AppPrefs.DEFAULT_BOTTOM_CHIN_HEIGHT_DP,
+    val bottomChinHorizontalPaddingDp: Int = AppPrefs.DEFAULT_BOTTOM_CHIN_HORIZ_PADDING_DP,
+    val showNumberRow: Boolean = false,
+    val pinnedPinyinRow: Boolean = false,
+    val enableCandidateTrackpad: Boolean = true,
+    val candidateTrackpadOnLeft: Boolean = false,
+    val candidateTrackpadWidthDp: Int = AppPrefs.DEFAULT_CANDIDATE_TRACKPAD_WIDTH_DP,
+    val bottomRowOrder: List<String> = SoftBottomKey.defaultOrderIds,
+    val bottomRowHidden: Set<String> = emptySet()
 )
 
 data class PadKeySettings(
@@ -293,6 +304,7 @@ data class PadKeySettings(
     val enablePostDeleteCorrection: Boolean = true,
     // v1.5.0: Soft/HW split prediction & delete correction, safe cursor glide, 14/18-key, deep customization
     val syncSoftHwInputSettings: Boolean = true,
+    val enableHwIdleSuggestions: Boolean = true,
     val hwNextWordPrediction: Boolean = true,
     val softPostDeleteMode: PostDeleteMode = PostDeleteMode.CANDIDATES_ONLY,
     val hwPostDeleteMode: PostDeleteMode = PostDeleteMode.CANDIDATES_ONLY,
@@ -352,10 +364,13 @@ data class PadKeySettings(
     val disabledSoftHapticKinds: Set<String> = emptySet()
 ) : ThemeSettingsSource {
     fun effectiveNextWordPrediction(isSoft: Boolean): Boolean =
-        if (syncSoftHwInputSettings || isSoft) enableNextWordPrediction else hwNextWordPrediction
+        if (isSoft) enableNextWordPrediction
+        else enableHwIdleSuggestions && (if (syncSoftHwInputSettings) enableNextWordPrediction else hwNextWordPrediction)
 
     fun effectivePostDeleteMode(isSoft: Boolean): PostDeleteMode =
-        if (syncSoftHwInputSettings || isSoft) softPostDeleteMode else hwPostDeleteMode
+        if (isSoft) softPostDeleteMode
+        else if (!enableHwIdleSuggestions) PostDeleteMode.OFF
+        else if (syncSoftHwInputSettings) softPostDeleteMode else hwPostDeleteMode
 
     fun effectiveChineseKeyLayout(): ChineseKeyLayout =
         if (chineseKeyLayout != ChineseKeyLayout.QWERTY_26) chineseKeyLayout
@@ -370,6 +385,17 @@ data class PadKeySettings(
 
     fun softProfile(isLandscape: Boolean): SoftKeyboardOrientationProfile =
         if (isLandscape) landscapeSoftProfile else portraitSoftProfile
+
+    fun effectiveBottomChinEnabled(isLandscape: Boolean): Boolean = softProfile(isLandscape).bottomChinEnabled
+    fun effectiveBottomChinHeightDp(isLandscape: Boolean): Int = softProfile(isLandscape).bottomChinHeightDp
+    fun effectiveBottomChinHorizontalPaddingDp(isLandscape: Boolean): Int = softProfile(isLandscape).bottomChinHorizontalPaddingDp
+    fun effectiveShowNumberRow(isLandscape: Boolean): Boolean = softProfile(isLandscape).showNumberRow
+    fun effectivePinnedPinyinRow(isLandscape: Boolean): Boolean = softProfile(isLandscape).pinnedPinyinRow
+    fun effectiveEnableCandidateTrackpad(isLandscape: Boolean): Boolean = softProfile(isLandscape).enableCandidateTrackpad
+    fun effectiveCandidateTrackpadOnLeft(isLandscape: Boolean): Boolean = softProfile(isLandscape).candidateTrackpadOnLeft
+    fun effectiveCandidateTrackpadWidthDp(isLandscape: Boolean): Int = softProfile(isLandscape).candidateTrackpadWidthDp
+    fun effectiveBottomRowOrder(isLandscape: Boolean): List<String> = softProfile(isLandscape).bottomRowOrder
+    fun effectiveBottomRowHidden(isLandscape: Boolean): Set<String> = softProfile(isLandscape).bottomRowHidden
 
     /**
      * Fine-grained fuzzy-pair gate: a pair is active only when its master group toggle is on and the
@@ -477,6 +503,17 @@ data class SoftKeyboardSettingsSlice(
     fun softProfile(isLandscape: Boolean): SoftKeyboardOrientationProfile =
         if (isLandscape) landscapeSoftProfile else portraitSoftProfile
 
+    fun effectiveBottomChinEnabled(isLandscape: Boolean): Boolean = softProfile(isLandscape).bottomChinEnabled
+    fun effectiveBottomChinHeightDp(isLandscape: Boolean): Int = softProfile(isLandscape).bottomChinHeightDp
+    fun effectiveBottomChinHorizontalPaddingDp(isLandscape: Boolean): Int = softProfile(isLandscape).bottomChinHorizontalPaddingDp
+    fun effectiveShowNumberRow(isLandscape: Boolean): Boolean = softProfile(isLandscape).showNumberRow
+    fun effectivePinnedPinyinRow(isLandscape: Boolean): Boolean = softProfile(isLandscape).pinnedPinyinRow
+    fun effectiveEnableCandidateTrackpad(isLandscape: Boolean): Boolean = softProfile(isLandscape).enableCandidateTrackpad
+    fun effectiveCandidateTrackpadOnLeft(isLandscape: Boolean): Boolean = softProfile(isLandscape).candidateTrackpadOnLeft
+    fun effectiveCandidateTrackpadWidthDp(isLandscape: Boolean): Int = softProfile(isLandscape).candidateTrackpadWidthDp
+    fun effectiveBottomRowOrder(isLandscape: Boolean): List<String> = softProfile(isLandscape).bottomRowOrder
+    fun effectiveBottomRowHidden(isLandscape: Boolean): Set<String> = softProfile(isLandscape).bottomRowHidden
+
     fun effectiveChineseKeyLayout(isLandscape: Boolean): ChineseKeyLayout =
         softProfile(isLandscape).chineseKeyLayout
 
@@ -515,6 +552,17 @@ data class OverlayPanelSettingsSlice(
 ) : ThemeSettingsSource {
     fun softProfile(isLandscape: Boolean): SoftKeyboardOrientationProfile =
         if (isLandscape) landscapeSoftProfile else portraitSoftProfile
+
+    fun effectiveBottomChinEnabled(isLandscape: Boolean): Boolean = softProfile(isLandscape).bottomChinEnabled
+    fun effectiveBottomChinHeightDp(isLandscape: Boolean): Int = softProfile(isLandscape).bottomChinHeightDp
+    fun effectiveBottomChinHorizontalPaddingDp(isLandscape: Boolean): Int = softProfile(isLandscape).bottomChinHorizontalPaddingDp
+    fun effectiveShowNumberRow(isLandscape: Boolean): Boolean = softProfile(isLandscape).showNumberRow
+    fun effectivePinnedPinyinRow(isLandscape: Boolean): Boolean = softProfile(isLandscape).pinnedPinyinRow
+    fun effectiveEnableCandidateTrackpad(isLandscape: Boolean): Boolean = softProfile(isLandscape).enableCandidateTrackpad
+    fun effectiveCandidateTrackpadOnLeft(isLandscape: Boolean): Boolean = softProfile(isLandscape).candidateTrackpadOnLeft
+    fun effectiveCandidateTrackpadWidthDp(isLandscape: Boolean): Int = softProfile(isLandscape).candidateTrackpadWidthDp
+    fun effectiveBottomRowOrder(isLandscape: Boolean): List<String> = softProfile(isLandscape).bottomRowOrder
+    fun effectiveBottomRowHidden(isLandscape: Boolean): Set<String> = softProfile(isLandscape).bottomRowHidden
 
     fun effectiveChineseKeyLayout(isLandscape: Boolean): ChineseKeyLayout =
         softProfile(isLandscape).chineseKeyLayout

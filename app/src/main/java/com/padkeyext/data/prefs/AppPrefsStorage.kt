@@ -31,6 +31,30 @@ internal object AppPrefsStorage {
         } else {
             AppPrefs.DEFAULT_PORTRAIT_PROFILE.compactLeftSymbolRail
         }
+        val legacyChinEnabled = sp.getBoolean(KEY_SOFT_BOTTOM_CHIN_ENABLED, true)
+        val legacyChinHeight = sp.getInt(KEY_SOFT_BOTTOM_CHIN_HEIGHT_DP, AppPrefs.DEFAULT_BOTTOM_CHIN_HEIGHT_DP)
+            .coerceIn(AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP, AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP)
+        val legacyChinPad = sp.getInt(KEY_SOFT_BOTTOM_CHIN_HORIZ_PADDING_DP, AppPrefs.DEFAULT_BOTTOM_CHIN_HORIZ_PADDING_DP)
+            .coerceIn(AppPrefs.MIN_BOTTOM_CHIN_HORIZ_PADDING_DP, AppPrefs.MAX_BOTTOM_CHIN_HORIZ_PADDING_DP)
+        val legacyNumberRow = sp.getBoolean(KEY_SOFT_SHOW_NUMBER_ROW, false)
+        val legacyPinnedPinyin = sp.getBoolean(KEY_SOFT_PINNED_PINYIN_ROW, false)
+        val legacyTrackpadEnabled = sp.getBoolean(KEY_ENABLE_CANDIDATE_TRACKPAD, true)
+        val legacyTrackpadLeft = sp.getBoolean(KEY_CANDIDATE_TRACKPAD_ON_LEFT, false)
+        val legacyTrackpadW = sp.getInt(KEY_CANDIDATE_TRACKPAD_WIDTH_DP, AppPrefs.DEFAULT_CANDIDATE_TRACKPAD_WIDTH_DP)
+            .coerceIn(AppPrefs.MIN_CANDIDATE_TRACKPAD_WIDTH_DP, AppPrefs.MAX_CANDIDATE_TRACKPAD_WIDTH_DP)
+        val legacyBottomOrder = SoftBottomKey.normalizeOrder(
+            sp.getString(KEY_SOFT_BOTTOM_ROW_ORDER, null)?.split(',') ?: SoftBottomKey.defaultOrderIds
+        )
+        val legacyBottomHidden = SoftBottomKey.normalizeHidden(
+            sp.getStringSet(KEY_SOFT_BOTTOM_ROW_HIDDEN, emptySet())?.toSet() ?: emptySet()
+        )
+        fun readBool(key: String, fallback: Boolean) = if (sp.contains(key)) sp.getBoolean(key, fallback) else fallback
+        fun readIntClamped(key: String, fallback: Int, minV: Int, maxV: Int) =
+            (if (sp.contains(key)) sp.getInt(key, fallback) else fallback).coerceIn(minV, maxV)
+        fun readOrder(key: String, fallback: List<String>) =
+            sp.getString(key, null)?.let { SoftBottomKey.normalizeOrder(it.split(',')) } ?: fallback
+        fun readHidden(key: String, fallback: Set<String>) =
+            if (sp.contains(key)) SoftBottomKey.normalizeHidden(sp.getStringSet(key, fallback)?.toSet() ?: fallback) else fallback
         return PadKeySettings(
             clipboardHotkey = TriggerHotkey.fromId(
                 sp.getString(KEY_CLIPBOARD_HOTKEY, null),
@@ -78,7 +102,17 @@ internal object AppPrefsStorage {
                     AppPrefs.DEFAULT_LANDSCAPE_PROFILE.symbolTrackpadWidthDp
                 ).coerceIn(AppPrefs.MIN_SYMBOL_TRACKPAD_WIDTH_DP, AppPrefs.MAX_SYMBOL_TRACKPAD_WIDTH_DP),
                 chineseKeyLayout = landLayout,
-                compactLeftSymbolRail = landRail
+                compactLeftSymbolRail = landRail,
+                bottomChinEnabled = readBool(KEY_LANDSCAPE_BOTTOM_CHIN_ENABLED, legacyChinEnabled),
+                bottomChinHeightDp = readIntClamped(KEY_LANDSCAPE_BOTTOM_CHIN_HEIGHT_DP, legacyChinHeight, AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP, AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP),
+                bottomChinHorizontalPaddingDp = readIntClamped(KEY_LANDSCAPE_BOTTOM_CHIN_HORIZ_PAD_DP, legacyChinPad, AppPrefs.MIN_BOTTOM_CHIN_HORIZ_PADDING_DP, AppPrefs.MAX_BOTTOM_CHIN_HORIZ_PADDING_DP),
+                showNumberRow = readBool(KEY_LANDSCAPE_SHOW_NUMBER_ROW, legacyNumberRow),
+                pinnedPinyinRow = readBool(KEY_LANDSCAPE_PINNED_PINYIN_ROW, legacyPinnedPinyin),
+                enableCandidateTrackpad = readBool(KEY_LANDSCAPE_ENABLE_CAND_TRACKPAD, legacyTrackpadEnabled),
+                candidateTrackpadOnLeft = readBool(KEY_LANDSCAPE_CAND_TRACKPAD_LEFT, legacyTrackpadLeft),
+                candidateTrackpadWidthDp = readIntClamped(KEY_LANDSCAPE_CAND_TRACKPAD_W_DP, legacyTrackpadW, AppPrefs.MIN_CANDIDATE_TRACKPAD_WIDTH_DP, AppPrefs.MAX_CANDIDATE_TRACKPAD_WIDTH_DP),
+                bottomRowOrder = readOrder(KEY_LANDSCAPE_BOTTOM_ROW_ORDER, legacyBottomOrder),
+                bottomRowHidden = readHidden(KEY_LANDSCAPE_BOTTOM_ROW_HIDDEN, legacyBottomHidden)
             ),
             portraitSoftProfile = SoftKeyboardOrientationProfile(
                 splitEnabled = sp.getBoolean(KEY_PORTRAIT_SPLIT, AppPrefs.DEFAULT_PORTRAIT_PROFILE.splitEnabled),
@@ -105,7 +139,17 @@ internal object AppPrefsStorage {
                     AppPrefs.DEFAULT_PORTRAIT_PROFILE.symbolTrackpadWidthDp
                 ).coerceIn(AppPrefs.MIN_SYMBOL_TRACKPAD_WIDTH_DP, AppPrefs.MAX_SYMBOL_TRACKPAD_WIDTH_DP),
                 chineseKeyLayout = portLayout,
-                compactLeftSymbolRail = portRail
+                compactLeftSymbolRail = portRail,
+                bottomChinEnabled = readBool(KEY_PORTRAIT_BOTTOM_CHIN_ENABLED, legacyChinEnabled),
+                bottomChinHeightDp = readIntClamped(KEY_PORTRAIT_BOTTOM_CHIN_HEIGHT_DP, legacyChinHeight, AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP, AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP),
+                bottomChinHorizontalPaddingDp = readIntClamped(KEY_PORTRAIT_BOTTOM_CHIN_HORIZ_PAD_DP, legacyChinPad, AppPrefs.MIN_BOTTOM_CHIN_HORIZ_PADDING_DP, AppPrefs.MAX_BOTTOM_CHIN_HORIZ_PADDING_DP),
+                showNumberRow = readBool(KEY_PORTRAIT_SHOW_NUMBER_ROW, legacyNumberRow),
+                pinnedPinyinRow = readBool(KEY_PORTRAIT_PINNED_PINYIN_ROW, legacyPinnedPinyin),
+                enableCandidateTrackpad = readBool(KEY_PORTRAIT_ENABLE_CAND_TRACKPAD, legacyTrackpadEnabled),
+                candidateTrackpadOnLeft = readBool(KEY_PORTRAIT_CAND_TRACKPAD_LEFT, legacyTrackpadLeft),
+                candidateTrackpadWidthDp = readIntClamped(KEY_PORTRAIT_CAND_TRACKPAD_W_DP, legacyTrackpadW, AppPrefs.MIN_CANDIDATE_TRACKPAD_WIDTH_DP, AppPrefs.MAX_CANDIDATE_TRACKPAD_WIDTH_DP),
+                bottomRowOrder = readOrder(KEY_PORTRAIT_BOTTOM_ROW_ORDER, legacyBottomOrder),
+                bottomRowHidden = readHidden(KEY_PORTRAIT_BOTTOM_ROW_HIDDEN, legacyBottomHidden)
             ),
             enableFlickUpSubLabel = sp.getBoolean(KEY_ENABLE_FLICK_UP_SUB, true),
             enableSmartDigitPunct = sp.getBoolean(KEY_ENABLE_SMART_DIGIT_PUNCT, true),
@@ -171,6 +215,7 @@ internal object AppPrefsStorage {
             enableNextWordPrediction = sp.getBoolean(KEY_ENABLE_NEXT_WORD_PREDICTION, true),
             enablePostDeleteCorrection = sp.getBoolean(KEY_ENABLE_POST_DELETE_CORRECTION, true),
             syncSoftHwInputSettings = sp.getBoolean(KEY_SYNC_SOFT_HW_INPUT, true),
+            enableHwIdleSuggestions = sp.getBoolean(KEY_ENABLE_HW_IDLE_SUGGESTIONS, true),
             hwNextWordPrediction = sp.getBoolean(
                 KEY_HW_NEXT_WORD_PREDICTION,
                 sp.getBoolean(KEY_ENABLE_NEXT_WORD_PREDICTION, true)

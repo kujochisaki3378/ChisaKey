@@ -1,5 +1,8 @@
 package com.padkeyext.data.prefs
 
+import com.padkeyext.data.db.SymbolUsageEntity
+import com.padkeyext.data.db.UserBigramEntity
+import com.padkeyext.data.db.UserWordEntity
 import com.padkeyext.data.symbol.CustomLexiconStore
 import com.padkeyext.data.symbol.CustomSymbolRecord
 import com.padkeyext.data.symbol.CustomVGroupItem
@@ -16,6 +19,36 @@ data class FullBackupSummary(
     val launcherIconStyle: String
 )
 
+data class LearnedWordRecord(
+    val code: String,
+    val word: String,
+    val weight: Int = 50_000,
+    val useCount: Int = 1,
+    val lastUsedAt: Long = 0L
+)
+
+data class UserBigramRecord(
+    val prevWord: String,
+    val nextWord: String,
+    val useCount: Int = 1,
+    val lastUsedAt: Long = 0L
+)
+
+data class SymbolUsageRecord(
+    val symbol: String,
+    val useCount: Int = 1,
+    val lastUsedAt: Long = 0L
+)
+
+data class LearningProfilePayload(
+    val learnedWords: List<LearnedWordRecord> = emptyList(),
+    val userBigrams: List<UserBigramRecord> = emptyList(),
+    val symbolUsage: List<SymbolUsageRecord> = emptyList(),
+    val customNextWordRules: Map<String, List<String>> = emptyMap(),
+    val customPersonNames: List<String> = emptyList(),
+    val keyTouchOffsetJson: String = ""
+)
+
 data class ParsedBackupPayload(
     val settingsJson: JSONObject?,
     val customWords: List<CustomWordRecord>,
@@ -23,17 +56,23 @@ data class ParsedBackupPayload(
     val hiddenKaomojis: Set<String>,
     val customSymbols: List<CustomSymbolRecord>,
     val hiddenSymbols: Set<String>,
-    val customVGroups: List<CustomVGroupRecord> = emptyList()
+    val customVGroups: List<CustomVGroupRecord> = emptyList(),
+    val customEmojis: List<CustomSymbolRecord> = emptyList(),
+    val hiddenEmojis: Set<String> = emptySet(),
+    val hasEmojiSection: Boolean = false,
+    val learningProfile: LearningProfilePayload? = null
 )
 
 /**
  * Single-file full JSON backup/restore for ChisaKey:
  * bundles AppPrefs (including theme + independent landscape/portrait keyboard layouts),
- * custom dictionary words, custom/hidden kaomojis, and custom/hidden direct symbols.
+ * custom dictionary words, custom/hidden kaomojis/emojis/symbols, custom v-groups,
+ * and portable user learning habits (learned words, bigrams, symbol usage, custom rules).
  */
 object ChisaBackupManager {
 
-    const val BACKUP_VERSION = 1
+    const val BACKUP_VERSION = 2
+    const val LEARNING_SCHEMA = "learning-v1"
 
     fun buildBackupJson(
         settings: PadKeySettings = AppPrefs.settings.value,
@@ -42,7 +81,10 @@ object ChisaBackupManager {
         hiddenKaomojis: Set<String> = CustomLexiconStore.hiddenKaomojis.value,
         customSymbols: List<CustomSymbolRecord> = CustomLexiconStore.customSymbols.value,
         hiddenSymbols: Set<String> = CustomLexiconStore.hiddenSymbols.value,
-        selection: BackupExportSelection = BackupExportSelection()
+        selection: BackupExportSelection = BackupExportSelection(),
+        customEmojis: List<CustomSymbolRecord> = CustomLexiconStore.customEmojis.value,
+        hiddenEmojis: Set<String> = CustomLexiconStore.hiddenEmojis.value,
+        learningProfile: LearningProfilePayload? = null
     ): String {
         val root = JSONObject().apply {
             put("app", "ChisaKey")
@@ -65,16 +107,21 @@ object ChisaBackupManager {
             if (selection.includeKaomojiAndSymbols) {
                 put("customKaomojis", symbolListToJson(customKaomojis))
                 put("hiddenKaomojis", JSONArray(hiddenKaomojis.toList()))
+                put("customEmojis", symbolListToJson(customEmojis))
+                put("hiddenEmojis", JSONArray(hiddenEmojis.toList()))
                 put("customSymbols", symbolListToJson(customSymbols))
                 put("hiddenSymbols", JSONArray(hiddenSymbols.toList()))
                 put("customVGroups", vGroupsToJson(CustomLexiconStore.customVGroups.value))
+            }
+            if (selection.includeLearningHabits && learningProfile != null) {
+                put("learningProfile", JSONObject(buildLearningProfileJson(learningProfile)))
             }
         }
         return root.toString(2)
     }
 
     fun parseBackupJson(raw: String): ParsedBackupPayload {
-        val trimmed = raw.trim()
+        val trimmed = raw.removePrefix("\uFEFF").trim()
         require(trimmed.startsWith("{")) { "备份文件格式无效（需为 ChisaKey 导出的 JSON 对象）" }
         val root = JSONObject(trimmed)
         val settingsObj = root.optJSONObject("settings")
@@ -95,9 +142,20 @@ object ChisaBackupManager {
 
         val customKaomojis = symbolListFromJson(root.optJSONArray("customKaomojis"))
         val hiddenKaomojis = stringSetFromJson(root.optJSONArray("hiddenKaomojis"))
+        val hasEmojiSection = root.has("customEmojis") || root.has("hiddenEmojis")
+        val customEmojis = symbolListFromJson(root.optJSONArray("customEmojis"))
+        val hiddenEmojis = stringSetFromJson(root.optJSONArray("hiddenEmojis"))
         val customSymbols = symbolListFromJson(root.optJSONArray("customSymbols"))
         val hiddenSymbols = stringSetFromJson(root.optJSONArray("hiddenSymbols"))
         val customVGroups = vGroupsFromJson(root.optJSONArray("customVGroups"))
+
+        val learningProfile = when {
+            root.has("learningProfile") -> root.optJSONObject("learningProfile")?.toString()?.let {
+                parseLearningProfileJson(it)
+            }
+            root.optString("schema") == LEARNING_SCHEMA -> parseLearningProfileJson(trimmed)
+            else -> null
+        }
 
         return ParsedBackupPayload(
             settingsJson = settingsObj,
@@ -106,7 +164,215 @@ object ChisaBackupManager {
             hiddenKaomojis = hiddenKaomojis,
             customSymbols = customSymbols,
             hiddenSymbols = hiddenSymbols,
-            customVGroups = customVGroups
+            customVGroups = customVGroups,
+            customEmojis = customEmojis,
+            hiddenEmojis = hiddenEmojis,
+            hasEmojiSection = hasEmojiSection,
+            learningProfile = learningProfile
+        )
+    }
+
+    /**
+     * Pure-Kotlin JSON serializer for [LearningProfilePayload] (works identically on Android & JVM tests).
+     */
+    fun buildLearningProfileJson(
+        profile: LearningProfilePayload,
+        exportedAt: Long = System.currentTimeMillis()
+    ): String = buildString {
+        append("{\n")
+        append("  \"app\": \"ChisaKey\",\n")
+        append("  \"schema\": \"").append(LEARNING_SCHEMA).append("\",\n")
+        append("  \"exportedAt\": ").append(exportedAt).append(",\n")
+        append("  \"learnedWords\": [")
+        profile.learnedWords.forEachIndexed { idx, w ->
+            if (idx > 0) append(",")
+            append("\n    {\"code\":\"").append(SimpleJson.escapeString(w.code))
+                .append("\",\"word\":\"").append(SimpleJson.escapeString(w.word))
+                .append("\",\"weight\":").append(w.weight)
+                .append(",\"useCount\":").append(w.useCount)
+                .append(",\"lastUsedAt\":").append(w.lastUsedAt).append("}")
+        }
+        if (profile.learnedWords.isNotEmpty()) append("\n  ")
+        append("],\n")
+        append("  \"userBigrams\": [")
+        profile.userBigrams.forEachIndexed { idx, b ->
+            if (idx > 0) append(",")
+            append("\n    {\"prev\":\"").append(SimpleJson.escapeString(b.prevWord))
+                .append("\",\"next\":\"").append(SimpleJson.escapeString(b.nextWord))
+                .append("\",\"useCount\":").append(b.useCount)
+                .append(",\"lastUsedAt\":").append(b.lastUsedAt).append("}")
+        }
+        if (profile.userBigrams.isNotEmpty()) append("\n  ")
+        append("],\n")
+        append("  \"symbolUsage\": [")
+        profile.symbolUsage.forEachIndexed { idx, u ->
+            if (idx > 0) append(",")
+            append("\n    {\"symbol\":\"").append(SimpleJson.escapeString(u.symbol))
+                .append("\",\"useCount\":").append(u.useCount)
+                .append(",\"lastUsedAt\":").append(u.lastUsedAt).append("}")
+        }
+        if (profile.symbolUsage.isNotEmpty()) append("\n  ")
+        append("],\n")
+        append("  \"customNextWordRules\": {")
+        val ruleEntries = profile.customNextWordRules.entries.toList()
+        ruleEntries.forEachIndexed { idx, (k, vals) ->
+            if (idx > 0) append(",")
+            append("\"").append(SimpleJson.escapeString(k)).append("\":[")
+            vals.forEachIndexed { vi, v ->
+                if (vi > 0) append(",")
+                append("\"").append(SimpleJson.escapeString(v)).append("\"")
+            }
+            append("]")
+        }
+        append("},\n")
+        append("  \"customPersonNames\": [")
+        profile.customPersonNames.forEachIndexed { idx, n ->
+            if (idx > 0) append(",")
+            append("\"").append(SimpleJson.escapeString(n)).append("\"")
+        }
+        append("],\n")
+        append("  \"keyTouchOffsetJson\": \"").append(SimpleJson.escapeString(profile.keyTouchOffsetJson)).append("\"\n")
+        append("}")
+    }
+
+    /**
+     * Pure-Kotlin JSON parser for [LearningProfilePayload] (works identically on Android & JVM tests).
+     * Accepts either a standalone `learning-v1` object or an embedded `learningProfile` JSON object.
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun parseLearningProfileJson(raw: String): LearningProfilePayload? {
+        val clean = raw.removePrefix("\uFEFF").trim()
+        val parsedRoot = SimpleJson.parseObject(clean) ?: return null
+        val obj = (parsedRoot["learningProfile"] as? Map<String, Any?>) ?: parsedRoot
+        val hasAnyKey = obj.containsKey("learnedWords") ||
+            obj.containsKey("userBigrams") ||
+            obj.containsKey("symbolUsage") ||
+            obj.containsKey("customNextWordRules") ||
+            obj.containsKey("customPersonNames") ||
+            obj.containsKey("keyTouchOffsetJson")
+        if (!hasAnyKey) return null
+
+        val learnedWords = buildList {
+            val arr = obj["learnedWords"] as? List<*> ?: return@buildList
+            val seen = HashSet<String>()
+            for (el in arr) {
+                val m = el as? Map<String, Any?> ?: continue
+                val code = (m["code"] as? String).orEmpty().trim().lowercase()
+                val word = (m["word"] as? String).orEmpty().trim()
+                if (code.isEmpty() || word.isEmpty() || !seen.add("$code|$word")) continue
+                val weight = ((m["weight"] as? Number)?.toInt() ?: 50_000).coerceIn(1, 500_000)
+                val useCount = ((m["useCount"] as? Number)?.toInt() ?: 1).coerceAtLeast(0)
+                val lastUsedAt = ((m["lastUsedAt"] as? Number)?.toLong() ?: 0L).coerceAtLeast(0L)
+                add(LearnedWordRecord(code, word, weight, useCount, lastUsedAt))
+            }
+        }
+
+        val userBigrams = buildList {
+            val arr = obj["userBigrams"] as? List<*> ?: return@buildList
+            val seen = HashSet<String>()
+            for (el in arr) {
+                val m = el as? Map<String, Any?> ?: continue
+                val prev = ((m["prev"] as? String) ?: (m["prevWord"] as? String)).orEmpty().trim()
+                val next = ((m["next"] as? String) ?: (m["nextWord"] as? String)).orEmpty().trim()
+                if (prev.isEmpty() || next.isEmpty() || !seen.add("$prev|$next")) continue
+                val useCount = ((m["useCount"] as? Number)?.toInt() ?: 1).coerceAtLeast(1)
+                val lastUsedAt = ((m["lastUsedAt"] as? Number)?.toLong() ?: 0L).coerceAtLeast(0L)
+                add(UserBigramRecord(prev, next, useCount, lastUsedAt))
+            }
+        }
+
+        val symbolUsage = buildList {
+            val arr = obj["symbolUsage"] as? List<*> ?: return@buildList
+            val seen = HashSet<String>()
+            for (el in arr) {
+                val m = el as? Map<String, Any?> ?: continue
+                val sym = (m["symbol"] as? String).orEmpty().trim()
+                if (sym.isEmpty() || !seen.add(sym)) continue
+                val useCount = ((m["useCount"] as? Number)?.toInt() ?: 1).coerceAtLeast(1)
+                val lastUsedAt = ((m["lastUsedAt"] as? Number)?.toLong() ?: 0L).coerceAtLeast(0L)
+                add(SymbolUsageRecord(sym, useCount, lastUsedAt))
+            }
+        }
+
+        val customRules = linkedMapOf<String, List<String>>()
+        val rulesObj = obj["customNextWordRules"] as? Map<String, Any?>
+        if (rulesObj != null) {
+            for ((k, v) in rulesObj) {
+                val cleanK = k.trim().take(16)
+                val vals = (v as? List<*>)?.mapNotNull { (it as? String)?.trim()?.take(24)?.takeIf { s -> s.isNotEmpty() } }
+                    ?.distinct()?.take(12).orEmpty()
+                if (cleanK.isNotEmpty() && vals.isNotEmpty()) {
+                    customRules[cleanK] = vals
+                }
+            }
+        }
+
+        val personNames = (obj["customPersonNames"] as? List<*>)
+            ?.mapNotNull { (it as? String)?.trim()?.take(48)?.takeIf { s -> s.isNotEmpty() } }
+            ?.distinct()
+            ?.take(120)
+            .orEmpty()
+
+        val touchOffsetJson = (obj["keyTouchOffsetJson"] as? String).orEmpty().trim()
+
+        return LearningProfilePayload(
+            learnedWords = learnedWords,
+            userBigrams = userBigrams,
+            symbolUsage = symbolUsage,
+            customNextWordRules = customRules,
+            customPersonNames = personNames,
+            keyTouchOffsetJson = touchOffsetJson
+        )
+    }
+
+    /** Deterministic CRDT-lite merge for learned words (never downgrades a custom word). */
+    fun mergeLearnedWord(existing: UserWordEntity?, incoming: LearnedWordRecord): UserWordEntity {
+        if (existing == null) {
+            return UserWordEntity(
+                code = incoming.code,
+                word = incoming.word,
+                weight = incoming.weight,
+                useCount = incoming.useCount,
+                lastUsedAt = incoming.lastUsedAt,
+                isCustom = false
+            )
+        }
+        return existing.copy(
+            weight = maxOf(existing.weight, incoming.weight),
+            useCount = maxOf(existing.useCount, incoming.useCount),
+            lastUsedAt = maxOf(existing.lastUsedAt, incoming.lastUsedAt),
+            isCustom = existing.isCustom
+        )
+    }
+
+    /** Deterministic CRDT-lite merge for user bigrams (keeps max count & latest timestamp). */
+    fun mergeUserBigram(existing: UserBigramEntity?, incoming: UserBigramRecord): UserBigramEntity {
+        if (existing == null) {
+            return UserBigramEntity(
+                prevWord = incoming.prevWord,
+                nextWord = incoming.nextWord,
+                useCount = incoming.useCount,
+                lastUsedAt = incoming.lastUsedAt
+            )
+        }
+        return existing.copy(
+            useCount = maxOf(existing.useCount, incoming.useCount),
+            lastUsedAt = maxOf(existing.lastUsedAt, incoming.lastUsedAt)
+        )
+    }
+
+    /** Deterministic CRDT-lite merge for symbol usage counts (keeps max count & latest timestamp). */
+    fun mergeSymbolUsage(existing: SymbolUsageEntity?, incoming: SymbolUsageRecord): SymbolUsageEntity {
+        if (existing == null) {
+            return SymbolUsageEntity(
+                symbol = incoming.symbol,
+                useCount = incoming.useCount,
+                lastUsedAt = incoming.lastUsedAt
+            )
+        }
+        return existing.copy(
+            useCount = maxOf(existing.useCount, incoming.useCount),
+            lastUsedAt = maxOf(existing.lastUsedAt, incoming.lastUsedAt)
         )
     }
 

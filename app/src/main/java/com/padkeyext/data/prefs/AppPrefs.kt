@@ -364,19 +364,95 @@ object AppPrefs {
     }
 
     fun setEnableCandidateTrackpad(enabled: Boolean) {
-        prefs?.edit()?.putBoolean(KEY_ENABLE_CANDIDATE_TRACKPAD, enabled)?.apply()
-        updateSettings { it.copy(enableCandidateTrackpad = enabled) }
+        prefs?.edit()
+            ?.putBoolean(KEY_ENABLE_CANDIDATE_TRACKPAD, enabled)
+            ?.putBoolean(KEY_LANDSCAPE_ENABLE_CAND_TRACKPAD, enabled)
+            ?.putBoolean(KEY_PORTRAIT_ENABLE_CAND_TRACKPAD, enabled)
+            ?.apply()
+        updateSettings {
+            it.copy(
+                enableCandidateTrackpad = enabled,
+                landscapeSoftProfile = it.landscapeSoftProfile.copy(enableCandidateTrackpad = enabled),
+                portraitSoftProfile = it.portraitSoftProfile.copy(enableCandidateTrackpad = enabled)
+            )
+        }
+    }
+
+    fun setEnableCandidateTrackpad(isLandscape: Boolean, enabled: Boolean) {
+        val key = if (isLandscape) KEY_LANDSCAPE_ENABLE_CAND_TRACKPAD else KEY_PORTRAIT_ENABLE_CAND_TRACKPAD
+        prefs?.edit()?.putBoolean(key, enabled)?.apply()
+        updateSettings {
+            if (isLandscape) {
+                it.copy(
+                    enableCandidateTrackpad = enabled,
+                    landscapeSoftProfile = it.landscapeSoftProfile.copy(enableCandidateTrackpad = enabled)
+                )
+            } else {
+                it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(enableCandidateTrackpad = enabled))
+            }
+        }
     }
 
     fun setCandidateTrackpadOnLeft(onLeft: Boolean) {
-        prefs?.edit()?.putBoolean(KEY_CANDIDATE_TRACKPAD_ON_LEFT, onLeft)?.apply()
-        updateSettings { it.copy(candidateTrackpadOnLeft = onLeft) }
+        prefs?.edit()
+            ?.putBoolean(KEY_CANDIDATE_TRACKPAD_ON_LEFT, onLeft)
+            ?.putBoolean(KEY_LANDSCAPE_CAND_TRACKPAD_LEFT, onLeft)
+            ?.putBoolean(KEY_PORTRAIT_CAND_TRACKPAD_LEFT, onLeft)
+            ?.apply()
+        updateSettings {
+            it.copy(
+                candidateTrackpadOnLeft = onLeft,
+                landscapeSoftProfile = it.landscapeSoftProfile.copy(candidateTrackpadOnLeft = onLeft),
+                portraitSoftProfile = it.portraitSoftProfile.copy(candidateTrackpadOnLeft = onLeft)
+            )
+        }
+    }
+
+    fun setCandidateTrackpadOnLeft(isLandscape: Boolean, onLeft: Boolean) {
+        val key = if (isLandscape) KEY_LANDSCAPE_CAND_TRACKPAD_LEFT else KEY_PORTRAIT_CAND_TRACKPAD_LEFT
+        prefs?.edit()?.putBoolean(key, onLeft)?.apply()
+        updateSettings {
+            if (isLandscape) {
+                it.copy(
+                    candidateTrackpadOnLeft = onLeft,
+                    landscapeSoftProfile = it.landscapeSoftProfile.copy(candidateTrackpadOnLeft = onLeft)
+                )
+            } else {
+                it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(candidateTrackpadOnLeft = onLeft))
+            }
+        }
     }
 
     fun setCandidateTrackpadWidthDp(widthDp: Int) {
         val clamped = widthDp.coerceIn(MIN_CANDIDATE_TRACKPAD_WIDTH_DP, MAX_CANDIDATE_TRACKPAD_WIDTH_DP)
-        prefs?.edit()?.putInt(KEY_CANDIDATE_TRACKPAD_WIDTH_DP, clamped)?.apply()
-        updateSettings { it.copy(candidateTrackpadWidthDp = clamped) }
+        prefs?.edit()
+            ?.putInt(KEY_CANDIDATE_TRACKPAD_WIDTH_DP, clamped)
+            ?.putInt(KEY_LANDSCAPE_CAND_TRACKPAD_W_DP, clamped)
+            ?.putInt(KEY_PORTRAIT_CAND_TRACKPAD_W_DP, clamped)
+            ?.apply()
+        updateSettings {
+            it.copy(
+                candidateTrackpadWidthDp = clamped,
+                landscapeSoftProfile = it.landscapeSoftProfile.copy(candidateTrackpadWidthDp = clamped),
+                portraitSoftProfile = it.portraitSoftProfile.copy(candidateTrackpadWidthDp = clamped)
+            )
+        }
+    }
+
+    fun setCandidateTrackpadWidthDp(isLandscape: Boolean, widthDp: Int) {
+        val clamped = widthDp.coerceIn(MIN_CANDIDATE_TRACKPAD_WIDTH_DP, MAX_CANDIDATE_TRACKPAD_WIDTH_DP)
+        val key = if (isLandscape) KEY_LANDSCAPE_CAND_TRACKPAD_W_DP else KEY_PORTRAIT_CAND_TRACKPAD_W_DP
+        prefs?.edit()?.putInt(key, clamped)?.apply()
+        updateSettings {
+            if (isLandscape) {
+                it.copy(
+                    candidateTrackpadWidthDp = clamped,
+                    landscapeSoftProfile = it.landscapeSoftProfile.copy(candidateTrackpadWidthDp = clamped)
+                )
+            } else {
+                it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(candidateTrackpadWidthDp = clamped))
+            }
+        }
     }
 
     fun setEnableSoftHapticFeedback(enabled: Boolean) {
@@ -761,14 +837,65 @@ object AppPrefs {
     }
 
     fun setSoftKeyboardBottomChinEnabled(enabled: Boolean) {
-        prefs?.edit()?.putBoolean(KEY_SOFT_BOTTOM_CHIN_ENABLED, enabled)?.apply()
-        updateSettings { it.copy(softKeyboardBottomChinEnabled = enabled) }
+        prefs?.edit()
+            ?.putBoolean(KEY_SOFT_BOTTOM_CHIN_ENABLED, enabled)
+            ?.putBoolean(KEY_LANDSCAPE_BOTTOM_CHIN_ENABLED, enabled)
+            ?.putBoolean(KEY_PORTRAIT_BOTTOM_CHIN_ENABLED, enabled)
+            ?.apply()
+        updateSettings {
+            it.copy(
+                softKeyboardBottomChinEnabled = enabled,
+                landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomChinEnabled = enabled),
+                portraitSoftProfile = it.portraitSoftProfile.copy(bottomChinEnabled = enabled)
+            )
+        }
+    }
+
+    fun setSoftKeyboardBottomChinEnabled(isLandscape: Boolean, enabled: Boolean) {
+        val key = if (isLandscape) KEY_LANDSCAPE_BOTTOM_CHIN_ENABLED else KEY_PORTRAIT_BOTTOM_CHIN_ENABLED
+        prefs?.edit()?.putBoolean(key, enabled)?.apply()
+        updateSettings {
+            if (isLandscape) {
+                it.copy(
+                    softKeyboardBottomChinEnabled = enabled,
+                    landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomChinEnabled = enabled)
+                )
+            } else {
+                it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(bottomChinEnabled = enabled))
+            }
+        }
     }
 
     fun setSoftKeyboardBottomChinHeightDp(heightDp: Int) {
         val clamped = heightDp.coerceIn(MIN_BOTTOM_CHIN_HEIGHT_DP, MAX_BOTTOM_CHIN_HEIGHT_DP)
-        prefs?.edit()?.putInt(KEY_SOFT_BOTTOM_CHIN_HEIGHT_DP, clamped)?.apply()
-        updateSettings { it.copy(softKeyboardBottomChinHeightDp = clamped) }
+        prefs?.edit()
+            ?.putInt(KEY_SOFT_BOTTOM_CHIN_HEIGHT_DP, clamped)
+            ?.putInt(KEY_LANDSCAPE_BOTTOM_CHIN_HEIGHT_DP, clamped)
+            ?.putInt(KEY_PORTRAIT_BOTTOM_CHIN_HEIGHT_DP, clamped)
+            ?.apply()
+        updateSettings {
+            it.copy(
+                softKeyboardBottomChinHeightDp = clamped,
+                landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomChinHeightDp = clamped),
+                portraitSoftProfile = it.portraitSoftProfile.copy(bottomChinHeightDp = clamped)
+            )
+        }
+    }
+
+    fun setSoftKeyboardBottomChinHeightDp(isLandscape: Boolean, heightDp: Int) {
+        val clamped = heightDp.coerceIn(MIN_BOTTOM_CHIN_HEIGHT_DP, MAX_BOTTOM_CHIN_HEIGHT_DP)
+        val key = if (isLandscape) KEY_LANDSCAPE_BOTTOM_CHIN_HEIGHT_DP else KEY_PORTRAIT_BOTTOM_CHIN_HEIGHT_DP
+        prefs?.edit()?.putInt(key, clamped)?.apply()
+        updateSettings {
+            if (isLandscape) {
+                it.copy(
+                    softKeyboardBottomChinHeightDp = clamped,
+                    landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomChinHeightDp = clamped)
+                )
+            } else {
+                it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(bottomChinHeightDp = clamped))
+            }
+        }
     }
 
     fun setSoftBottomChinRightAction(action: String) {
@@ -885,8 +1012,33 @@ object AppPrefs {
     }
 
     fun setSoftPinnedPinyinRow(enabled: Boolean) {
-        prefs?.edit()?.putBoolean(KEY_SOFT_PINNED_PINYIN_ROW, enabled)?.apply()
-        updateSettings { it.copy(softPinnedPinyinRow = enabled) }
+        prefs?.edit()
+            ?.putBoolean(KEY_SOFT_PINNED_PINYIN_ROW, enabled)
+            ?.putBoolean(KEY_LANDSCAPE_PINNED_PINYIN_ROW, enabled)
+            ?.putBoolean(KEY_PORTRAIT_PINNED_PINYIN_ROW, enabled)
+            ?.apply()
+        updateSettings {
+            it.copy(
+                softPinnedPinyinRow = enabled,
+                landscapeSoftProfile = it.landscapeSoftProfile.copy(pinnedPinyinRow = enabled),
+                portraitSoftProfile = it.portraitSoftProfile.copy(pinnedPinyinRow = enabled)
+            )
+        }
+    }
+
+    fun setSoftPinnedPinyinRow(isLandscape: Boolean, enabled: Boolean) {
+        val key = if (isLandscape) KEY_LANDSCAPE_PINNED_PINYIN_ROW else KEY_PORTRAIT_PINNED_PINYIN_ROW
+        prefs?.edit()?.putBoolean(key, enabled)?.apply()
+        updateSettings {
+            if (isLandscape) {
+                it.copy(
+                    softPinnedPinyinRow = enabled,
+                    landscapeSoftProfile = it.landscapeSoftProfile.copy(pinnedPinyinRow = enabled)
+                )
+            } else {
+                it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(pinnedPinyinRow = enabled))
+            }
+        }
     }
 
     fun setSystemLightThemeId(themeId: String) {
@@ -1144,6 +1296,45 @@ object AppPrefs {
     internal fun parseCustomThemePresetsJson(raw: String?): List<CustomThemePreset> =
         AppPrefsSerialization.parseCustomThemePresetsJson(raw)
 
+    fun setEnableHwIdleSuggestions(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_ENABLE_HW_IDLE_SUGGESTIONS, enabled)?.apply()
+        updateSettings { it.copy(enableHwIdleSuggestions = enabled) }
+    }
+
+    fun setHwNextWordPredictionIndependent(enabled: Boolean) {
+        val cur = _settings.value
+        val nextHwDel = if (cur.syncSoftHwInputSettings) cur.softPostDeleteMode else cur.hwPostDeleteMode
+        prefs?.edit()
+            ?.putBoolean(KEY_SYNC_SOFT_HW_INPUT, false)
+            ?.putBoolean(KEY_HW_NEXT_WORD_PREDICTION, enabled)
+            ?.putInt(KEY_HW_POST_DELETE_MODE, nextHwDel.code)
+            ?.apply()
+        updateSettings {
+            cur.copy(
+                syncSoftHwInputSettings = false,
+                hwNextWordPrediction = enabled,
+                hwPostDeleteMode = nextHwDel
+            )
+        }
+    }
+
+    fun setHwPostDeleteModeIndependent(mode: PostDeleteMode) {
+        val cur = _settings.value
+        val nextHwPred = if (cur.syncSoftHwInputSettings) cur.enableNextWordPrediction else cur.hwNextWordPrediction
+        prefs?.edit()
+            ?.putBoolean(KEY_SYNC_SOFT_HW_INPUT, false)
+            ?.putBoolean(KEY_HW_NEXT_WORD_PREDICTION, nextHwPred)
+            ?.putInt(KEY_HW_POST_DELETE_MODE, mode.code)
+            ?.apply()
+        updateSettings {
+            cur.copy(
+                syncSoftHwInputSettings = false,
+                hwNextWordPrediction = nextHwPred,
+                hwPostDeleteMode = mode
+            )
+        }
+    }
+
     fun setSyncSoftHwInputSettings(sync: Boolean) {
         val cur = _settings.value
         val nextHwPred = if (sync) cur.enableNextWordPrediction else cur.hwNextWordPrediction
@@ -1227,8 +1418,33 @@ object AppPrefs {
     }
 
     fun setSoftShowNumberRow(enabled: Boolean) {
-        prefs?.edit()?.putBoolean(KEY_SOFT_SHOW_NUMBER_ROW, enabled)?.apply()
-        updateSettings { it.copy(softShowNumberRow = enabled) }
+        prefs?.edit()
+            ?.putBoolean(KEY_SOFT_SHOW_NUMBER_ROW, enabled)
+            ?.putBoolean(KEY_LANDSCAPE_SHOW_NUMBER_ROW, enabled)
+            ?.putBoolean(KEY_PORTRAIT_SHOW_NUMBER_ROW, enabled)
+            ?.apply()
+        updateSettings {
+            it.copy(
+                softShowNumberRow = enabled,
+                landscapeSoftProfile = it.landscapeSoftProfile.copy(showNumberRow = enabled),
+                portraitSoftProfile = it.portraitSoftProfile.copy(showNumberRow = enabled)
+            )
+        }
+    }
+
+    fun setSoftShowNumberRow(isLandscape: Boolean, enabled: Boolean) {
+        val key = if (isLandscape) KEY_LANDSCAPE_SHOW_NUMBER_ROW else KEY_PORTRAIT_SHOW_NUMBER_ROW
+        prefs?.edit()?.putBoolean(key, enabled)?.apply()
+        updateSettings {
+            if (isLandscape) {
+                it.copy(
+                    softShowNumberRow = enabled,
+                    landscapeSoftProfile = it.landscapeSoftProfile.copy(showNumberRow = enabled)
+                )
+            } else {
+                it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(showNumberRow = enabled))
+            }
+        }
     }
 
     fun setEnableLongPressSubLabel(enabled: Boolean) {
@@ -1344,8 +1560,34 @@ object AppPrefs {
 
     fun setSoftBottomChinHorizontalPaddingDp(paddingDp: Int) {
         val clamped = paddingDp.coerceIn(MIN_BOTTOM_CHIN_HORIZ_PADDING_DP, MAX_BOTTOM_CHIN_HORIZ_PADDING_DP)
-        prefs?.edit()?.putInt(KEY_SOFT_BOTTOM_CHIN_HORIZ_PADDING_DP, clamped)?.apply()
-        updateSettings { it.copy(softBottomChinHorizontalPaddingDp = clamped) }
+        prefs?.edit()
+            ?.putInt(KEY_SOFT_BOTTOM_CHIN_HORIZ_PADDING_DP, clamped)
+            ?.putInt(KEY_LANDSCAPE_BOTTOM_CHIN_HORIZ_PAD_DP, clamped)
+            ?.putInt(KEY_PORTRAIT_BOTTOM_CHIN_HORIZ_PAD_DP, clamped)
+            ?.apply()
+        updateSettings {
+            it.copy(
+                softBottomChinHorizontalPaddingDp = clamped,
+                landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomChinHorizontalPaddingDp = clamped),
+                portraitSoftProfile = it.portraitSoftProfile.copy(bottomChinHorizontalPaddingDp = clamped)
+            )
+        }
+    }
+
+    fun setSoftBottomChinHorizontalPaddingDp(isLandscape: Boolean, paddingDp: Int) {
+        val clamped = paddingDp.coerceIn(MIN_BOTTOM_CHIN_HORIZ_PADDING_DP, MAX_BOTTOM_CHIN_HORIZ_PADDING_DP)
+        val key = if (isLandscape) KEY_LANDSCAPE_BOTTOM_CHIN_HORIZ_PAD_DP else KEY_PORTRAIT_BOTTOM_CHIN_HORIZ_PAD_DP
+        prefs?.edit()?.putInt(key, clamped)?.apply()
+        updateSettings {
+            if (isLandscape) {
+                it.copy(
+                    softBottomChinHorizontalPaddingDp = clamped,
+                    landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomChinHorizontalPaddingDp = clamped)
+                )
+            } else {
+                it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(bottomChinHorizontalPaddingDp = clamped))
+            }
+        }
     }
 
     fun setSoftKeyFlickOutput(keyId: String, output: String?) {
@@ -1368,8 +1610,35 @@ object AppPrefs {
 
     fun setSoftBottomRowOrder(orderIds: List<String>) {
         val normalized = SoftBottomKey.normalizeOrder(orderIds)
-        prefs?.edit()?.putString(KEY_SOFT_BOTTOM_ROW_ORDER, normalized.joinToString(","))?.apply()
-        updateSettings { it.copy(softBottomRowOrder = normalized) }
+        val joined = normalized.joinToString(",")
+        prefs?.edit()
+            ?.putString(KEY_SOFT_BOTTOM_ROW_ORDER, joined)
+            ?.putString(KEY_LANDSCAPE_BOTTOM_ROW_ORDER, joined)
+            ?.putString(KEY_PORTRAIT_BOTTOM_ROW_ORDER, joined)
+            ?.apply()
+        updateSettings {
+            it.copy(
+                softBottomRowOrder = normalized,
+                landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomRowOrder = normalized),
+                portraitSoftProfile = it.portraitSoftProfile.copy(bottomRowOrder = normalized)
+            )
+        }
+    }
+
+    fun setSoftBottomRowOrder(isLandscape: Boolean, orderIds: List<String>) {
+        val normalized = SoftBottomKey.normalizeOrder(orderIds)
+        val key = if (isLandscape) KEY_LANDSCAPE_BOTTOM_ROW_ORDER else KEY_PORTRAIT_BOTTOM_ROW_ORDER
+        prefs?.edit()?.putString(key, normalized.joinToString(","))?.apply()
+        updateSettings {
+            if (isLandscape) {
+                it.copy(
+                    softBottomRowOrder = normalized,
+                    landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomRowOrder = normalized)
+                )
+            } else {
+                it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(bottomRowOrder = normalized))
+            }
+        }
     }
 
     fun toggleSoftBottomKeyVisible(keyId: String) {
@@ -1377,20 +1646,78 @@ object AppPrefs {
         if (!spec.canHide) return
         val cur = _settings.value.softBottomRowHidden
         val next = if (keyId in cur) cur - keyId else cur + keyId
-        prefs?.edit()?.putStringSet(KEY_SOFT_BOTTOM_ROW_HIDDEN, next)?.apply()
-        updateSettings { it.copy(softBottomRowHidden = next) }
-    }
-
-    fun resetSoftBottomRow() {
         prefs?.edit()
-            ?.putString(KEY_SOFT_BOTTOM_ROW_ORDER, SoftBottomKey.defaultOrderIds.joinToString(","))
-            ?.putStringSet(KEY_SOFT_BOTTOM_ROW_HIDDEN, emptySet())
+            ?.putStringSet(KEY_SOFT_BOTTOM_ROW_HIDDEN, next)
+            ?.putStringSet(KEY_LANDSCAPE_BOTTOM_ROW_HIDDEN, next)
+            ?.putStringSet(KEY_PORTRAIT_BOTTOM_ROW_HIDDEN, next)
             ?.apply()
         updateSettings {
             it.copy(
-                softBottomRowOrder = SoftBottomKey.defaultOrderIds,
-                softBottomRowHidden = emptySet()
+                softBottomRowHidden = next,
+                landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomRowHidden = next),
+                portraitSoftProfile = it.portraitSoftProfile.copy(bottomRowHidden = next)
             )
+        }
+    }
+
+    fun toggleSoftBottomKeyVisible(isLandscape: Boolean, keyId: String) {
+        val spec = SoftBottomKey.fromId(keyId) ?: return
+        if (!spec.canHide) return
+        val cur = _settings.value.effectiveBottomRowHidden(isLandscape)
+        val next = if (keyId in cur) cur - keyId else cur + keyId
+        val key = if (isLandscape) KEY_LANDSCAPE_BOTTOM_ROW_HIDDEN else KEY_PORTRAIT_BOTTOM_ROW_HIDDEN
+        prefs?.edit()?.putStringSet(key, next)?.apply()
+        updateSettings {
+            if (isLandscape) {
+                it.copy(
+                    softBottomRowHidden = next,
+                    landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomRowHidden = next)
+                )
+            } else {
+                it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(bottomRowHidden = next))
+            }
+        }
+    }
+
+    fun resetSoftBottomRow() {
+        val defOrder = SoftBottomKey.defaultOrderIds
+        val joined = defOrder.joinToString(",")
+        prefs?.edit()
+            ?.putString(KEY_SOFT_BOTTOM_ROW_ORDER, joined)
+            ?.putString(KEY_LANDSCAPE_BOTTOM_ROW_ORDER, joined)
+            ?.putString(KEY_PORTRAIT_BOTTOM_ROW_ORDER, joined)
+            ?.putStringSet(KEY_SOFT_BOTTOM_ROW_HIDDEN, emptySet())
+            ?.putStringSet(KEY_LANDSCAPE_BOTTOM_ROW_HIDDEN, emptySet())
+            ?.putStringSet(KEY_PORTRAIT_BOTTOM_ROW_HIDDEN, emptySet())
+            ?.apply()
+        updateSettings {
+            it.copy(
+                softBottomRowOrder = defOrder,
+                softBottomRowHidden = emptySet(),
+                landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomRowOrder = defOrder, bottomRowHidden = emptySet()),
+                portraitSoftProfile = it.portraitSoftProfile.copy(bottomRowOrder = defOrder, bottomRowHidden = emptySet())
+            )
+        }
+    }
+
+    fun resetSoftBottomRow(isLandscape: Boolean) {
+        val defOrder = SoftBottomKey.defaultOrderIds
+        val orderKey = if (isLandscape) KEY_LANDSCAPE_BOTTOM_ROW_ORDER else KEY_PORTRAIT_BOTTOM_ROW_ORDER
+        val hiddenKey = if (isLandscape) KEY_LANDSCAPE_BOTTOM_ROW_HIDDEN else KEY_PORTRAIT_BOTTOM_ROW_HIDDEN
+        prefs?.edit()
+            ?.putString(orderKey, defOrder.joinToString(","))
+            ?.putStringSet(hiddenKey, emptySet())
+            ?.apply()
+        updateSettings {
+            if (isLandscape) {
+                it.copy(
+                    softBottomRowOrder = defOrder,
+                    softBottomRowHidden = emptySet(),
+                    landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomRowOrder = defOrder, bottomRowHidden = emptySet())
+                )
+            } else {
+                it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(bottomRowOrder = defOrder, bottomRowHidden = emptySet()))
+            }
         }
     }
 

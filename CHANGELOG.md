@@ -2,6 +2,28 @@
 
 All notable changes to **ChisaKey** will be documented in this file.
 
+## [1.7.2] - 2026-12-15
+
+### Added
+- **Unicode 15.1 全量 Emoji 词库与 11 子分组 + 自定义 Emoji**：
+  - 基于官方 Unicode 15.1 `emoji-test.txt` 与 CLDR 中文语义标注重建 `emoji_dict.bin`（**1,661 枚 Emoji**，按 8 大类语义分组，保留原有 307 条精选手写别名），符号面板 Emoji 标签页新增 **常用 / 全部 / 自定 + 8 大类**共 11 个子分组。
+  - 支持在候选栏内联面板与「词库与备份 → Emoji 触发词」自定义新增/编辑/隐藏 Emoji 触发词，并完整纳入整机 JSON 备份（旧版备份无 Emoji 字段时无损保留本地数据）。
+- **软键盘横竖屏独立配置扩展（10 项全拆分）**：
+  - 将**底部垫高条（开关 / 高度 / 左右留白）**、**顶部独立数字行**、**拼音单独顶出一行**、**候选微触控板（开关 / 左右方向 / 宽度）**与**底行按键顺序/显隐**全部拆分为横屏/竖屏两套独立 Profile，老用户升级自动无损继承旧设置。
+- **平板外接物理键盘空闲猜词与删后改选可用化**：
+  - 在「外接键盘」设置页新增独立 **「外接键盘猜词与删后改选」** 卡片（总开关 + 下词联想 / 删后改选独立控制）；
+  - 物理键盘空闲猜词与删后改选状态下完整支持 `1–9` 选词、`-/=` / `[` `]` / `PageUp` `PageDown` 翻页、`↑/↓` 切换 + `Enter` 上屏、`Space` 正常输入空格并关闭联想，候选条顶部显示「猜词 / 删后改选」状态徽标。
+- **通用多格式词库导入 & 输入学习习惯整机迁移（`docs/IMPORT_EXPORT_SPEC.md`）**：
+  - 自定义词库导入自动兼容 **ChisaKey TSV / JSON、Rime `.dict.yaml`（自动翻转 `词条<Tab>拼音` 并去声调/辅助码）、搜狗/百度/QQ 短语（`编码,1=词条` / `1,编码=词条` / `编码=词条`）与 Gboard 个人词典 TSV**，支持 UTF-8 BOM 与跳过行统计。
+  - 整机备份升级至 `version = 2`，新增 **「输入学习习惯」** 模块（`learningProfile`：自动学习词 `user_words` + 上下文联词 `user_bigrams` + 符号频次 `symbol_usage` + 自定义联想规则/人名白名单），采用 CRDT-lite 幂等合并（取 `max(useCount)` / `max(lastUsedAt)`，绝不降级自定义词），并默认隔离跨机型触控热区偏移。
+- **CI B0 回归门禁 & Room 迁移契约测试**：
+  - `.github/workflows/ci.yml` 新增 **Pinyin B0 Regression Gate**（每次 push/PR 自动校验 `b0_regress.jsonl` 扩展模拟态 `Top-1 ≥ 85%` 且 4 项硬不变量为 `0`）；
+  - 新增 `AppDatabaseMigrationTest` 纯 JVM 校验 `MIGRATION_1_2` / `MIGRATION_2_3` 与 `app/schemas/.../3.json` 的 DDL 严格一致与幂等性。
+
+### Fixed & Improved
+- **长按退格删完拼音自动停顿（软键盘 + 物理键盘）**：在存在拼音编码时按住删除键，当编码刚好删空后立即暂停连续删除，必须松手后再次按下才会继续删除输入框正文，避免手速稍慢误删已输入文字。
+- **全量验证**：**157 项单元测试**通过（`156 passed, 0 failed, 1 env-gated skipped`），B0 门禁 `Top-1 = 95.00%`（5 项不变量全 `0`），**Android Lint 0 Error**。
+
 ## [1.7.1] - 2026-12-13
 
 ### Added

@@ -25,6 +25,12 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
 
     internal var swipeClearedComposingLock = false
 
+    internal var backspaceHoldActive = false
+
+    internal var backspaceHoldStartedComposing = false
+
+    internal var backspaceHoldPausedAfterClear = false
+
     internal var editSelectionAnchor = -1
 
     internal var lastDeletedUndoText = ""
@@ -42,12 +48,17 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
     fun clearCrossSessionTransientState() : Unit = service.run {
         swipeDeleteAnchorEnd = -1
         swipeClearedComposingLock = false
+        backspaceHoldActive = false
+        backspaceHoldStartedComposing = false
+        backspaceHoldPausedAfterClear = false
         editSelectionAnchor = -1
         service.clipboard.clearClipboardPasteUndo()
         lastCommittedPinyinCode = ""
         lastCommittedWord = ""
         lastCommittedAtMs = 0L
         service.hwRouter.swallowedKeyCodes.clear()
+        service.hwRouter.hwDelPausedAfterClearComposing = false
+        service.hwRouter.idleSuggestionNavigated = false
     }
 
     fun handleT9Digit(ch: Char) : Unit = service.run {
@@ -239,14 +250,37 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
         }
     }
 
+    fun handleSoftBackspaceHoldChange(active: Boolean) : Unit = service.run {
+        if (active) {
+            backspaceHoldActive = true
+            backspaceHoldStartedComposing = _uiState.value.composingRaw.isNotEmpty()
+            backspaceHoldPausedAfterClear = false
+        } else {
+            backspaceHoldActive = false
+            backspaceHoldStartedComposing = false
+            backspaceHoldPausedAfterClear = false
+        }
+    }
+
     fun handleSoftBackspace() : Unit = service.run {
         val state = _uiState.value
         if (state.composingRaw.isNotEmpty()) {
             val cursor = state.composingCursor.coerceIn(0, state.composingRaw.length)
             if (cursor > 0) {
                 val next = state.composingRaw.removeRange(cursor - 1, cursor)
-                if (next.isEmpty()) resetComposingOnly() else updateComposing(next, cursor - 1)
+                if (next.isEmpty()) {
+                    resetComposingOnly()
+                    if (backspaceHoldActive && backspaceHoldStartedComposing) {
+                        backspaceHoldPausedAfterClear = true
+                    }
+                } else {
+                    updateComposing(next, cursor - 1)
+                }
             }
+            return
+        }
+        if (backspaceHoldActive && backspaceHoldPausedAfterClear) {
+            // Long-press started while composing pinyin and already cleared it: pause until finger lifts
             return
         }
         if (state.inlineLexiconDraft != null) {

@@ -246,7 +246,8 @@ class PinyinBenchmarkTest {
             includeHardwarePrefs = false,
             includeShortcuts = false,
             includeCustomWords = false,
-            includeKaomojiAndSymbols = false
+            includeKaomojiAndSymbols = false,
+            includeLearningHabits = false
         )
         assertFalse(emptySel.hasAnySettings)
         assertFalse(emptySel.hasAnything)
@@ -254,5 +255,9 @@ class PinyinBenchmarkTest {
         val wordsOnly = emptySel.copy(includeCustomWords = true)
         assertFalse(wordsOnly.hasAnySettings)
         assertTrue(wordsOnly.hasAnything)
+
+        val learningOnly = emptySel.copy(includeLearningHabits = true)
+        assertFalse(learningOnly.hasAnySettings)
+        assertTrue(learningOnly.hasAnything)
     }
 }

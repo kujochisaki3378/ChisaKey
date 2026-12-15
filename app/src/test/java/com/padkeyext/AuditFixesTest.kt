@@ -1,6 +1,8 @@
 package com.padkeyext
 
 import com.padkeyext.data.db.ClipEntity
+import com.padkeyext.data.db.SymbolUsageEntity
+import com.padkeyext.data.db.UserBigramEntity
 import com.padkeyext.data.db.UserWordEntity
 import com.padkeyext.data.db.ClipboardRepository
 import com.padkeyext.data.input.SmartInputHelper
@@ -15,10 +17,21 @@ import com.padkeyext.data.pinyin.T9PinyinEngine
 import com.padkeyext.data.pinyin.readTextBounded
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.AppUpdateChecker
+import com.padkeyext.data.prefs.ChisaBackupManager
 import com.padkeyext.data.prefs.ChineseKeyLayout
+import com.padkeyext.data.prefs.LearnedWordRecord
+import com.padkeyext.data.prefs.LearningProfilePayload
 import com.padkeyext.data.prefs.PadKeySettings
+import com.padkeyext.data.prefs.PostDeleteMode
+import com.padkeyext.data.prefs.SoftBottomKey
+import com.padkeyext.data.prefs.SymbolUsageRecord
+import com.padkeyext.data.prefs.UserBigramRecord
 import com.padkeyext.data.prefs.toOverlayPanelSlice
 import com.padkeyext.data.prefs.toSoftKeyboardSlice
+import com.padkeyext.data.symbol.CustomLexiconStore
+import com.padkeyext.data.symbol.CustomSymbolRecord
+import com.padkeyext.data.symbol.SymbolAssetsIndex
+import com.padkeyext.data.symbol.SymbolRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -697,5 +710,328 @@ class AuditFixesTest {
             "Shuangpin query must produce Chinese candidates for $raw",
             fullDisplayResult.candidates.isNotEmpty()
         )
+    }
+
+    @Test
+    fun expandedEmojiDictAndCustomEmojiLifecycle() {
+        val emojiFile = listOf(
+            File("src/main/assets/emoji_dict.bin"),
+            File("app/src/main/assets/emoji_dict.bin")
+        ).firstOrNull { it.exists() }
+            ?: error("Cannot locate emoji_dict.bin from ${File(".").absolutePath}")
+
+        CustomLexiconStore.clearInMemoryForTest()
+        try {
+            emojiFile.inputStream().use { SymbolAssetsIndex.loadEmojiFromStreamForTest(it) }
+            val loaded = SymbolAssetsIndex.emojiEntries
+            assertTrue("Expanded emoji_dict.bin must contain >= 1400 emojis, got ${loaded.size}", loaded.size >= 1400)
+
+            val groups = loaded.map { it.emojiGroup }.filter { it.isNotEmpty() }.toSet()
+            assertTrue("Must populate all 8 Unicode emoji groups: $groups", groups.containsAll(setOf("smileys", "people", "animals", "food", "travel", "activities", "objects", "symbols")))
+
+            // Hand-curated aliases remain intact
+            assertEquals("😊", SymbolAssetsIndex.matchEmojiForPinyin("kaixin")?.symbol)
+            assertEquals("😂", SymbolAssetsIndex.matchEmojiForPinyin("xiaoku")?.symbol)
+            assertEquals("🐶", SymbolAssetsIndex.matchEmojiForPinyin("goutou")?.symbol)
+
+            // User can optionally add custom Emoji with custom trigger and it merges into search + pinyin match
+            CustomLexiconStore.upsertCustomEmoji(
+                CustomSymbolRecord(symbol = "🍉✨", name = "超级吃瓜", triggers = listOf("chaojichigua", "cjcg"))
+            )
+            assertEquals("🍉✨", SymbolAssetsIndex.matchEmojiForPinyin("chaojichigua")?.symbol)
+            val panelEntries = SymbolRepository.search("", SymbolRepository.CAT_EMOJI, emptyMap())
+            assertEquals("Custom emoji must surface at top of CAT_EMOJI", "🍉✨", panelEntries.firstOrNull()?.symbol)
+
+            // Hiding a built-in emoji excludes it from match and panel until reset
+            CustomLexiconStore.removeOrHideEmoji("🐶", isBuiltIn = true)
+            assertTrue("Hidden built-in emoji must not match pinyin", SymbolAssetsIndex.matchEmojiForPinyin("goutou") == null)
+            CustomLexiconStore.resetEmojiDefaults()
+            assertEquals("🐶", SymbolAssetsIndex.matchEmojiForPinyin("goutou")?.symbol)
+        } finally {
+            CustomLexiconStore.clearInMemoryForTest()
+        }
+    }
+
+    @Test
+    fun hardwareIdleSuggestionsMasterSwitchAndIndependentControls() {
+        val disabledHw = PadKeySettings(
+            syncSoftHwInputSettings = true,
+            enableNextWordPrediction = true,
+            softPostDeleteMode = PostDeleteMode.CANDIDATES_ONLY,
+            enableHwIdleSuggestions = false
+        )
+        assertTrue("Soft keyboard prediction stays enabled", disabledHw.effectiveNextWordPrediction(isSoft = true))
+        assertEquals(PostDeleteMode.CANDIDATES_ONLY, disabledHw.effectivePostDeleteMode(isSoft = true))
+        assertFalse("HW prediction must turn off when enableHwIdleSuggestions is false", disabledHw.effectiveNextWordPrediction(isSoft = false))
+        assertEquals(PostDeleteMode.OFF, disabledHw.effectivePostDeleteMode(isSoft = false))
+
+        val origSettings = AppPrefs.settings.value
+        try {
+            AppPrefs.setSyncSoftHwInputSettings(true)
+            AppPrefs.setEnableHwIdleSuggestions(true)
+            AppPrefs.setHwNextWordPredictionIndependent(false)
+            val afterPred = AppPrefs.settings.value
+            assertFalse("Toggling HW prediction independently unsyncs soft/HW", afterPred.syncSoftHwInputSettings)
+            assertFalse(afterPred.effectiveNextWordPrediction(isSoft = false))
+            assertTrue("Soft prediction remains untouched", afterPred.effectiveNextWordPrediction(isSoft = true))
+
+            AppPrefs.setHwPostDeleteModeIndependent(PostDeleteMode.RESTORE_PINYIN)
+            assertEquals(PostDeleteMode.RESTORE_PINYIN, AppPrefs.settings.value.effectivePostDeleteMode(isSoft = false))
+        } finally {
+            AppPrefs.setEnableHwIdleSuggestions(origSettings.enableHwIdleSuggestions)
+            AppPrefs.setSyncSoftHwInputSettings(origSettings.syncSoftHwInputSettings)
+            AppPrefs.setNextWordPrediction(isSoft = true, enabled = origSettings.enableNextWordPrediction)
+            AppPrefs.setPostDeleteMode(isSoft = true, mode = origSettings.softPostDeleteMode)
+        }
+    }
+
+    @Test
+    fun customLexiconRestoreAllPreservesOrReplacesCustomEmojis() {
+        CustomLexiconStore.clearInMemoryForTest()
+        try {
+            val initialEmoji = CustomSymbolRecord(symbol = "🧋✨", name = "快乐水", triggers = listOf("kuaileshui"))
+            CustomLexiconStore.upsertCustomEmoji(initialEmoji)
+            CustomLexiconStore.removeOrHideEmoji("🐶", isBuiltIn = true)
+            assertEquals(listOf(initialEmoji), CustomLexiconStore.customEmojis.value)
+            assertEquals(setOf("🐶"), CustomLexiconStore.hiddenEmojis.value)
+
+            // Legacy backup without emoji keys passes null -> existing custom/hidden emojis must be preserved.
+            CustomLexiconStore.restoreAll(
+                customKaomojis = emptyList(),
+                hiddenKaomojis = emptySet(),
+                customSymbols = emptyList(),
+                hiddenSymbols = emptySet(),
+                customEmojis = null,
+                hiddenEmojis = null
+            )
+            assertEquals(
+                "Legacy backup restore (null emoji section) must preserve existing custom emojis",
+                listOf(initialEmoji),
+                CustomLexiconStore.customEmojis.value
+            )
+            assertEquals(
+                "Legacy backup restore (null emoji section) must preserve existing hidden emojis",
+                setOf("🐶"),
+                CustomLexiconStore.hiddenEmojis.value
+            )
+
+            // v1.7.2 backup with explicit emoji lists replaces both custom & hidden emojis cleanly.
+            val restoredEmoji = CustomSymbolRecord(symbol = "🦊🔥", name = "火狐", triggers = listOf("huohu"))
+            CustomLexiconStore.restoreAll(
+                customKaomojis = emptyList(),
+                hiddenKaomojis = emptySet(),
+                customSymbols = emptyList(),
+                hiddenSymbols = emptySet(),
+                customEmojis = listOf(restoredEmoji),
+                hiddenEmojis = setOf("😂")
+            )
+            assertEquals(listOf(restoredEmoji), CustomLexiconStore.customEmojis.value)
+            assertEquals(setOf("😂"), CustomLexiconStore.hiddenEmojis.value)
+        } finally {
+            CustomLexiconStore.clearInMemoryForTest()
+        }
+    }
+
+    @Test
+    fun softKeyboardOrientationProfileSplitsP0AndP1Independently() {
+        val orig = AppPrefs.settings.value
+        val origLand = orig.landscapeSoftProfile
+        val origPort = orig.portraitSoftProfile
+        try {
+            // Configure distinct landscape vs portrait values across all 10 split P0+P1 settings
+            AppPrefs.setSoftKeyboardBottomChinEnabled(isLandscape = true, enabled = false)
+            AppPrefs.setSoftKeyboardBottomChinEnabled(isLandscape = false, enabled = true)
+            AppPrefs.setSoftKeyboardBottomChinHeightDp(isLandscape = true, heightDp = 30)
+            AppPrefs.setSoftKeyboardBottomChinHeightDp(isLandscape = false, heightDp = 46)
+            AppPrefs.setSoftBottomChinHorizontalPaddingDp(isLandscape = true, paddingDp = 12)
+            AppPrefs.setSoftBottomChinHorizontalPaddingDp(isLandscape = false, paddingDp = 28)
+
+            AppPrefs.setSoftShowNumberRow(isLandscape = true, enabled = true)
+            AppPrefs.setSoftShowNumberRow(isLandscape = false, enabled = false)
+            AppPrefs.setSoftPinnedPinyinRow(isLandscape = true, enabled = false)
+            AppPrefs.setSoftPinnedPinyinRow(isLandscape = false, enabled = true)
+
+            AppPrefs.setEnableCandidateTrackpad(isLandscape = true, enabled = true)
+            AppPrefs.setEnableCandidateTrackpad(isLandscape = false, enabled = false)
+            AppPrefs.setCandidateTrackpadOnLeft(isLandscape = true, onLeft = true)
+            AppPrefs.setCandidateTrackpadOnLeft(isLandscape = false, onLeft = false)
+            AppPrefs.setCandidateTrackpadWidthDp(isLandscape = true, widthDp = 192)
+            AppPrefs.setCandidateTrackpadWidthDp(isLandscape = false, widthDp = 136)
+
+            val customLandOrder = SoftBottomKey.defaultOrderIds.reversed()
+            AppPrefs.setSoftBottomRowOrder(isLandscape = true, orderIds = customLandOrder)
+            AppPrefs.setSoftBottomRowOrder(isLandscape = false, orderIds = SoftBottomKey.defaultOrderIds)
+            AppPrefs.resetSoftBottomRow(isLandscape = false)
+            val hideableKey = SoftBottomKey.entries.first { it.canHide }.id
+            if (hideableKey !in AppPrefs.settings.value.effectiveBottomRowHidden(isLandscape = true)) {
+                AppPrefs.toggleSoftBottomKeyVisible(isLandscape = true, keyId = hideableKey)
+            }
+
+            val s = AppPrefs.settings.value
+            val softSlice = s.toSoftKeyboardSlice()
+            val overlaySlice = s.toOverlayPanelSlice()
+
+            // Landscape assertions
+            assertFalse(s.effectiveBottomChinEnabled(true))
+            assertEquals(30, s.effectiveBottomChinHeightDp(true))
+            assertEquals(12, s.effectiveBottomChinHorizontalPaddingDp(true))
+            assertTrue(s.effectiveShowNumberRow(true))
+            assertFalse(s.effectivePinnedPinyinRow(true))
+            assertTrue(s.effectiveEnableCandidateTrackpad(true))
+            assertTrue(s.effectiveCandidateTrackpadOnLeft(true))
+            assertEquals(192, s.effectiveCandidateTrackpadWidthDp(true))
+            assertEquals(SoftBottomKey.normalizeOrder(customLandOrder), s.effectiveBottomRowOrder(true))
+            assertTrue(hideableKey in s.effectiveBottomRowHidden(true))
+
+            // Portrait assertions (completely independent of landscape)
+            assertTrue(s.effectiveBottomChinEnabled(false))
+            assertEquals(46, s.effectiveBottomChinHeightDp(false))
+            assertEquals(28, s.effectiveBottomChinHorizontalPaddingDp(false))
+            assertFalse(s.effectiveShowNumberRow(false))
+            assertTrue(s.effectivePinnedPinyinRow(false))
+            assertFalse(s.effectiveEnableCandidateTrackpad(false))
+            assertFalse(s.effectiveCandidateTrackpadOnLeft(false))
+            assertEquals(136, s.effectiveCandidateTrackpadWidthDp(false))
+            assertEquals(SoftBottomKey.defaultOrderIds, s.effectiveBottomRowOrder(false))
+            assertFalse(hideableKey in s.effectiveBottomRowHidden(false))
+
+            // Slice parity checks
+            assertEquals(s.effectiveBottomChinEnabled(true), softSlice.effectiveBottomChinEnabled(true))
+            assertEquals(s.effectiveBottomChinEnabled(false), softSlice.effectiveBottomChinEnabled(false))
+            assertEquals(s.effectiveShowNumberRow(true), softSlice.effectiveShowNumberRow(true))
+            assertEquals(s.effectiveShowNumberRow(false), softSlice.effectiveShowNumberRow(false))
+            assertEquals(s.effectivePinnedPinyinRow(true), overlaySlice.effectivePinnedPinyinRow(true))
+            assertEquals(s.effectivePinnedPinyinRow(false), overlaySlice.effectivePinnedPinyinRow(false))
+            assertEquals(s.effectiveEnableCandidateTrackpad(true), overlaySlice.effectiveEnableCandidateTrackpad(true))
+            assertEquals(s.effectiveEnableCandidateTrackpad(false), overlaySlice.effectiveEnableCandidateTrackpad(false))
+        } finally {
+            AppPrefs.setSoftKeyboardBottomChinEnabled(true, origLand.bottomChinEnabled)
+            AppPrefs.setSoftKeyboardBottomChinEnabled(false, origPort.bottomChinEnabled)
+            AppPrefs.setSoftKeyboardBottomChinHeightDp(true, origLand.bottomChinHeightDp)
+            AppPrefs.setSoftKeyboardBottomChinHeightDp(false, origPort.bottomChinHeightDp)
+            AppPrefs.setSoftBottomChinHorizontalPaddingDp(true, origLand.bottomChinHorizontalPaddingDp)
+            AppPrefs.setSoftBottomChinHorizontalPaddingDp(false, origPort.bottomChinHorizontalPaddingDp)
+            AppPrefs.setSoftShowNumberRow(true, origLand.showNumberRow)
+            AppPrefs.setSoftShowNumberRow(false, origPort.showNumberRow)
+            AppPrefs.setSoftPinnedPinyinRow(true, origLand.pinnedPinyinRow)
+            AppPrefs.setSoftPinnedPinyinRow(false, origPort.pinnedPinyinRow)
+            AppPrefs.setEnableCandidateTrackpad(true, origLand.enableCandidateTrackpad)
+            AppPrefs.setEnableCandidateTrackpad(false, origPort.enableCandidateTrackpad)
+            AppPrefs.setCandidateTrackpadOnLeft(true, origLand.candidateTrackpadOnLeft)
+            AppPrefs.setCandidateTrackpadOnLeft(false, origPort.candidateTrackpadOnLeft)
+            AppPrefs.setCandidateTrackpadWidthDp(true, origLand.candidateTrackpadWidthDp)
+            AppPrefs.setCandidateTrackpadWidthDp(false, origPort.candidateTrackpadWidthDp)
+            AppPrefs.resetSoftBottomRow(true)
+            AppPrefs.resetSoftBottomRow(false)
+            AppPrefs.setSoftBottomRowOrder(true, origLand.bottomRowOrder)
+            AppPrefs.setSoftBottomRowOrder(false, origPort.bottomRowOrder)
+        }
+    }
+
+    @Test
+    fun universalWordImporterSupportsSogouBaiduRimeGboardAndJson() {
+        // 1. UTF-8 BOM + ChisaKey TSV (2-col & 3-col) + Gboard locale tag
+        val tsvRaw = "\uFEFF# comment\nck\tChisaKey\nyx\tname@example.com\t95000\ngb\tGboard词典\tzh-CN\nbadline\n"
+        val tsvSummary = CustomLexiconStore.parseWordTextDetailed(tsvRaw)
+        assertEquals(3, tsvSummary.records.size)
+        assertEquals(1, tsvSummary.skippedLines)
+        assertEquals("ck" to "ChisaKey", tsvSummary.records[0].code to tsvSummary.records[0].word)
+        assertEquals(95_000, tsvSummary.records[1].weight)
+        assertEquals("gb" to "Gboard词典", tsvSummary.records[2].code to tsvSummary.records[2].word)
+        assertEquals(80_000, tsvSummary.records[2].weight)
+
+        // 2. Sogou (code,pos=word) + Baidu/QQ (pos,code=word & code=word)
+        val phraseRaw = "; sogou ini comment\n[Custom]\nyx,1=a@b.com\n2,dz=上海市徐汇区\nhw=Hello World"
+        val phraseSummary = CustomLexiconStore.parseWordTextDetailed(phraseRaw)
+        assertEquals(3, phraseSummary.records.size)
+        assertEquals("yx" to 90_000, phraseSummary.records[0].code to phraseSummary.records[0].weight)
+        assertEquals("a@b.com", phraseSummary.records[0].word)
+        assertEquals("dz" to 89_000, phraseSummary.records[1].code to phraseSummary.records[1].weight)
+        assertEquals("上海市徐汇区", phraseSummary.records[1].word)
+        assertEquals("hw" to "Hello World", phraseSummary.records[2].code to phraseSummary.records[2].word)
+
+        // 3. Rime .dict.yaml with YAML header + inverted columns + tone/aux codes
+        val rimeRaw = """
+            ---
+            name: custom_test
+            version: "1.0"
+            ...
+            千纱键盘	qiān shā jiàn pán;ab	5200
+            绿色	lv se	1800
+        """.trimIndent()
+        val rimeSummary = CustomLexiconStore.parseWordTextDetailed(rimeRaw)
+        assertEquals("Rime 词库", rimeSummary.detectedFormat)
+        assertEquals(2, rimeSummary.records.size)
+        assertEquals("qianshajianpan" to "千纱键盘", rimeSummary.records[0].code to rimeSummary.records[0].word)
+        assertEquals(5200, rimeSummary.records[0].weight)
+        assertEquals("lvse" to "绿色", rimeSummary.records[1].code to rimeSummary.records[1].word)
+
+        // 4. JSON wrapped object + array
+        val jsonWrapped = """{"customWords":[{"code":"qq1","word":"123456","weight":88000}]}"""
+        val jsonRecs = CustomLexiconStore.parseWordText(jsonWrapped)
+        assertEquals(1, jsonRecs.size)
+        assertEquals("qq1", jsonRecs[0].code)
+        assertEquals("123456", jsonRecs[0].word)
+        assertEquals(88_000, jsonRecs[0].weight)
+    }
+
+    @Test
+    fun learningProfileJsonRoundTripAndDeterministicMerge() {
+        val payload = LearningProfilePayload(
+            learnedWords = listOf(
+                LearnedWordRecord("chisakey", "ChisaKey", weight = 62_000, useCount = 8, lastUsedAt = 1000L)
+            ),
+            userBigrams = listOf(
+                UserBigramRecord("今天", "吃什么", useCount = 5, lastUsedAt = 2000L)
+            ),
+            symbolUsage = listOf(
+                SymbolUsageRecord("😅", useCount = 23, lastUsedAt = 3000L)
+            ),
+            customNextWordRules = mapOf("呢" to listOf("？", "吧")),
+            customPersonNames = listOf("林千纱"),
+            keyTouchOffsetJson = """{"a":{"dx":1.5,"dy":-0.5}}"""
+        )
+
+        val serialized = ChisaBackupManager.buildLearningProfileJson(payload, exportedAt = 9999L)
+        val parsed = ChisaBackupManager.parseLearningProfileJson("\uFEFF$serialized")
+        assertNotNull("Pure-Kotlin learningProfile JSON must round-trip cleanly", parsed)
+        assertEquals(payload.learnedWords, parsed!!.learnedWords)
+        assertEquals(payload.userBigrams, parsed.userBigrams)
+        assertEquals(payload.symbolUsage, parsed.symbolUsage)
+        assertEquals(payload.customNextWordRules, parsed.customNextWordRules)
+        assertEquals(payload.customPersonNames, parsed.customPersonNames)
+        assertEquals(payload.keyTouchOffsetJson, parsed.keyTouchOffsetJson)
+
+        // Deterministic merge: never downgrades existing custom word; takes max(weight, useCount, lastUsedAt).
+        val existingCustom = UserWordEntity(
+            id = 7L,
+            code = "chisakey",
+            word = "ChisaKey",
+            weight = 80_000,
+            useCount = 3,
+            lastUsedAt = 500L,
+            isCustom = true
+        )
+        val mergedWord = ChisaBackupManager.mergeLearnedWord(existingCustom, payload.learnedWords[0])
+        assertEquals(7L, mergedWord.id)
+        assertTrue("Custom word must NEVER be downgraded to learned word", mergedWord.isCustom)
+        assertEquals(80_000, mergedWord.weight)
+        assertEquals(8, mergedWord.useCount)
+        assertEquals(1000L, mergedWord.lastUsedAt)
+
+        val mergedBigram = ChisaBackupManager.mergeUserBigram(
+            UserBigramEntity(id = 4L, prevWord = "今天", nextWord = "吃什么", useCount = 9, lastUsedAt = 1500L),
+            payload.userBigrams[0]
+        )
+        assertEquals(4L, mergedBigram.id)
+        assertEquals(9, mergedBigram.useCount)
+        assertEquals(2000L, mergedBigram.lastUsedAt)
+
+        val mergedSym = ChisaBackupManager.mergeSymbolUsage(
+            SymbolUsageEntity(symbol = "😅", useCount = 10, lastUsedAt = 4000L),
+            payload.symbolUsage[0]
+        )
+        assertEquals(23, mergedSym.useCount)
+        assertEquals(4000L, mergedSym.lastUsedAt)
     }
 }

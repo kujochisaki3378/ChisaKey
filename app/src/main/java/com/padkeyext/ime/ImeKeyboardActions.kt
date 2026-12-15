@@ -33,6 +33,7 @@ data class ImeSoftInputActions(
     val onText: (String) -> Unit = {},
     val onPairSymbol: (String) -> Unit = {},
     val onBackspace: () -> Unit = {},
+    val onBackspaceHoldChange: (Boolean) -> Unit = {},
     val onBackspaceSwipePreview: (Int) -> Unit = {},
     val onBackspaceSwipeCommit: (Int) -> Unit = {},
     val onUndo: () -> Unit = {},

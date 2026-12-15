@@ -239,7 +239,8 @@ class ChemFormulaAndV161Test {
             includeHardwarePrefs = false,
             includeShortcuts = false,
             includeCustomWords = false,
-            includeKaomojiAndSymbols = false
+            includeKaomojiAndSymbols = false,
+            includeLearningHabits = false
         )
         assertFalse(empty.hasAnySettings)
         assertFalse(empty.hasAnything)

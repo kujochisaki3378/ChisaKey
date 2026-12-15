@@ -247,15 +247,9 @@ fun SettingsPinyinAndCandidateSection(
 
                 SettingSwitchRow(
                     title = "打完字自动联想下一词",
-                    subtitle = "选完词后在软键盘候选栏给出下一词",
+                    subtitle = "选完词后在软键盘候选栏给出下一词（外接键盘猜词请前往「外接键盘」页独立开关）",
                     checked = settings.enableNextWordPrediction,
                     onCheckedChange = { AppPrefs.setNextWordPrediction(isSoft = true, enabled = it) }
-                )
-                SettingSwitchRow(
-                    title = "外接键盘自动联想下一词",
-                    subtitle = "物理键盘候选条同样给出下一词",
-                    checked = settings.hwNextWordPrediction,
-                    onCheckedChange = { AppPrefs.setNextWordPrediction(isSoft = false, enabled = it) }
                 )
 
                 var showCustomNextWordEditor by remember { mutableStateOf(false) }

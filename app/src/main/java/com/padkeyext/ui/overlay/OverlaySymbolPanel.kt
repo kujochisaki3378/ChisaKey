@@ -231,13 +231,48 @@ internal fun SymbolGridContent(
     onExitEditMode: () -> Unit = {}
 ) {
     val isKaomojiTab = state.query.isEmpty() && state.activeTabIndex == SymbolRepository.CAT_KAOMOJI
+    val isEmojiTab = state.query.isEmpty() && state.activeTabIndex == SymbolRepository.CAT_EMOJI
     val kaomojiSubTabs = remember { listOf("全部", "常用", "开心", "卖萌", "委屈", "无语", "动作", "自定义") }
+    val emojiSubTabs = remember {
+        listOf(
+            "全部" to "",
+            "常用" to "__pinned__",
+            "笑脸" to "smileys",
+            "人物" to "people",
+            "动物" to "animals",
+            "美食" to "food",
+            "旅行" to "travel",
+            "活动" to "activities",
+            "物品" to "objects",
+            "符号" to "symbols",
+            "自定义" to "__custom__"
+        )
+    }
     var kaomojiSubIdx by remember(state.activeTabIndex, state.query) { mutableIntStateOf(0) }
+    var emojiSubIdx by remember(state.activeTabIndex, state.query) { mutableIntStateOf(0) }
     val customKaomojis by CustomLexiconStore.customKaomojis.collectAsState()
     val customKaomojiSet = remember(customKaomojis) { customKaomojis.map { it.symbol }.toHashSet() }
+    val customEmojis by CustomLexiconStore.customEmojis.collectAsState()
+    val customEmojiSet = remember(customEmojis) { customEmojis.map { it.symbol }.toHashSet() }
 
-    val items = remember(state.symbolItems, isKaomojiTab, kaomojiSubIdx, state.pinnedSymbols, customKaomojiSet) {
-        if (!isKaomojiTab || kaomojiSubIdx == 0) {
+    val items = remember(
+        state.symbolItems,
+        isKaomojiTab,
+        kaomojiSubIdx,
+        isEmojiTab,
+        emojiSubIdx,
+        state.pinnedSymbols,
+        customKaomojiSet,
+        customEmojiSet
+    ) {
+        if (isEmojiTab && emojiSubIdx > 0) {
+            val all = state.symbolItems
+            when (val key = emojiSubTabs.getOrNull(emojiSubIdx)?.second.orEmpty()) {
+                "__pinned__" -> all.filter { it.symbol in state.pinnedSymbols }.ifEmpty { all.take(40) }
+                "__custom__" -> all.filter { it.symbol in customEmojiSet }
+                else -> all.filter { it.emojiGroup == key }
+            }
+        } else if (!isKaomojiTab || kaomojiSubIdx == 0) {
             state.symbolItems
         } else {
             val all = state.symbolItems
@@ -303,12 +338,14 @@ internal fun SymbolGridContent(
         }
     }
 
-    LaunchedEffect(state.activeTabIndex, state.query, kaomojiSubIdx) {
+    LaunchedEffect(state.activeTabIndex, state.query, kaomojiSubIdx, emojiSubIdx) {
         if (!isDockedSoft && state.selectedIndex in items.indices) {
             gridState.scrollToItem(state.selectedIndex)
         } else if (isDockedSoft) {
             gridState.scrollToItem(0)
             onHighlightIndexChanged(0)
+        } else {
+            gridState.scrollToItem(0)
         }
     }
 
@@ -470,7 +507,39 @@ internal fun SymbolGridContent(
                 .weight(1f)
                 .fillMaxHeight()
         ) {
-            if (isKaomojiTab && isDockedSoft && palette != null) {
+            if (isEmojiTab) {
+                val activeBg = palette?.enterBg ?: MaterialTheme.colorScheme.primary
+                val activeText = palette?.enterText ?: MaterialTheme.colorScheme.onPrimary
+                val idleBg = palette?.fnBg?.copy(alpha = 0.7f) ?: MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                val idleText = palette?.subText ?: MaterialTheme.colorScheme.onSurfaceVariant
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(28.dp)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    itemsIndexed(emojiSubTabs) { sIdx, (label, _) ->
+                        val active = emojiSubIdx == sIdx
+                        Text(
+                            text = label,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                            color = if (active) activeText else idleText,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (active) activeBg else idleBg)
+                                .clickable {
+                                    emojiSubIdx = sIdx
+                                    onHighlightIndexChanged(0)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.5.dp)
+                        )
+                    }
+                }
+            } else if (isKaomojiTab && isDockedSoft && palette != null) {
                 LazyRow(
                     modifier = Modifier
                         .fillMaxWidth()

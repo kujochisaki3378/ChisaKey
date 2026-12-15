@@ -100,6 +100,12 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
     internal var manualSoftSummoned = false
 
     internal var lastHwKeyTimeMs = 0L
+
+    /** Set when holding physical Backspace clears composingRaw; pauses further repeat deletes until key-up. */
+    internal var hwDelPausedAfterClearComposing = false
+
+    /** Tracks whether user explicitly navigated idle HW suggestions via Up/Down or page keys (enables Enter commit). */
+    internal var idleSuggestionNavigated = false
     fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean? = service.run {
         val currentState = _uiState.value
         val settings = AppPrefs.settings.value
@@ -204,6 +210,14 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
             return service.inlineLexicon.handlePanelKeyDown(event, currentState.overlayState.mode)
         }
 
+        if (keyCode == KeyEvent.KEYCODE_DEL && event.repeatCount > 0 && hwDelPausedAfterClearComposing) {
+            swallowedKeyCodes.add(keyCode)
+            return true
+        }
+        if (keyCode != KeyEvent.KEYCODE_DEL || event.repeatCount == 0) {
+            hwDelPausedAfterClearComposing = false
+        }
+
         if (currentState.composingRaw.isNotEmpty()) {
             if (isModifierKey(keyCode)) return false
             val isForgetHotkey = currentState.inputLanguage == InputLanguage.CHINESE &&
@@ -265,6 +279,11 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
             }
         }
 
+        if (currentState.candidates.isNotEmpty()) {
+            val handledIdle = handleIdleSuggestionKeyDown(keyCode, event, currentState)
+            if (handledIdle != null) return handledIdle
+        }
+
         if (!isModifierKey(keyCode) && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) {
             when (currentState.inputLanguage) {
                 InputLanguage.CHINESE -> {
@@ -276,6 +295,7 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
                     }
                     if (settings.chinesePunctuation) {
                         mapChinesePunctuation(keyCode, event.isShiftPressed)?.let { cnPunct ->
+                            clearIdleSuggestions()
                             swallowedKeyCodes.add(keyCode)
                             service.softGesture.commitDirectText(cnPunct)
                             if (!event.isShiftPressed && event.repeatCount == 0 && resolveLongPressSymbol(keyCode) != null) {
@@ -293,6 +313,7 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
                         return true
                     }
                     mapJapanesePunctuation(keyCode, event.isShiftPressed)?.let { jpPunct ->
+                        clearIdleSuggestions()
                         swallowedKeyCodes.add(keyCode)
                         service.softGesture.commitDirectText(jpPunct)
                         if (!event.isShiftPressed && event.repeatCount == 0 && resolveLongPressSymbol(keyCode) != null) {
@@ -371,9 +392,122 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
             return true
         }
 
+        if (keyCode == KeyEvent.KEYCODE_DEL) {
+            hwDelPausedAfterClearComposing = false
+        }
+
         if (swallowedKeyCodes.remove(keyCode)) {
             return true
         }
+        return null
+    }
+
+    /**
+     * Handles physical keyboard shortcuts when idle Next-Word Prediction (`PREDICTION`) or
+     * Post-Delete Correction (`DELETE_CORRECTION`) candidates are showing with empty `composingRaw`:
+     * - `1..9` (no Shift): commit candidate directly on the current page
+     * - `-` / `=` / `[` / `]` / `PageUp` / `PageDown`: turn candidate pages
+     * - `Up` / `Down`: navigate candidate highlight (arms `Enter` to commit highlighted item)
+     * - `Enter`: commit highlighted item if navigated, otherwise clear suggestions & pass Enter through
+     * - `Space`: clear suggestions & pass Space through
+     * - `Esc`: cancel & clear suggestions
+     * - Letters / punctuation / `DEL`: fall through so normal typing & backspace work seamlessly
+     */
+    internal fun handleIdleSuggestionKeyDown(
+        keyCode: Int,
+        event: KeyEvent,
+        state: ImeUiState
+    ): Boolean? = service.run {
+        if (isModifierKey(keyCode)) return false
+        if (event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) {
+            clearIdleSuggestions()
+            return null
+        }
+
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            clearIdleSuggestions()
+            swallowedKeyCodes.add(keyCode)
+            return true
+        }
+
+        if (keyCode == KeyEvent.KEYCODE_SPACE) {
+            clearIdleSuggestions()
+            return null
+        }
+
+        if (keyCode in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9 && !event.isShiftPressed) {
+            val localSlot = keyCode - KeyEvent.KEYCODE_1
+            val pages = CandidatePaginator.buildPages(state.candidates)
+            val safePage = state.pageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+            val pageRange = pages.getOrNull(safePage)
+            if (pageRange != null) {
+                val idx = pageRange.first + localSlot
+                if (idx <= pageRange.last) {
+                    swallowedKeyCodes.add(keyCode)
+                    commitCandidateAt(idx)
+                    return true
+                }
+            }
+            clearIdleSuggestions()
+            return null
+        }
+
+        if ((keyCode == KeyEvent.KEYCODE_MINUS || keyCode == KeyEvent.KEYCODE_LEFT_BRACKET || keyCode == KeyEvent.KEYCODE_PAGE_UP) &&
+            !event.isShiftPressed
+        ) {
+            swallowedKeyCodes.add(keyCode)
+            idleSuggestionNavigated = true
+            changeCandidatePage(-1)
+            return true
+        }
+
+        if ((keyCode == KeyEvent.KEYCODE_EQUALS || keyCode == KeyEvent.KEYCODE_RIGHT_BRACKET || keyCode == KeyEvent.KEYCODE_PAGE_DOWN) &&
+            !event.isShiftPressed
+        ) {
+            swallowedKeyCodes.add(keyCode)
+            idleSuggestionNavigated = true
+            changeCandidatePage(+1)
+            return true
+        }
+
+        if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+            swallowedKeyCodes.add(keyCode)
+            if (!idleSuggestionNavigated) {
+                idleSuggestionNavigated = true
+                if (state.candidates.size > 1 && state.selectedCandidateIndex == 0) {
+                    moveCandidateSelection(+1)
+                }
+            } else {
+                moveCandidateSelection(+1)
+            }
+            return true
+        }
+
+        if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+            swallowedKeyCodes.add(keyCode)
+            if (!idleSuggestionNavigated) {
+                idleSuggestionNavigated = true
+            } else {
+                moveCandidateSelection(-1)
+            }
+            return true
+        }
+
+        if ((keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) && !event.isShiftPressed) {
+            if (idleSuggestionNavigated) {
+                swallowedKeyCodes.add(keyCode)
+                commitCandidateAt(state.selectedCandidateIndex)
+                return true
+            }
+            clearIdleSuggestions()
+            return null
+        }
+
+        if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            clearIdleSuggestions()
+            return null
+        }
+
         return null
     }
 
@@ -401,7 +535,12 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
             val cursor = state.composingCursor.coerceIn(0, state.composingRaw.length)
             if (cursor > 0) {
                 val next = state.composingRaw.removeRange(cursor - 1, cursor)
-                if (next.isEmpty()) resetComposingOnly() else updateComposing(next, cursor - 1)
+                if (next.isEmpty()) {
+                    resetComposingOnly()
+                    hwDelPausedAfterClearComposing = true
+                } else {
+                    updateComposing(next, cursor - 1)
+                }
             }
             return true
         }

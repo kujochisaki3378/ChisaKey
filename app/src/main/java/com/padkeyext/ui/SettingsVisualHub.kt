@@ -118,13 +118,14 @@ val SETTINGS_SEARCH_INDEX: List<SettingsQuickSearchEntry> = listOf(
     SettingsQuickSearchEntry("智能标点与排版（全角 / 智能半角 / 成对括号 / 中英空格 / 数学运算符空格）", "标点 全角 半角 智能 括号 成对 中英 空格 数学 运算符 biaodian quanjuo", "clipboard"),
     // ── 外接键盘 ──
     SettingsQuickSearchEntry("外接键盘候选条大小调整（80%–150%）", "外接 物理 候选条 大小 缩放 字号 waijie wuli houxuan daxiao", "hardware"),
+    SettingsQuickSearchEntry("外接键盘猜词功能（输入后联想下一词 / 删除后改选）", "外接 物理 键盘 猜词 联想 下一词 删除 改选 开关 waijie wuli caici lianxiang shanchu", "hardware"),
     SettingsQuickSearchEntry("外接物理键盘时弹出虚拟键盘（软键盘策略）", "物理键盘 虚拟键盘 软键盘 策略 一体壳 弹出 ruanjianpan wuli", "hardware"),
     SettingsQuickSearchEntry("外接键盘快捷键、热键、浮条与字母长按", "实体 物理 蓝牙 快捷键 热键 alt+v alt+s 浮条 角落 长按 kuaijiejian", "hardware"),
     SettingsQuickSearchEntry("应用屏蔽 / 直通列表（Moonlight 串流 / Termux 终端 / 密码管理器）", "屏蔽 直通 moonlight termux parsec steam 串流 终端 密码 pingbi zhitong", "hardware"),
     // ── 词库与备份 ──
     SettingsQuickSearchEntry("扩展专业词库（白霜 / 万象 / 萌娘 / 搜狗直导）与 Tier-3 权重归一化", "专业词库 ext dict 扩展 词库 tier-3 归一化 权重 白霜 万象 萌娘 搜狗 ciku", "lexicon"),
     SettingsQuickSearchEntry("本地导入词库（.scel / .yaml）与一键清空本地导入词库", "本地 导入 词库 scel yaml 清空 bendi daoru", "lexicon"),
-    SettingsQuickSearchEntry("颜文字 / 自定义符号库 / 自定义 V 模式（vm / vtex 分组）", "颜文字 符号库 自定义 v 模式 分组 快捷语 yanwenzi fuhaoku", "lexicon"),
+    SettingsQuickSearchEntry("颜文字 / 自定义符号库 / Emoji 触发词 / 自定义 V 模式（vm / vtex 分组）", "颜文字 emoji 表情 符号库 自定义 v 模式 分组 快捷语 yanwenzi biaoqing fuhaoku", "lexicon"),
     SettingsQuickSearchEntry("自定义词条与学习词条 & 选择性配置导出与备份恢复", "词条 自定义 学习 导出 导入 备份 恢复 选择性 cikao beifen", "lexicon")
 )
 

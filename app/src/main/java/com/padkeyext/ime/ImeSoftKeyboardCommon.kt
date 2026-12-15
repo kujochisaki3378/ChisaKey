@@ -74,6 +74,8 @@ internal val LocalSoftShiftHeld = compositionLocalOf { false }
 
 internal val LocalSoftSelecting2D = compositionLocalOf { false }
 
+internal val LocalSoftComposingActive = compositionLocalOf { false }
+
 /**
  * Runtime-configurable soft-key long-press delay (PadKeySettings.softLongPressDelayMs, default 320 ms).
  * Collected as Compose state — this file must never read `AppPrefs.settings.value` inside composition
@@ -623,6 +625,7 @@ internal fun RowScope.SoftBackspaceKey(
     val hapticEnabled by rememberUpdatedState(LocalSoftHapticEnabled.current)
     val shiftHeld by rememberUpdatedState(LocalSoftShiftHeld.current)
     val selecting2D by rememberUpdatedState(LocalSoftSelecting2D.current)
+    val composingActive by rememberUpdatedState(LocalSoftComposingActive.current)
     val softLongPressDelayMs = rememberSoftLongPressDelayMs()
     val latestRepeatStartDelayMs by rememberUpdatedState(softLongPressDelayMs)
     var pressed by remember { mutableStateOf(false) }
@@ -651,6 +654,7 @@ internal fun RowScope.SoftBackspaceKey(
                     while (true) {
                         val down = awaitFirstDown(requireUnconsumed = true)
                         val startedWithShift = shiftHeld
+                        val startedWhileComposing = composingActive
                         // Always consume DOWN in Main pass so FullWidthAbcRows never hijacks Backspace in portrait;
                         // parent Shift+2D selection runs in PointerEventPass.Initial so this never blocks it.
                         down.consume()
@@ -673,6 +677,10 @@ internal fun RowScope.SoftBackspaceKey(
                                 repeatFired = true
                                 var ticks = 0
                                 while (pressed && !swipingDelete && !shiftHeld && !selecting2D) {
+                                    if (startedWhileComposing && !composingActive) {
+                                        // Pinyin cleared during this hold: pause until finger lifts
+                                        break
+                                    }
                                     latestOnBackspace()
                                     ticks++
                                     delay(if (ticks > 18) 32L else 55L)

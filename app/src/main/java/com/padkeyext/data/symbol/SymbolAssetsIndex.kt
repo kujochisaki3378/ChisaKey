@@ -104,7 +104,7 @@ object SymbolAssetsIndex {
     }
 
     private fun loadEmojiFromStream(raw: InputStream): Int {
-        val list = ArrayList<SymbolEntry>(360)
+        val list = ArrayList<SymbolEntry>(1700)
         GZIPInputStream(raw).use { gz ->
             BufferedReader(InputStreamReader(gz, Charsets.UTF_8)).use { reader ->
                 var line = reader.readLine()
@@ -118,13 +118,15 @@ object SymbolAssetsIndex {
                             ?.map { it.trim().lowercase() }
                             ?.filter { it.isNotEmpty() }
                             ?: emptyList()
+                        val group = cols.getOrNull(3)?.trim().orEmpty()
                         if (emoji.isNotEmpty()) {
                             list.add(
                                 SymbolEntry(
                                     symbol = emoji,
                                     name = name.ifEmpty { emoji },
                                     category = SymbolRepository.CAT_EMOJI,
-                                    aliases = aliases
+                                    aliases = aliases,
+                                    emojiGroup = group
                                 )
                             )
                         }
@@ -221,11 +223,19 @@ object SymbolAssetsIndex {
         return sb.toString()
     }
 
-    fun lookupBySymbol(symbol: String): SymbolEntry? = bySymbolMap[symbol]
+    fun lookupBySymbol(symbol: String): SymbolEntry? {
+        CustomLexiconStore.customEmojis.value.firstOrNull { it.symbol == symbol }?.let {
+            return SymbolEntry(it.symbol, it.name, SymbolRepository.CAT_EMOJI, it.triggers, emojiGroup = "custom")
+        }
+        return bySymbolMap[symbol]
+    }
 
     fun matchEmojiForPinyin(cleanPinyin: String): SymbolEntry? {
         if (cleanPinyin.length < 2) return null
-        return pinyinToEmojiMap[cleanPinyin.lowercase()]
+        val low = cleanPinyin.lowercase()
+        CustomLexiconStore.matchCustomEmojiForPinyin(low)?.let { return it }
+        val builtIn = pinyinToEmojiMap[low] ?: return null
+        return if (builtIn.symbol in CustomLexiconStore.hiddenEmojis.value) null else builtIn
     }
 
     fun searchEmoji(
@@ -235,7 +245,8 @@ object SymbolAssetsIndex {
         limit: Int = 24,
         compactLayout: com.padkeyext.data.prefs.ChineseKeyLayout = com.padkeyext.data.prefs.ChineseKeyLayout.QWERTY_26
     ): List<SymbolEntry> {
-        return searchEntries(emojiEntries, query, usageMap, now, limit, compactLayout)
+        val merged = CustomLexiconStore.mergeEmojiEntries(emojiEntries)
+        return searchEntries(merged, query, usageMap, now, limit, compactLayout)
     }
 
     fun searchKaomoji(

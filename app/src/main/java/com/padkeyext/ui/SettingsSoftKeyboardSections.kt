@@ -164,7 +164,7 @@ private fun TabletSoftLivePreview(settings: PadKeySettings) {
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (land.splitEnabled && settings.enableCandidateTrackpad && settings.candidateTrackpadOnLeft) {
+                    if (land.splitEnabled && land.enableCandidateTrackpad && land.candidateTrackpadOnLeft) {
                         Box(
                             modifier = Modifier
                                 .weight(halfWeight)
@@ -191,7 +191,7 @@ private fun TabletSoftLivePreview(settings: PadKeySettings) {
                         Text("泥嚎", fontSize = 9.sp, color = palette.pillText, style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)))
                         Text("霓虹", fontSize = 9.sp, color = palette.pillText, style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)))
                     }
-                    if (land.splitEnabled && settings.enableCandidateTrackpad && !settings.candidateTrackpadOnLeft) {
+                    if (land.splitEnabled && land.enableCandidateTrackpad && !land.candidateTrackpadOnLeft) {
                         Box(
                             modifier = Modifier
                                 .weight(halfWeight)
@@ -261,7 +261,7 @@ private fun TabletSoftLivePreview(settings: PadKeySettings) {
                         }
                     }
                 } else {
-                    if (settings.softShowNumberRow && layout != ChineseKeyLayout.T9_9) {
+                    if (land.showNumberRow && layout != ChineseKeyLayout.T9_9) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                             listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0").forEach { MiniKey(it) }
                         }
@@ -276,8 +276,8 @@ private fun TabletSoftLivePreview(settings: PadKeySettings) {
                         fullRow1.forEach { MiniKey(it) }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        val bottomOrder = SoftBottomKey.normalizeOrder(settings.softBottomRowOrder)
-                            .filterNot { it in settings.softBottomRowHidden }
+                        val bottomOrder = SoftBottomKey.normalizeOrder(land.bottomRowOrder)
+                            .filterNot { it in land.bottomRowHidden }
                         bottomOrder.forEach { keyId ->
                             when (keyId) {
                                 SoftBottomKey.SYMBOL.id -> MiniKey("符", 1.1f, isFn = true)
@@ -291,8 +291,8 @@ private fun TabletSoftLivePreview(settings: PadKeySettings) {
                         }
                     }
                 }
-                if (settings.softKeyboardBottomChinEnabled && !land.floating) {
-                    val previewChinH = (settings.softKeyboardBottomChinHeightDp * 0.42f).dp.coerceIn(10.dp, 24.dp)
+                if (land.bottomChinEnabled && !land.floating) {
+                    val previewChinH = (land.bottomChinHeightDp * 0.42f).dp.coerceIn(10.dp, 24.dp)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -316,7 +316,7 @@ private fun TabletSoftLivePreview(settings: PadKeySettings) {
                             }
                         }
                         Text(
-                            if (settings.cursorGlideMode == CursorGlideMode.BOTTOM_BAR) "剪贴板" else "底部抬高栏 ${settings.softKeyboardBottomChinHeightDp}dp",
+                            if (settings.cursorGlideMode == CursorGlideMode.BOTTOM_BAR) "剪贴板" else "底部抬高栏 ${land.bottomChinHeightDp}dp",
                             fontSize = 8.sp,
                             color = palette.subText,
                             style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
@@ -338,7 +338,7 @@ private fun PhoneSoftLivePreview(settings: PadKeySettings) {
         2 -> 25.dp
         else -> 22.dp
     }
-    val bottomOrder = SoftBottomKey.normalizeOrder(settings.softBottomRowOrder).filterNot { it in settings.softBottomRowHidden }
+    val bottomOrder = SoftBottomKey.normalizeOrder(port.bottomRowOrder).filterNot { it in port.bottomRowHidden }
 
     @Composable
     fun RowScope.MiniPhoneKey(label: String, weight: Float = 1f, isFn: Boolean = false, isEnter: Boolean = false, isSpace: Boolean = false) {
@@ -377,7 +377,7 @@ private fun PhoneSoftLivePreview(settings: PadKeySettings) {
             ) {
                 Text("手机键盘实时预览", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 Text(
-                    text = "${layout.label}${if (settings.softShowNumberRow && layout != ChineseKeyLayout.T9_9) " · 5行" else " · 4行"}${if (settings.softKeyboardBottomChinEnabled) " · 垫高 ${settings.softKeyboardBottomChinHeightDp}dp" else ""}",
+                    text = "${layout.label}${if (port.showNumberRow && layout != ChineseKeyLayout.T9_9) " · 5行" else " · 4行"}${if (port.bottomChinEnabled) " · 垫高 ${port.bottomChinHeightDp}dp" else ""}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -390,7 +390,7 @@ private fun PhoneSoftLivePreview(settings: PadKeySettings) {
                     .padding(7.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                if (settings.softShowNumberRow && layout != ChineseKeyLayout.T9_9) {
+                if (port.showNumberRow && layout != ChineseKeyLayout.T9_9) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0").forEach { MiniPhoneKey(it) }
                     }
@@ -426,8 +426,8 @@ private fun PhoneSoftLivePreview(settings: PadKeySettings) {
                         }
                     }
                 }
-                if (settings.softKeyboardBottomChinEnabled) {
-                    val previewChinH = (settings.softKeyboardBottomChinHeightDp * 0.42f).dp.coerceIn(10.dp, 26.dp)
+                if (port.bottomChinEnabled) {
+                    val previewChinH = (port.bottomChinHeightDp * 0.42f).dp.coerceIn(10.dp, 26.dp)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -643,28 +643,28 @@ fun SettingsSoftKeyboardHubSection(settings: PadKeySettings) {
                 )
             }
             HorizontalDivider(thickness = 0.5.dp)
-            Text("候选栏与微触控", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Text("候选栏与微触控（${if (editingLandscape) "横屏独立" else "竖屏独立"}）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
             SettingSwitchRow(
                 title = "候选栏微触控选词条",
-                subtitle = "分体打字时右手拇指直接滑选候选词，无需抬手点顶部",
-                checked = settings.enableCandidateTrackpad,
-                onCheckedChange = { AppPrefs.setEnableCandidateTrackpad(it) }
+                subtitle = "分体打字时右手拇指直接滑选候选词，无需抬手点顶部（横/竖屏独立）",
+                checked = profile.enableCandidateTrackpad,
+                onCheckedChange = { AppPrefs.setEnableCandidateTrackpad(editingLandscape, it) }
             )
-            if (settings.enableCandidateTrackpad) {
+            if (profile.enableCandidateTrackpad) {
                 SettingSwitchRow(
                     title = "微触控条放左侧",
                     subtitle = "左手习惯用户可移到左侧拇指区",
-                    checked = settings.candidateTrackpadOnLeft,
-                    onCheckedChange = { AppPrefs.setCandidateTrackpadOnLeft(it) }
+                    checked = profile.candidateTrackpadOnLeft,
+                    onCheckedChange = { AppPrefs.setCandidateTrackpadOnLeft(editingLandscape, it) }
                 )
                 Text(
-                    text = "微触控条宽度：${settings.candidateTrackpadWidthDp} dp",
+                    text = "微触控条宽度：${profile.candidateTrackpadWidthDp} dp",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Slider(
-                    value = settings.candidateTrackpadWidthDp.toFloat(),
-                    onValueChange = { AppPrefs.setCandidateTrackpadWidthDp(it.roundToInt()) },
+                    value = profile.candidateTrackpadWidthDp.toFloat(),
+                    onValueChange = { AppPrefs.setCandidateTrackpadWidthDp(editingLandscape, it.roundToInt()) },
                     valueRange = AppPrefs.MIN_CANDIDATE_TRACKPAD_WIDTH_DP.toFloat()..AppPrefs.MAX_CANDIDATE_TRACKPAD_WIDTH_DP.toFloat()
                 )
             }
@@ -676,44 +676,44 @@ fun SettingsSoftKeyboardHubSection(settings: PadKeySettings) {
             )
         }
 
-        // ───────────────────────────── CARD 2 · 全局键位排布 ─────────────────────────────
+        // ───────────────────────────── CARD 2 · 本方向键位与垫高排布 ─────────────────────────────
         SoftKeyboardHubCard {
             SoftKeyboardSectionHeader(
-                title = "全局键位排布",
-                badge = "竖屏与横屏共用",
-                subtitle = "数字行、底部垫高条与底行按键顺序对两个方向同时生效"
+                title = "本方向键位与垫高排布",
+                badge = if (editingLandscape) "横屏独立保存" else "竖屏独立保存",
+                subtitle = "数字行、底部垫高条与底行按键按横/竖屏分别保存，手机横屏不再挤占屏幕"
             )
             SettingSwitchRow(
                 title = "顶部独立数字行",
-                subtitle = "在合拢 26 / 18 / 14 键上方常驻 1–0 数字行",
-                checked = settings.softShowNumberRow,
-                onCheckedChange = { AppPrefs.setSoftShowNumberRow(it) }
+                subtitle = "在合拢 26 / 18 / 14 键上方常驻 1–0 数字行（${if (editingLandscape) "仅横屏" else "仅竖屏"}）",
+                checked = profile.showNumberRow,
+                onCheckedChange = { AppPrefs.setSoftShowNumberRow(editingLandscape, it) }
             )
             SettingSwitchRow(
                 title = "底部快捷垫高条",
-                subtitle = "抬高键盘防误触底部手势条，支持切换输入法、快捷入口与底部长条光标",
-                checked = settings.softKeyboardBottomChinEnabled,
-                onCheckedChange = { AppPrefs.setSoftKeyboardBottomChinEnabled(it) }
+                subtitle = "抬高键盘防误触底部手势条，支持切换输入法、快捷入口与底部长条光标（${if (editingLandscape) "仅横屏" else "仅竖屏"}）",
+                checked = profile.bottomChinEnabled,
+                onCheckedChange = { AppPrefs.setSoftKeyboardBottomChinEnabled(editingLandscape, it) }
             )
-            if (settings.softKeyboardBottomChinEnabled) {
+            if (profile.bottomChinEnabled) {
                 Text(
-                    text = "垫高条高度：${settings.softKeyboardBottomChinHeightDp} dp",
+                    text = "垫高条高度：${profile.bottomChinHeightDp} dp",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Slider(
-                    value = settings.softKeyboardBottomChinHeightDp.toFloat(),
-                    onValueChange = { AppPrefs.setSoftKeyboardBottomChinHeightDp(it.roundToInt()) },
+                    value = profile.bottomChinHeightDp.toFloat(),
+                    onValueChange = { AppPrefs.setSoftKeyboardBottomChinHeightDp(editingLandscape, it.roundToInt()) },
                     valueRange = AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP.toFloat()..AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP.toFloat()
                 )
                 Text(
-                    text = "底栏两侧避让间隔：${settings.softBottomChinHorizontalPaddingDp} dp（主键盘/剪贴板/符号面板同步）",
+                    text = "底栏两侧避让间隔：${profile.bottomChinHorizontalPaddingDp} dp（主键盘/剪贴板/符号面板同步）",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Slider(
-                    value = settings.softBottomChinHorizontalPaddingDp.toFloat(),
-                    onValueChange = { AppPrefs.setSoftBottomChinHorizontalPaddingDp(it.roundToInt()) },
+                    value = profile.bottomChinHorizontalPaddingDp.toFloat(),
+                    onValueChange = { AppPrefs.setSoftBottomChinHorizontalPaddingDp(editingLandscape, it.roundToInt()) },
                     valueRange = AppPrefs.MIN_BOTTOM_CHIN_HORIZ_PADDING_DP.toFloat()..AppPrefs.MAX_BOTTOM_CHIN_HORIZ_PADDING_DP.toFloat()
                 )
                 Text("底栏右侧快捷入口", style = MaterialTheme.typography.labelLarge)
@@ -729,10 +729,11 @@ fun SettingsSoftKeyboardHubSection(settings: PadKeySettings) {
             }
         }
 
-        // 底行按键排布（可在两个方向共用；展开后逐键调整顺序与显隐）
+        // 底行按键排布（横/竖屏独立保存；展开后逐键调整顺序与显隐）
         SoftBottomRowOrderCard(
             settings = settings,
-            subtitle = "调整合拢 26 / 18 / 14 键底行按键顺序与显示隐藏（竖屏与横屏共用）"
+            isLandscape = editingLandscape,
+            subtitle = "调整合拢 26 / 18 / 14 键底行按键顺序与显示隐藏（${if (editingLandscape) "横屏独立" else "竖屏独立"}）"
         )
 
         // 逐键自定义上滑 / 长按内容（随当前方向的中文布局同步）
@@ -1017,9 +1018,12 @@ private fun softLayoutDescription(layout: ChineseKeyLayout, landscape: Boolean):
 @Composable
 private fun SoftBottomRowOrderCard(
     settings: PadKeySettings,
+    isLandscape: Boolean,
     subtitle: String? = null
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val activeOrder = settings.effectiveBottomRowOrder(isLandscape)
+    val activeHidden = settings.effectiveBottomRowHidden(isLandscape)
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
@@ -1044,7 +1048,7 @@ private fun SoftBottomRowOrderCard(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (expanded) {
-                        TextButton(onClick = { AppPrefs.resetSoftBottomRow() }) { Text("恢复默认") }
+                        TextButton(onClick = { AppPrefs.resetSoftBottomRow(isLandscape) }) { Text("恢复默认") }
                     }
                     Text(
                         text = if (expanded) "收起 ▴" else "展开 ▾",
@@ -1054,11 +1058,11 @@ private fun SoftBottomRowOrderCard(
                 }
             }
             if (expanded) {
-                val order = SoftBottomKey.normalizeOrder(settings.softBottomRowOrder)
+                val order = SoftBottomKey.normalizeOrder(activeOrder)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     order.forEachIndexed { idx, keyId ->
                         val spec = SoftBottomKey.fromId(keyId) ?: return@forEachIndexed
-                        val visible = keyId !in settings.softBottomRowHidden
+                        val visible = keyId !in activeHidden
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1077,7 +1081,7 @@ private fun SoftBottomRowOrderCard(
                                 if (spec.canHide) {
                                     FilterChip(
                                         selected = visible,
-                                        onClick = { AppPrefs.toggleSoftBottomKeyVisible(keyId) },
+                                        onClick = { AppPrefs.toggleSoftBottomKeyVisible(isLandscape, keyId) },
                                         label = { Text(if (visible) "显示" else "隐藏") }
                                     )
                                 }
@@ -1088,7 +1092,7 @@ private fun SoftBottomRowOrderCard(
                                         val tmp = next[idx - 1]
                                         next[idx - 1] = next[idx]
                                         next[idx] = tmp
-                                        AppPrefs.setSoftBottomRowOrder(next)
+                                        AppPrefs.setSoftBottomRowOrder(isLandscape, next)
                                     }
                                 ) { Text("←") }
                                 OutlinedButton(
@@ -1098,7 +1102,7 @@ private fun SoftBottomRowOrderCard(
                                         val tmp = next[idx + 1]
                                         next[idx + 1] = next[idx]
                                         next[idx] = tmp
-                                        AppPrefs.setSoftBottomRowOrder(next)
+                                        AppPrefs.setSoftBottomRowOrder(isLandscape, next)
                                     }
                                 ) { Text("→") }
                             }

@@ -33,10 +33,51 @@ jobs:
       - name: Unit tests & Lint
         run: ./gradlew testDebugUnitTest lintDebug --console=plain
 
-      - name: Upload lint reports
+      - name: Pinyin B0 Regression Gate
+        env:
+          CHISA_BENCH_RUN: '1'
+          CHISA_BENCH_DATASET: benchmark/datasets/b0_regress.jsonl
+          CHISA_BENCH_OUTPUT: app/build/reports/b0_gate.json
+          CHISA_BENCH_TAG: ci-b0
+          CHISA_BENCH_PROFILE: with_ext_sim
+        run: |
+          ./gradlew testDebugUnitTest --tests com.padkeyext.benchmark.ChisaBenchmarkRunnerTest --rerun-tasks --console=plain
+          python3 - <<'PY'
+          import json, sys
+
+          with open("app/build/reports/b0_gate.json", "r", encoding="utf-8") as f:
+              report = json.load(f)
+
+          metrics = report.get("metrics", {})
+          invariants = report.get("invariants", {})
+          top1 = float(metrics.get("top1_accuracy", 0.0))
+          print(f"B0 Gate: cases={report.get('case_count')} top1={top1:.4f} invariants={invariants}")
+
+          errors = []
+          if top1 < 0.85:
+              errors.append(f"top1_accuracy {top1:.4f} < 0.85")
+          for key in (
+              "symbol_top1_hijacks",
+              "empty_candidates",
+              "abbr_missing_single_char",
+              "abbr_missing_prefix_word",
+          ):
+              val = int(invariants.get(key, -1))
+              if val != 0:
+                  errors.append(f"invariant {key}={val} != 0")
+
+          if errors:
+              print("B0 Gate FAILED: " + "; ".join(errors), file=sys.stderr)
+              sys.exit(1)
+          print("B0 Gate PASSED")
+          PY
+
+      - name: Upload lint & benchmark reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: lint-results
-          path: app/build/reports/lint-results-debug.*
+          name: ci-reports
+          path: |
+            app/build/reports/lint-results-debug.*
+            app/build/reports/b0_gate.json
           if-no-files-found: ignore

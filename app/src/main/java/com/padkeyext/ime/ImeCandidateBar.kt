@@ -97,11 +97,13 @@ enum class CandidateStripMode {
 
 enum class InlineLexiconCategory(val label: String) {
     KAOMOJI("颜文字"),
+    EMOJI("Emoji"),
     SYMBOL("符号"),
     PHRASE("短语");
 
     fun next(): InlineLexiconCategory = when (this) {
-        KAOMOJI -> SYMBOL
+        KAOMOJI -> EMOJI
+        EMOJI -> SYMBOL
         SYMBOL -> PHRASE
         PHRASE -> KAOMOJI
     }
@@ -569,7 +571,29 @@ fun ComposingCandidateBar(
                             .padding(horizontal = (3f * scale).dp, vertical = (2f * scale).dp)
                     )
                     if (state.composingRaw.isEmpty() && state.candidates.isNotEmpty()) {
-                        // Clean bare prediction / post-delete correction candidates (no redundant badge text)
+                        val badgeLabel = when (state.candidateStripMode) {
+                            CandidateStripMode.DELETE_CORRECTION -> "删后改选"
+                            CandidateStripMode.PREDICTION -> "猜词"
+                            CandidateStripMode.COMPOSING -> ""
+                        }
+                        if (badgeLabel.isNotEmpty()) {
+                            Text(
+                                text = badgeLabel,
+                                fontSize = (9f * scale).sp,
+                                fontWeight = FontWeight.Bold,
+                                style = TextStyle(
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                    lineHeight = (10f * scale).sp
+                                ),
+                                color = palette.accentText,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(palette.accentBg)
+                                    .padding(horizontal = (4f * scale).dp, vertical = 1.dp)
+                            )
+                        }
                     } else if (isRadicalMode || isVMode) {
                         Text(
                             text = if (isVMode) "v快捷" else "u拆字",

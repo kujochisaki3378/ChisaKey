@@ -21,10 +21,35 @@ internal object AppPrefsSerialization {
         put("symbolTrackpadWidthDp", p.symbolTrackpadWidthDp)
         put("chineseKeyLayout", p.chineseKeyLayout.id)
         put("compactLeftSymbolRail", p.compactLeftSymbolRail)
+        put("bottomChinEnabled", p.bottomChinEnabled)
+        put("bottomChinHeightDp", p.bottomChinHeightDp)
+        put("bottomChinHorizontalPaddingDp", p.bottomChinHorizontalPaddingDp)
+        put("showNumberRow", p.showNumberRow)
+        put("pinnedPinyinRow", p.pinnedPinyinRow)
+        put("enableCandidateTrackpad", p.enableCandidateTrackpad)
+        put("candidateTrackpadOnLeft", p.candidateTrackpadOnLeft)
+        put("candidateTrackpadWidthDp", p.candidateTrackpadWidthDp)
+        put("bottomRowOrder", JSONArray(p.bottomRowOrder))
+        put("bottomRowHidden", JSONArray(p.bottomRowHidden.toList()))
     }
 
     internal fun profileFromJson(obj: JSONObject?, fallback: SoftKeyboardOrientationProfile): SoftKeyboardOrientationProfile {
         if (obj == null) return fallback
+        val bOrder = obj.optJSONArray("bottomRowOrder")?.let { arr ->
+            val list = mutableListOf<String>()
+            for (i in 0 until arr.length()) list.add(arr.optString(i))
+            SoftBottomKey.normalizeOrder(list)
+        } ?: fallback.bottomRowOrder
+        val bHidden = obj.optJSONArray("bottomRowHidden")?.let { arr ->
+            SoftBottomKey.normalizeHidden(
+                buildSet {
+                    for (i in 0 until arr.length()) {
+                        val v = arr.optString(i).trim()
+                        if (v.isNotEmpty()) add(v)
+                    }
+                }
+            )
+        } ?: fallback.bottomRowHidden
         return SoftKeyboardOrientationProfile(
             splitEnabled = obj.optBoolean("splitEnabled", fallback.splitEnabled),
             splitHalfPercent = obj.optInt("splitHalfPercent", fallback.splitHalfPercent)
@@ -43,7 +68,20 @@ internal object AppPrefsSerialization {
             symbolTrackpadWidthDp = obj.optInt("symbolTrackpadWidthDp", fallback.symbolTrackpadWidthDp)
                 .coerceIn(AppPrefs.MIN_SYMBOL_TRACKPAD_WIDTH_DP, AppPrefs.MAX_SYMBOL_TRACKPAD_WIDTH_DP),
             chineseKeyLayout = ChineseKeyLayout.fromId(obj.optString("chineseKeyLayout", fallback.chineseKeyLayout.id)),
-            compactLeftSymbolRail = obj.optBoolean("compactLeftSymbolRail", fallback.compactLeftSymbolRail)
+            compactLeftSymbolRail = obj.optBoolean("compactLeftSymbolRail", fallback.compactLeftSymbolRail),
+            bottomChinEnabled = obj.optBoolean("bottomChinEnabled", fallback.bottomChinEnabled),
+            bottomChinHeightDp = obj.optInt("bottomChinHeightDp", fallback.bottomChinHeightDp)
+                .coerceIn(AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP, AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP),
+            bottomChinHorizontalPaddingDp = obj.optInt("bottomChinHorizontalPaddingDp", fallback.bottomChinHorizontalPaddingDp)
+                .coerceIn(AppPrefs.MIN_BOTTOM_CHIN_HORIZ_PADDING_DP, AppPrefs.MAX_BOTTOM_CHIN_HORIZ_PADDING_DP),
+            showNumberRow = obj.optBoolean("showNumberRow", fallback.showNumberRow),
+            pinnedPinyinRow = obj.optBoolean("pinnedPinyinRow", fallback.pinnedPinyinRow),
+            enableCandidateTrackpad = obj.optBoolean("enableCandidateTrackpad", fallback.enableCandidateTrackpad),
+            candidateTrackpadOnLeft = obj.optBoolean("candidateTrackpadOnLeft", fallback.candidateTrackpadOnLeft),
+            candidateTrackpadWidthDp = obj.optInt("candidateTrackpadWidthDp", fallback.candidateTrackpadWidthDp)
+                .coerceIn(AppPrefs.MIN_CANDIDATE_TRACKPAD_WIDTH_DP, AppPrefs.MAX_CANDIDATE_TRACKPAD_WIDTH_DP),
+            bottomRowOrder = bOrder,
+            bottomRowHidden = bHidden
         )
     }
 
@@ -119,6 +157,7 @@ internal object AppPrefsSerialization {
             put("enableNextWordPrediction", s.enableNextWordPrediction)
             put("enablePostDeleteCorrection", s.enablePostDeleteCorrection)
             put("syncSoftHwInputSettings", s.syncSoftHwInputSettings)
+            put("enableHwIdleSuggestions", s.enableHwIdleSuggestions)
             put("hwNextWordPrediction", s.hwNextWordPrediction)
             put("softPostDeleteMode", s.softPostDeleteMode.code)
             put("hwPostDeleteMode", s.hwPostDeleteMode.code)
@@ -304,6 +343,7 @@ internal object AppPrefsSerialization {
             enableNextWordPrediction = obj.optBoolean("enableNextWordPrediction", cur.enableNextWordPrediction),
             enablePostDeleteCorrection = obj.optBoolean("enablePostDeleteCorrection", cur.enablePostDeleteCorrection),
             syncSoftHwInputSettings = obj.optBoolean("syncSoftHwInputSettings", cur.syncSoftHwInputSettings),
+            enableHwIdleSuggestions = obj.optBoolean("enableHwIdleSuggestions", cur.enableHwIdleSuggestions),
             hwNextWordPrediction = obj.optBoolean("hwNextWordPrediction", cur.hwNextWordPrediction),
             softPostDeleteMode = PostDeleteMode.fromCode(obj.optInt("softPostDeleteMode", cur.softPostDeleteMode.code)),
             hwPostDeleteMode = PostDeleteMode.fromCode(obj.optInt("hwPostDeleteMode", cur.hwPostDeleteMode.code)),
@@ -428,6 +468,18 @@ internal object AppPrefsSerialization {
             putBoolean(KEY_SYMBOL_TRACKPAD_ON_LEFT, land.symbolTrackpadOnLeft)
             putInt(KEY_SYMBOL_SIDEBAR_WIDTH_DP, land.symbolSidebarWidthDp)
             putInt(KEY_SYMBOL_TRACKPAD_WIDTH_DP, land.symbolTrackpadWidthDp)
+            putString(KEY_LANDSCAPE_CHINESE_LAYOUT, land.chineseKeyLayout.id)
+            putBoolean(KEY_LANDSCAPE_COMPACT_RAIL, land.compactLeftSymbolRail)
+            putBoolean(KEY_LANDSCAPE_BOTTOM_CHIN_ENABLED, land.bottomChinEnabled)
+            putInt(KEY_LANDSCAPE_BOTTOM_CHIN_HEIGHT_DP, land.bottomChinHeightDp)
+            putInt(KEY_LANDSCAPE_BOTTOM_CHIN_HORIZ_PAD_DP, land.bottomChinHorizontalPaddingDp)
+            putBoolean(KEY_LANDSCAPE_SHOW_NUMBER_ROW, land.showNumberRow)
+            putBoolean(KEY_LANDSCAPE_PINNED_PINYIN_ROW, land.pinnedPinyinRow)
+            putBoolean(KEY_LANDSCAPE_ENABLE_CAND_TRACKPAD, land.enableCandidateTrackpad)
+            putBoolean(KEY_LANDSCAPE_CAND_TRACKPAD_LEFT, land.candidateTrackpadOnLeft)
+            putInt(KEY_LANDSCAPE_CAND_TRACKPAD_W_DP, land.candidateTrackpadWidthDp)
+            putString(KEY_LANDSCAPE_BOTTOM_ROW_ORDER, land.bottomRowOrder.joinToString(","))
+            putStringSet(KEY_LANDSCAPE_BOTTOM_ROW_HIDDEN, land.bottomRowHidden)
             putBoolean(KEY_PORTRAIT_SPLIT, port.splitEnabled)
             putInt(KEY_PORTRAIT_SPLIT_HALF_PCT, port.splitHalfPercent)
             putInt(KEY_PORTRAIT_HEIGHT_LEVEL, port.heightLevel)
@@ -438,6 +490,18 @@ internal object AppPrefsSerialization {
             putBoolean(KEY_PORTRAIT_SYM_ON_LEFT, port.symbolTrackpadOnLeft)
             putInt(KEY_PORTRAIT_SYM_SIDEBAR_W, port.symbolSidebarWidthDp)
             putInt(KEY_PORTRAIT_SYM_TRACKPAD_W, port.symbolTrackpadWidthDp)
+            putString(KEY_PORTRAIT_CHINESE_LAYOUT, port.chineseKeyLayout.id)
+            putBoolean(KEY_PORTRAIT_COMPACT_RAIL, port.compactLeftSymbolRail)
+            putBoolean(KEY_PORTRAIT_BOTTOM_CHIN_ENABLED, port.bottomChinEnabled)
+            putInt(KEY_PORTRAIT_BOTTOM_CHIN_HEIGHT_DP, port.bottomChinHeightDp)
+            putInt(KEY_PORTRAIT_BOTTOM_CHIN_HORIZ_PAD_DP, port.bottomChinHorizontalPaddingDp)
+            putBoolean(KEY_PORTRAIT_SHOW_NUMBER_ROW, port.showNumberRow)
+            putBoolean(KEY_PORTRAIT_PINNED_PINYIN_ROW, port.pinnedPinyinRow)
+            putBoolean(KEY_PORTRAIT_ENABLE_CAND_TRACKPAD, port.enableCandidateTrackpad)
+            putBoolean(KEY_PORTRAIT_CAND_TRACKPAD_LEFT, port.candidateTrackpadOnLeft)
+            putInt(KEY_PORTRAIT_CAND_TRACKPAD_W_DP, port.candidateTrackpadWidthDp)
+            putString(KEY_PORTRAIT_BOTTOM_ROW_ORDER, port.bottomRowOrder.joinToString(","))
+            putStringSet(KEY_PORTRAIT_BOTTOM_ROW_HIDDEN, port.bottomRowHidden)
             putBoolean(KEY_ENABLE_FLICK_UP_SUB, updated.enableFlickUpSubLabel)
             putBoolean(KEY_ENABLE_SMART_DIGIT_PUNCT, updated.enableSmartDigitPunct)
             putBoolean(KEY_ENABLE_AUTO_PAIR, updated.enableAutoPairBrackets)
@@ -487,6 +551,7 @@ internal object AppPrefsSerialization {
             putBoolean(KEY_ENABLE_NEXT_WORD_PREDICTION, updated.enableNextWordPrediction)
             putBoolean(KEY_ENABLE_POST_DELETE_CORRECTION, updated.enablePostDeleteCorrection)
             putBoolean(KEY_SYNC_SOFT_HW_INPUT, updated.syncSoftHwInputSettings)
+            putBoolean(KEY_ENABLE_HW_IDLE_SUGGESTIONS, updated.enableHwIdleSuggestions)
             putBoolean(KEY_HW_NEXT_WORD_PREDICTION, updated.hwNextWordPrediction)
             putInt(KEY_SOFT_POST_DELETE_MODE, updated.softPostDeleteMode.code)
             putInt(KEY_HW_POST_DELETE_MODE, updated.hwPostDeleteMode.code)
