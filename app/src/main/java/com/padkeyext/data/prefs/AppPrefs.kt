@@ -9,12 +9,13 @@ import org.json.JSONObject
 
 /**
  * Public settings facade delegating domain mutations to modular files:
- * [AppPrefsPinyinOpsImpl], [AppPrefsLayoutOpsImpl], [AppPrefsThemeOpsImpl], and [AppPrefsSymbolOpsImpl].
+ * [AppPrefsPinyinOpsImpl], [AppPrefsLayoutOpsImpl], [AppPrefsInteractionOpsImpl], [AppPrefsThemeOpsImpl], and [AppPrefsSymbolOpsImpl].
  * All backing state and slice synchronization live in [AppPrefsCoreStore].
  */
 object AppPrefs :
     AppPrefsPinyinOps by AppPrefsPinyinOpsImpl(),
     AppPrefsLayoutOps by AppPrefsLayoutOpsImpl(),
+    AppPrefsInteractionOps by AppPrefsInteractionOpsImpl(),
     AppPrefsThemeOps by AppPrefsThemeOpsImpl(),
     AppPrefsSymbolOps by AppPrefsSymbolOpsImpl() {
 

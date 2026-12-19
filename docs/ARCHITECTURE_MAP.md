@@ -8,18 +8,18 @@
 
 | 包路径 | 核心职责 | 关键入口文件 |
 |---|---|---|
-| `ime/` | 输入法服务、软硬键盘路由、候选中栏、Compose 软键盘与手势 | `PadKeyImeService.kt`、`ImeHardwareKeyboardRouter.kt`、`ImeSoftGestureEditController.kt`、`ImeCandidateBar.kt`、`ImeSoftKeyboard.kt`、`ImeSoftBodySections.kt`、`ImeSoftPinnedPinyinRow.kt`、`SoftTouchAutoLearnHolder.kt`、`ImeSoftFullWidthLayouts.kt`、`ImeSoftSplitLayouts.kt`、`ImeSoftTopBarAndBars.kt`、`ImeSoftKeyboardCommon.kt` |
-| `data/pinyin/` | 中文全拼/双拼/T9/14/18 键、Lattice 句解码、辅助召回、化学式、V 模式、预编辑缓冲、扩展词库 | `PinyinEngine.kt`（主编排门面）、`PinyinLatticeDecoder.kt`（DAG + Beam 解码）、`PinyinDisplayFormatter.kt`（分词显示与光标映射）、`PinyinExtraRecall.kt`（部首/网址/双语/符号/化学式/Emoji/颜文）、`PinyinContextPredictor.kt`（删后纠错与下一词预测）、`PinyinDictIndex.kt`、`PinyinBigramIndex.kt`、`PinyinSegmenter.kt`、`PinyinFuzzyCorrector.kt`、`ShuangpinEngine.kt`、`T9PinyinEngine.kt`、`ChemFormulaEngine.kt`、`VModeEngine.kt`、`PreEditBuffer.kt`、`ExtensionDictManager.kt` |
+| `ime/` | 输入法服务、纯 Kotlin 会话控制器、软硬键盘路由、候选中栏、Compose 软键盘与手势 | `PadKeyImeService.kt`、`ImeHostBridge.kt`、`ImeSessionController.kt`、`ImeHardwareKeyboardRouter.kt`、`ImeSoftGestureEditController.kt`、`ImeCandidateBar.kt`、`ImeSoftKeyboard.kt`、`ImeSoftBodySections.kt`、`ImeSoftPinnedPinyinRow.kt`、`SoftTouchAutoLearnHolder.kt`、`ImeSoftFullWidthLayouts.kt`、`ImeSoftSplitLayouts.kt`、`ImeSoftSplitCompactLayouts.kt`、`ImeSoftSplitT9AndNumLayouts.kt`、`ImeSoftTopBarAndBars.kt`、`ImeSoftCandidateMicroTrackpad.kt`、`ImeSoftAuxiliaryBars.kt`、`ImeSoftKeyboardCommon.kt` |
+| `data/pinyin/` | 中文全拼/双拼/T9/14/18 键、Lattice 句解码、Collocation LM、词库纪元失效、辅助召回、化学式、V 模式、预编辑缓冲、扩展词库 | `PinyinEngine.kt`（主编排门面）、`PinyinLatticeDecoder.kt`（DAG + Beam 解码）、`PinyinCollocationLm.kt`（CKLM v2 mmap）、`PinyinLexiconEpoch.kt`（缓存单调纪元）、`PinyinDisplayFormatter.kt`（分词显示与光标映射）、`PinyinExtraRecall.kt`（部首/网址/双语/符号/化学式/Emoji/颜文）、`PinyinContextPredictor.kt`（删后纠错与下一词预测）、`PinyinDictIndex.kt`、`PinyinBigramIndex.kt`、`PinyinSegmenter.kt`、`PinyinFuzzyCorrector.kt`、`ShuangpinEngine.kt`、`T9PinyinEngine.kt`、`ChemFormulaEngine.kt`、`VModeEngine.kt`、`PreEditBuffer.kt`、`ExtensionDictManager.kt` |
 | `data/english/` | 英文词库索引、拼写纠错、缩写补全、邮箱联想、大小写与下一词预测 | `EnglishEngine.kt`、`EnglishDictIndex.kt` |
 | `data/japanese/` | 日文罗马音转换与词典查询（按需懒加载） | `JapaneseEngine.kt`、`JapaneseDictIndex.kt`、`RomajiConverter.kt` |
 | `data/symbol/` | 内置符号/Emoji/颜文字/部首索引、自定义词条与 V 分组存储 | `SymbolRepository.kt`、`SymbolAssetsIndex.kt`、`CustomLexiconStore.kt`、`RadicalDictIndex.kt` |
-| `data/prefs/` | 配置模型、SharedPreferences 读写、窄 Slice 派发、备份导出/导入 | `AppPrefs.kt`、`AppPrefsKeys.kt`、`AppPrefsModels.kt`、`AppPrefsStorage.kt`、`AppPrefsSerialization.kt`、`ChisaBackupManager.kt` |
+| `data/prefs/` | 配置模型、SharedPreferences 读写、按域委托、窄 Slice 派发、备份导出/导入 | `AppPrefs.kt`（薄门面委托）、`AppPrefsCoreStore`（`AppPrefsStoreAccess.kt`）、`AppPrefsPinyin.kt`、`AppPrefsLayout.kt`、`AppPrefsInteraction.kt`、`AppPrefsTheme.kt`、`AppPrefsSymbols.kt`、`AppPrefsKeys.kt`、`AppPrefsModels.kt`、`AppPrefsStorage.kt`、`AppPrefsSerialization.kt`、`ChisaBackupManager.kt` |
 | `data/db/` | Room 本地数据库（剪贴板历史、用户词/学习词、二元习惯、符号频次） | `AppDatabase.kt`、`ClipboardRepository.kt`、`*Dao.kt`、`*Entity.kt` |
-| `ui/` | 设置 App 主壳（9 Tab）与预览/编辑页面 | `MainActivity.kt`、`SettingsPinyinAndCandidateSection.kt`、`SettingsSoftKeyboardSections.kt`、`SettingsSymbolsSection.kt`、`SettingsAppearanceSection.kt`、`SettingsGeneralAndHardwareSections.kt`、`SettingsLexiconSection.kt`、`SettingsVisualHub.kt`、`SettingsLivePreview.kt` |
-| `ui/overlay/` | 剪贴板与符号面板悬浮 UI | `OverlayPanel.kt`、`OverlaySymbolPanel.kt`、`OverlayClipboardPanel.kt` |
+| `ui/` | 设置 App 主壳（9 Tab）与预览/编辑页面 | `MainActivity.kt`、`SettingsHomeAndLexiconPages.kt`、`SettingsPinyinAndCandidateSection.kt`、`SettingsSoftKeyboardSections.kt`、`SettingsSymbolsSection.kt`、`SettingsAppearanceSection.kt`、`SettingsGeneralAndHardwareSections.kt`、`SettingsLexiconSection.kt`、`SettingsVisualHub.kt`、`SettingsLivePreview.kt` |
+| `ui/overlay/` | 剪贴板与符号面板悬浮 UI | `OverlayPanel.kt`、`OverlaySymbolPanel.kt`、`OverlaySymbolTrackpad.kt`、`OverlayClipboardPanel.kt` |
 | `overlay/` | 悬浮窗定位、候选条跟随窗口生命周期管理 | `OverlayWindowManager.kt`、`FloatingImeBarManager.kt`、`CandidatePositionCalculator.kt` |
 | `service/` | 无障碍剪贴板监听与文本注入辅助 | `KeyInterceptAccessibilityService.kt`、`TextInjector.kt` |
-| `data/input/` | 智能标点、洗链、括号回中、光标位置映射 | `SmartInputHelper.kt` |
+| `data/input/` | 智能标点、洗链、括号回中、光标位置映射、动态键位热区模型 | `SmartInputHelper.kt`、`DynamicKeyHitModel.kt` |
 
 ---
 
@@ -32,7 +32,10 @@
 ImeSoftGestureEditController / ImeHardwareKeyboardRouter
         │
         ▼
-PadKeyImeService（编排层：PreEditBuffer + 输入模式路由 + 剪贴板/词库控制器）
+PadKeyImeService（Android 服务壳，实现 ImeHostBridge）
+        │
+        ▼
+ImeSessionController（纯 Kotlin 会话编排：PreEditBuffer + 模式路由 + 学习/删后纠错，支持 JVM 端到端单测）
         │
         ├── 中文全拼/双拼 → PinyinEngine.queryAll()
         ├── T9 / 14键 / 18键 → T9PinyinEngine.queryForLayout()
@@ -63,6 +66,9 @@ _uiState: MutableStateFlow<ImeUiState>
 3. **横竖屏配置单一数据源**：UI 与预览统一读 `settings.softProfile(isLandscape)` / `settings.effective*(isLandscape)`；`SoftKeyboardSettingsSlice` 与 `OverlayPanelSettingsSlice` 已彻底移除 13 个历史兼容影子字段（由 `slicesContainNoDeadLegacyShadowFields` 守卫）。
 4. **不要在 `@Composable` 正文直接读 `StateFlow.value`**：会导致 Compose Lint `StateFlowValueCalledInComposition` 报错；请用 `collectAsState()`（窄 Slice）或 `LaunchedEffect(Unit) { flow.collect { ... } }`。
 5. **保持模块门面稳定**：`PinyinEngine` 对 `PinyinDisplayFormatter`、`PinyinExtraRecall`、`PinyinLatticeDecoder`、`PinyinContextPredictor` 保持薄门面转发，由 `pinyinModularFacadesMatchExtractedModules` 守卫。
+6. **单向分层红线**：`data/` 下任何文件不得反向依赖 `ime/` 或 `ui/`，由 `dataLayerNeverDependsOnImeOrUi` 守卫（纯数学模型 `DynamicKeyHitModel` 已迁入 `data/input/`）。
+7. **单文件行数上限红线**：新增及已拆分文件严格 `<= 900` 行，历史大文件登记在只减不增的 `legacyCeilings` 清单中，由 `refactoredFilesRespectLineCeiling` 守卫（当前遗留 20 个）。
+8. **词库缓存显式纪元**：所有词库、二元、LM 与热词重载/变更必须递增 `PinyinLexiconEpoch`，解码器前缀缓存键读取该纪元自动失效。
 
 ---
 
@@ -72,7 +78,7 @@ _uiState: MutableStateFlow<ImeUiState>
 1. `AppPrefsKeys.kt`：添加 / 移除 `KEY_*`
 2. `AppPrefsModels.kt`：更新 `PadKeySettings`（若 IME/Overlay 需要，同步更新对应窄 Slice）
 3. `AppPrefsStorage.kt`：`readSettings` 读取并做默认值/区间 clamp
-4. `AppPrefs.kt`：新增 setter（必须走 `updateSettings { ... }`，确保派生 Slice 同步）
+4. `AppPrefs*.kt`：在对应域模块（Pinyin/Layout/Interaction/Theme/Symbols）新增 setter（必须走 `store.persistAndUpdate` 或 `store.updateSettings`，确保派生 Slice 同步），并在 `AppPrefs.kt` 通过接口委托自动暴露
 5. `AppPrefsSerialization.kt`：同时补全 `exportSettingsJson` + `importSettingsJson`（含 `prefs?.edit()` 落盘）
 6. `ui/Settings*.kt` & `SettingsVisualHub.kt`：只放**一个**主入口，避免多 Tab 重复；同步更新搜索索引 `SETTINGS_SEARCH_INDEX`
 7. 运行 `SettingsAndArchitectureContractTest` 确认序列化与窄 Slice 未漏

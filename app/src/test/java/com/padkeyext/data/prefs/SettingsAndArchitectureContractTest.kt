@@ -254,10 +254,6 @@ class SettingsAndArchitectureContractTest {
     fun refactoredFilesRespectLineCeiling() {
         // Explicit shrinking debt list for legacy files > 900 lines (entries can only shrink, never grow).
         val legacyCeilings = mapOf(
-            "ime/ImeSoftTopBarAndBars.kt" to 2081,
-            "ime/ImeSoftSplitLayouts.kt" to 1696,
-            "ui/overlay/OverlaySymbolPanel.kt" to 1516,
-            "ui/MainActivity.kt" to 1388,
             "ime/ImeSoftFullWidthLayouts.kt" to 1330,
             "data/symbol/CustomLexiconStore.kt" to 1326,
             "data/pinyin/PinyinEngine.kt" to 1316,
@@ -275,7 +271,6 @@ class SettingsAndArchitectureContractTest {
             "data/pinyin/PinyinDictIndex.kt" to 945,
             "ui/overlay/OverlayPanel.kt" to 936,
             "ui/SettingsAppearanceSection.kt" to 934,
-            "data/prefs/AppPrefsLayout.kt" to 935,
             "data/english/EnglishEngine.kt" to 929,
             "ui/SettingsVisualHub.kt" to 920,
             "ime/ImeSoftBodySections.kt" to 915
