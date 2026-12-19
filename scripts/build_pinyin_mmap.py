@@ -380,17 +380,24 @@ def build_dict_binary(entries, curated_abbrs: dict[str, list[str]] | None = None
 
     assert len(packed_entries) < (1 << 24), f"entryCount exceeded 16.7M: {len(packed_entries)}"
 
-    # CKPD v3 5-bit packed code pool + 12-byte (<III) fullKeys & abbrKeys
+    # CKPD v4 5-bit packed code pool + 8-byte (<Q) fullKeys & abbrKeys
     code_pool = bytearray()
     full_key_bin = bytearray()
     for code, e_start, e_count in full_key_records:
         c_bytes = pack_5bit_code(code)
         c_off = len(code_pool)
         code_pool.extend(c_bytes)
-        assert c_off < (1 << 26), f"code_pool overflow: {c_off}"
+        assert c_off < (1 << 24), f"code_pool overflow: {c_off}"
         assert len(code) < 64
-        w0 = (c_off & 0x3FFFFFF) | ((len(code) & 0x3F) << 26)
-        full_key_bin.extend(struct.pack("<III", w0, e_start, e_count))
+        assert e_start < (1 << 21), f"e_start overflow: {e_start}"
+        assert e_count < (1 << 13), f"e_count overflow: {e_count}"
+        packed_fk = (
+            (c_off & 0xFFFFFF)
+            | ((len(code) & 0x3F) << 24)
+            | ((e_start & 0x1FFFFF) << 30)
+            | ((e_count & 0x1FFF) << 51)
+        )
+        full_key_bin.extend(struct.pack("<Q", packed_fk))
 
     curated_abbrs = curated_abbrs or {}
     sorted_abbr_keys = sorted(abbr_map.keys())
@@ -422,10 +429,17 @@ def build_dict_binary(entries, curated_abbrs: dict[str, list[str]] | None = None
         c_bytes = pack_5bit_code(abbr)
         c_off = len(code_pool)
         code_pool.extend(c_bytes)
-        assert c_off < (1 << 26)
-        assert len(abbr) < 64
-        w0 = (c_off & 0x3FFFFFF) | ((len(abbr) & 0x3F) << 26)
-        abbr_key_bin.extend(struct.pack("<III", w0, posting_cursor, len(postings)))
+        assert c_off < (1 << 24)
+        assert len(abbr) < 32
+        assert posting_cursor < (1 << 21)
+        assert len(postings) < (1 << 14)
+        packed_ak = (
+            (c_off & 0xFFFFFF)
+            | ((len(abbr) & 0x1F) << 24)
+            | ((posting_cursor & 0x1FFFFF) << 29)
+            | ((len(postings) & 0x3FFF) << 50)
+        )
+        abbr_key_bin.extend(struct.pack("<Q", packed_ak))
         for e_idx in postings:
             abbr_postings_bin.append(e_idx & 0xFF)
             abbr_postings_bin.append((e_idx >> 8) & 0xFF)
@@ -507,7 +521,7 @@ def build_dict_binary(entries, curated_abbrs: dict[str, list[str]] | None = None
     header = struct.pack(
         "<16I",
         0x44504B43,  # "CKPD"
-        3,           # version 3 (12B fullKey/abbrKey, 23b wOff, weight-sorted abbr buckets)
+        4,           # version 4 (8B fullKey/abbrKey, 23b wOff, weight-sorted abbr buckets)
         len(packed_entries),
         len(sorted_full_keys),
         full_keys_off,
@@ -530,7 +544,7 @@ def build_dict_binary(entries, curated_abbrs: dict[str, list[str]] | None = None
         f.write(body)
 
     print(
-        f"Wrote {DICT_OUT.name} (CKPD v3): {os.path.getsize(DICT_OUT)/1024/1024:.2f} MB "
+        f"Wrote {DICT_OUT.name} (CKPD v4): {os.path.getsize(DICT_OUT)/1024/1024:.2f} MB "
         f"(entries={len(packed_entries)}, fullKeys={len(sorted_full_keys)}, "
         f"abbrKeys={len(sorted_abbr_keys)}, wordPoolChars={cur_char_off}, charToPy={len(c2p_items)})"
     )
@@ -814,12 +828,85 @@ def build_bigram_binary(entries, max_vocab: int = 58_000, max_edges: int = 520_0
     )
 
 
+def repack_v3_to_v4(path: Path = DICT_OUT) -> None:
+    """Losslessly repacks an existing CKPD v3 binary into CKPD v4 (12B -> 8B key tables)."""
+    raw = path.read_bytes()
+    hdr = struct.unpack_from("<16I", raw, 0)
+    magic, version = hdr[0], hdr[1]
+    if magic != 0x44504B43 or version != 3:
+        raise RuntimeError(f"Expected CKPD v3 at {path}, got magic=0x{magic:08X} version={version}")
+    (
+        _, _, total_entries, fk_count, fk_off, entries_off, word_pool_off,
+        code_pool_off, ak_count, ak_off, abbr_postings_off,
+        init_offsets_off, init_postings_off, c2p_count, c2p_off, _
+    ) = hdr
+
+    fk_v4 = bytearray(fk_count * 8)
+    for i in range(fk_count):
+        w0, e_start, e_count = struct.unpack_from("<III", raw, fk_off + i * 12)
+        c_off = w0 & 0x3FFFFFF
+        c_len = (w0 >> 26) & 0x3F
+        assert c_off < (1 << 24), f"fullKey codeOff overflow: {c_off}"
+        assert c_len < (1 << 6), f"fullKey codeLen overflow: {c_len}"
+        assert e_start < (1 << 21), f"fullKey entryStart overflow: {e_start}"
+        assert e_count < (1 << 13), f"fullKey entryCount overflow: {e_count}"
+        packed = c_off | (c_len << 24) | (e_start << 30) | (e_count << 51)
+        struct.pack_into("<Q", fk_v4, i * 8, packed)
+
+    ak_v4 = bytearray(ak_count * 8)
+    for i in range(ak_count):
+        w0, p_start, p_count = struct.unpack_from("<III", raw, ak_off + i * 12)
+        c_off = w0 & 0x3FFFFFF
+        c_len = (w0 >> 26) & 0x3F
+        assert c_off < (1 << 24), f"abbrKey codeOff overflow: {c_off}"
+        assert c_len < (1 << 5), f"abbrKey codeLen overflow: {c_len}"
+        assert p_start < (1 << 21), f"abbrKey postingStart overflow: {p_start}"
+        assert p_count < (1 << 14), f"abbrKey postingCount overflow: {p_count}"
+        packed = c_off | (c_len << 24) | (p_start << 29) | (p_count << 50)
+        struct.pack_into("<Q", ak_v4, i * 8, packed)
+
+    def align4(buf: bytearray) -> None:
+        while len(buf) % 4 != 0:
+            buf.append(0)
+
+    header_size = 64
+    body = bytearray()
+    new_fk_off = header_size + len(body); body.extend(fk_v4); align4(body)
+    new_entries_off = header_size + len(body); body.extend(raw[entries_off:word_pool_off]); align4(body)
+    new_word_pool_off = header_size + len(body); body.extend(raw[word_pool_off:code_pool_off]); align4(body)
+    new_code_pool_off = header_size + len(body); body.extend(raw[code_pool_off:ak_off]); align4(body)
+    new_ak_off = header_size + len(body); body.extend(ak_v4); align4(body)
+    new_abbr_postings_off = header_size + len(body); body.extend(raw[abbr_postings_off:init_offsets_off]); align4(body)
+    new_init_offsets_off = header_size + len(body); body.extend(raw[init_offsets_off:init_postings_off]); align4(body)
+    new_init_postings_off = header_size + len(body); body.extend(raw[init_postings_off:c2p_off]); align4(body)
+    new_c2p_off = header_size + len(body); body.extend(raw[c2p_off:]); align4(body)
+
+    new_header = struct.pack(
+        "<16I",
+        0x44504B43, 4, total_entries, fk_count, new_fk_off, new_entries_off,
+        new_word_pool_off, new_code_pool_off, ak_count, new_ak_off,
+        new_abbr_postings_off, new_init_offsets_off, new_init_postings_off,
+        c2p_count, new_c2p_off, 0,
+    )
+    tmp = path.with_suffix(".bin.tmp")
+    tmp.write_bytes(new_header + body)
+    os.replace(tmp, path)
+    old_mb = len(raw) / (1024 * 1024)
+    new_mb = path.stat().st_size / (1024 * 1024)
+    print(f"Repacked {path.name} CKPD v3 -> v4: {old_mb:.3f} MB -> {new_mb:.3f} MB (saved {old_mb - new_mb:.3f} MB, entries={total_entries})")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--wanxiang-dir", type=Path, default=None)
     parser.add_argument("--tier", choices=["default", "full50"], default="default")
     parser.add_argument("--skip-bigram", action="store_true")
+    parser.add_argument("--repack-v3-to-v4", action="store_true")
     args = parser.parse_args()
+
+    if args.repack_v3_to_v4:
+        repack_v3_to_v4(DICT_OUT)
+        return
 
     ensure_source_backup()
     if args.wanxiang_dir is not None and args.wanxiang_dir.exists():

@@ -63,78 +63,78 @@ object PinyinDictIndex {
         val c2pOff: Int
     ) {
         private val isV3: Boolean = version >= 3
-        private val fkStride: Int = if (isV3) 12 else 8
-        private val akStride: Int = if (isV3) 12 else 8
+        private val fkStride: Int = if (version == 3) 12 else 8
+        private val akStride: Int = if (version == 3) 12 else 8
 
         private fun fkCodeOff(idx: Int): Int {
             val base = fullKeysOff + idx * fkStride
-            return if (isV3) {
-                buf.getInt(base) and 0x3FFFFFF
-            } else {
-                (buf.getLong(base) and 0x1FFFFFL).toInt()
+            return when (version) {
+                3 -> buf.getInt(base) and 0x3FFFFFF
+                4 -> (buf.getLong(base) and 0xFFFFFFL).toInt()
+                else -> (buf.getLong(base) and 0x1FFFFFL).toInt()
             }
         }
 
         private fun fkCodeLen(idx: Int): Int {
             val base = fullKeysOff + idx * fkStride
-            return if (isV3) {
-                (buf.getInt(base) ushr 26) and 0x3F
-            } else {
-                ((buf.getLong(base) ushr 21) and 0x3FL).toInt()
+            return when (version) {
+                3 -> (buf.getInt(base) ushr 26) and 0x3F
+                4 -> ((buf.getLong(base) ushr 24) and 0x3FL).toInt()
+                else -> ((buf.getLong(base) ushr 21) and 0x3FL).toInt()
             }
         }
 
         private fun fkEntryStart(idx: Int): Int {
             val base = fullKeysOff + idx * fkStride
-            return if (isV3) {
-                buf.getInt(base + 4)
-            } else {
-                ((buf.getLong(base) ushr 38) and 0x3FFFFL).toInt()
+            return when (version) {
+                3 -> buf.getInt(base + 4)
+                4 -> ((buf.getLong(base) ushr 30) and 0x1FFFFFL).toInt()
+                else -> ((buf.getLong(base) ushr 38) and 0x3FFFFL).toInt()
             }
         }
 
         private fun fkEntryCount(idx: Int): Int {
             val base = fullKeysOff + idx * fkStride
-            return if (isV3) {
-                buf.getInt(base + 8)
-            } else {
-                ((buf.getLong(base) ushr 27) and 0x7FFL).toInt()
+            return when (version) {
+                3 -> buf.getInt(base + 8)
+                4 -> ((buf.getLong(base) ushr 51) and 0x1FFFL).toInt()
+                else -> ((buf.getLong(base) ushr 27) and 0x7FFL).toInt()
             }
         }
 
         private fun akCodeOff(idx: Int): Int {
             val base = abbrKeysOff + idx * akStride
-            return if (isV3) {
-                buf.getInt(base) and 0x3FFFFFF
-            } else {
-                (buf.getLong(base) and 0x1FFFFFL).toInt()
+            return when (version) {
+                3 -> buf.getInt(base) and 0x3FFFFFF
+                4 -> (buf.getLong(base) and 0xFFFFFFL).toInt()
+                else -> (buf.getLong(base) and 0x1FFFFFL).toInt()
             }
         }
 
         private fun akCodeLen(idx: Int): Int {
             val base = abbrKeysOff + idx * akStride
-            return if (isV3) {
-                (buf.getInt(base) ushr 26) and 0x3F
-            } else {
-                ((buf.getLong(base) ushr 21) and 0xFL).toInt()
+            return when (version) {
+                3 -> (buf.getInt(base) ushr 26) and 0x3F
+                4 -> ((buf.getLong(base) ushr 24) and 0x1FL).toInt()
+                else -> ((buf.getLong(base) ushr 21) and 0xFL).toInt()
             }
         }
 
         private fun akPostingStart(idx: Int): Int {
             val base = abbrKeysOff + idx * akStride
-            return if (isV3) {
-                buf.getInt(base + 4)
-            } else {
-                ((buf.getLong(base) ushr 31) and 0xFFFFFL).toInt()
+            return when (version) {
+                3 -> buf.getInt(base + 4)
+                4 -> ((buf.getLong(base) ushr 29) and 0x1FFFFFL).toInt()
+                else -> ((buf.getLong(base) ushr 31) and 0xFFFFFL).toInt()
             }
         }
 
         private fun akPostingCount(idx: Int): Int {
             val base = abbrKeysOff + idx * akStride
-            return if (isV3) {
-                buf.getInt(base + 8)
-            } else {
-                ((buf.getLong(base) ushr 25) and 0x3FL).toInt()
+            return when (version) {
+                3 -> buf.getInt(base + 8)
+                4 -> ((buf.getLong(base) ushr 50) and 0x3FFFL).toInt()
+                else -> ((buf.getLong(base) ushr 25) and 0x3FL).toInt()
             }
         }
 
@@ -600,7 +600,7 @@ object PinyinDictIndex {
         if (buf.capacity() < 64) return null
         val magic = buf.getInt(0)
         val version = buf.getInt(4)
-        if (magic != MAGIC_CKPD || (version != 2 && version != 3)) return null
+        if (magic != MAGIC_CKPD || version !in 2..4) return null
         return MappedDict(
             buf = buf,
             version = version,

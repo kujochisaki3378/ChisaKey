@@ -30,8 +30,11 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
-      - name: Unit tests & Lint
-        run: ./gradlew testDebugUnitTest lintDebug --console=plain
+      - name: Verify binary assets
+        run: python3 scripts/verify_assets.py
+
+      - name: Unit tests, AndroidTest compile & Lint
+        run: ./gradlew testDebugUnitTest compileDebugAndroidTestKotlin lintDebug --console=plain
 
       - name: Pinyin B0 Regression Gate
         env:
