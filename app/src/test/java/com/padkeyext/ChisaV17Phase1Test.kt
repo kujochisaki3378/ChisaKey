@@ -42,6 +42,13 @@ class ChisaV17Phase1Test {
             ).firstOrNull { it.exists() } ?: error("pinyin_bigram.bin not found")
             PinyinDictIndex.loadFromFileForTest(dictFile)
             PinyinBigramIndex.loadFromFileForTest(bigramFile)
+            val lmFile = listOf(
+                File("src/main/assets/pinyin_lm.bin"),
+                File("app/src/main/assets/pinyin_lm.bin")
+            ).firstOrNull { it.exists() }
+            if (lmFile != null) {
+                com.padkeyext.data.pinyin.PinyinCollocationLm.loadFromFileForTest(lmFile)
+            }
         }
     }
 

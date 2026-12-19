@@ -212,15 +212,17 @@ def load_legacy_source_entries():
     return entries
 
 
-def load_wanxiang_entries(wanxiang_dir: Path):
+def load_wanxiang_entries(wanxiang_dir: Path, tier: str = "default"):
     """
     Loads and merges CC-BY-4.0 Wanxiang tables:
       - `zi.dict.yaml` (all clean BMP single characters, summed across tones)
-      - `jichu.dict.yaml` (full 1.56M phrase table for Bigram mining, filtered for CKPD v3 ~20MB tier)
-      - `diming.dict.yaml` (high-frequency place names)
+      - `jichu.dict.yaml` (full 1.56M phrase table for Bigram mining, filtered by tier)
+      - `diming.dict.yaml` (place names)
       - `cuoyin.dict.yaml` (common mispronunciation phrases)
+      - in `full50` tier: also `duoyin.dict.yaml` (polyphone phrases) and `fangyan.dict.yaml`
     Returns `(dict_entries, all_bigram_entries, curated_abbrs)`.
     """
+    full50 = (tier == "full50")
     merged_all: dict[tuple[str, tuple[str, ...]], int] = {}
 
     def ingest(items: list[tuple[str, list[str], int]], scale: float = 1.0) -> None:
@@ -233,18 +235,27 @@ def load_wanxiang_entries(wanxiang_dir: Path):
     jichu_path = next(wanxiang_dir.rglob("jichu.dict.yaml"), None)
     diming_path = next(wanxiang_dir.rglob("diming.dict.yaml"), None)
     cuoyin_path = next(wanxiang_dir.rglob("cuoyin.dict.yaml"), None)
+    duoyin_path = next(wanxiang_dir.rglob("duoyin.dict.yaml"), None)
+    fangyan_path = next(wanxiang_dir.rglob("fangyan.dict.yaml"), None)
     assert zi_path and jichu_path, f"Missing zi.dict.yaml or jichu.dict.yaml in {wanxiang_dir}"
 
-    print(f"Parsing {zi_path.name}...")
+    print(f"Parsing {zi_path.name} (tier={tier})...")
     ingest(parse_yaml_dict(zi_path), scale=1.0)
     print(f"Parsing {jichu_path.name}...")
     ingest(parse_yaml_dict(jichu_path), scale=1.0)
     if diming_path:
-        print(f"Parsing {diming_path.name}...")
-        ingest([x for x in parse_yaml_dict(diming_path) if x[2] >= 60 and len(x[0]) <= 5], scale=1.0)
+        dm_min = 50 if full50 else 60
+        print(f"Parsing {diming_path.name} (min_wt={dm_min})...")
+        ingest([x for x in parse_yaml_dict(diming_path) if x[2] >= dm_min and len(x[0]) <= 5], scale=1.0)
     if cuoyin_path:
         print(f"Parsing {cuoyin_path.name}...")
         ingest(parse_yaml_dict(cuoyin_path), scale=0.6)
+    if full50 and duoyin_path:
+        print(f"Parsing {duoyin_path.name}...")
+        ingest(parse_yaml_dict(duoyin_path), scale=1.0)
+    if full50 and fangyan_path:
+        print(f"Parsing {fangyan_path.name}...")
+        ingest(parse_yaml_dict(fangyan_path), scale=0.8)
 
     # Blend any missing common 1..2 char legacy entries at low fallback weight so zero regression
     legacy = load_legacy_source_entries()
@@ -256,6 +267,11 @@ def load_wanxiang_entries(wanxiang_dir: Path):
 
     curated_abbrs = load_wanxiang_curated_abbrs(wanxiang_dir)
     curated_words = {w for lst in curated_abbrs.values() for w in lst}
+
+    if full50:
+        min_l2, min_l3, min_l4, min_l56 = 42, 440, 560, 950
+    else:
+        min_l2, min_l3, min_l4, min_l56 = 50, 560, 680, 1200
 
     all_bigram_entries = []
     dict_entries = []
@@ -270,16 +286,16 @@ def load_wanxiang_entries(wanxiang_dir: Path):
         keep = (
             L == 1
             or (word in curated_words)
-            or (L == 2 and weight >= 50)
-            or (L == 3 and weight >= 560)
-            or (L == 4 and weight >= 680)
-            or (L in (5, 6) and weight >= 1200)
+            or (L == 2 and weight >= min_l2)
+            or (L == 3 and weight >= min_l3)
+            or (L == 4 and weight >= min_l4)
+            or (L in (5, 6) and weight >= min_l56)
         )
         if keep:
             dict_entries.append(rec)
 
     print(
-        f"Wanxiang merged: total_for_bigram={len(all_bigram_entries)}, "
+        f"Wanxiang merged ({tier}): total_for_bigram={len(all_bigram_entries)}, "
         f"kept_for_dict={len(dict_entries)}, curated_abbr_keys={len(curated_abbrs)}"
     )
     return dict_entries, all_bigram_entries, curated_abbrs
@@ -801,18 +817,22 @@ def build_bigram_binary(entries, max_vocab: int = 58_000, max_edges: int = 520_0
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--wanxiang-dir", type=Path, default=None)
+    parser.add_argument("--tier", choices=["default", "full50"], default="default")
+    parser.add_argument("--skip-bigram", action="store_true")
     args = parser.parse_args()
 
     ensure_source_backup()
     if args.wanxiang_dir is not None and args.wanxiang_dir.exists():
-        dict_entries, bigram_entries, curated_abbrs = load_wanxiang_entries(args.wanxiang_dir)
+        dict_entries, bigram_entries, curated_abbrs = load_wanxiang_entries(args.wanxiang_dir, tier=args.tier)
         build_dict_binary(dict_entries, curated_abbrs=curated_abbrs)
-        build_bigram_binary(bigram_entries, max_vocab=58_000, max_edges=520_000)
+        if not args.skip_bigram:
+            build_bigram_binary(bigram_entries, max_vocab=58_000, max_edges=520_000)
     else:
         entries = load_legacy_source_entries()
         print(f"Loaded {len(entries)} source entries from {SRC_GZ.name}")
         build_dict_binary(entries)
-        build_bigram_binary(entries)
+        if not args.skip_bigram:
+            build_bigram_binary(entries)
 
 
 if __name__ == "__main__":

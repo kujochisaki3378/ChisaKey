@@ -27,6 +27,13 @@ class PinyinEngineTest {
             if (bigramFile != null) {
                 PinyinBigramIndex.loadFromFileForTest(bigramFile)
             }
+            val lmFile = listOf(
+                File("src/main/assets/pinyin_lm.bin"),
+                File("app/src/main/assets/pinyin_lm.bin")
+            ).firstOrNull { it.exists() }
+            if (lmFile != null) {
+                PinyinCollocationLm.loadFromFileForTest(lmFile)
+            }
         }
     }
 

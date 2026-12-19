@@ -3,6 +3,7 @@ package com.padkeyext.benchmark
 import com.padkeyext.data.pinyin.ExtensionDictManager
 import com.padkeyext.data.pinyin.ImeCandidate
 import com.padkeyext.data.pinyin.PinyinBigramIndex
+import com.padkeyext.data.pinyin.PinyinCollocationLm
 import com.padkeyext.data.pinyin.PinyinDictIndex
 import com.padkeyext.data.pinyin.PinyinEngine
 import com.padkeyext.data.pinyin.PinyinFuzzyCorrector
@@ -67,6 +68,15 @@ class ChisaBenchmarkRunnerTest {
                 "../app/src/main/assets/pinyin_bigram.bin"
             ) ?: error("Cannot locate pinyin_bigram.bin from ${File("").absolutePath}")
             PinyinBigramIndex.loadFromFileForTest(bigramFile)
+
+            val lmFile = firstExisting(
+                "src/main/assets/pinyin_lm.bin",
+                "app/src/main/assets/pinyin_lm.bin",
+                "../app/src/main/assets/pinyin_lm.bin"
+            )
+            if (lmFile != null) {
+                PinyinCollocationLm.loadFromFileForTest(lmFile)
+            }
         }
 
         private fun firstExisting(vararg paths: String): File? =

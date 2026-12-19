@@ -75,6 +75,7 @@ object PinyinEngine {
                 if (it.hasNext()) { it.next(); it.remove() }
             }
         }
+        PinyinLatticeDecoder.invalidatePrefixCache()
     }
 
     fun clearBackspaceDemotion(rawCode: String, word: String) {
@@ -85,6 +86,7 @@ object PinyinEngine {
             }
             sessionDemotedWords.remove(word)
         }
+        PinyinLatticeDecoder.invalidatePrefixCache()
     }
 
     internal fun clearAllDemotionsForTest() {
@@ -92,6 +94,7 @@ object PinyinEngine {
             sessionDemotions.clear()
             sessionDemotedWords.clear()
         }
+        PinyinLatticeDecoder.invalidatePrefixCache()
     }
 
     internal fun demotionPenalty(cleanCode: String, word: String, now: Long): Double {
@@ -170,6 +173,7 @@ object PinyinEngine {
         }
         userWordsByCode = grouped
         customWordsList = customOnly
+        PinyinLatticeDecoder.invalidatePrefixCache()
     }
 
     fun learnedPinyinCodes(): Set<String> = userWordsByCode.keys
@@ -241,6 +245,7 @@ object PinyinEngine {
             if (filtered.isNotEmpty()) mutable[k] = filtered
         }
         userWordsByCode = mutable
+        PinyinLatticeDecoder.invalidatePrefixCache()
         scope.launch(Dispatchers.IO) {
             val dao = database.userWordDao()
             if (cleanCode.isNotEmpty()) {
@@ -667,13 +672,20 @@ object PinyinEngine {
         }
     }
 
+    private fun contextualTransitionBonus(primaryCtx: String, secondaryCtx: String, word: String): Double {
+        val bg = PinyinBigramIndex.contextualBigramBonus(primaryCtx, secondaryCtx, word)
+        if (!PinyinCollocationLm.isLoaded()) return bg
+        val lm = PinyinCollocationLm.transitionBonus(primaryCtx, word, isSentenceEnd = false)
+        return if (lm > 0.0) maxOf(bg, lm) else bg
+    }
+
     private fun recallSingleCharAndAbbrCandidates(q: CandidateQueryContext) {
         // L1 Single-consonant initial lookup inside unified scoring pool (e.g. `s` -> `是`, `d` -> `的`)
         // Ensures exact single-char initials compete fairly on the same log-prob ruler with Bigram context!
         if (q.clean.length == 1 && !PinyinSegmenter.isValidSyllable(q.clean)) {
             PinyinDictIndex.lookupInitialSingleCharsRich(q.clean[0], limit = 120).forEach { dw ->
                 val ctxBg = if (q.contextWord.isNotEmpty()) {
-                    PinyinBigramIndex.contextualBigramBonus(q.contextWord, q.secondaryContextWord, dw.word) * 1.40
+                    contextualTransitionBonus(q.contextWord, q.secondaryContextWord, dw.word) * 1.40
                 } else 0.0
                 val demote = demotionPenalty(q.clean, dw.word, q.now)
                 val sc = dictChunkScore(dw.weight, ctxBg + demote, exactMultiSyllableBonus = false)
@@ -689,7 +701,7 @@ object PinyinEngine {
             PinyinDictIndex.lookupFull("ou").take(40).forEach { dw ->
                 if (dw.word.length == 1) {
                     val ctxBg = if (q.contextWord.isNotEmpty()) {
-                        PinyinBigramIndex.contextualBigramBonus(q.contextWord, q.secondaryContextWord, dw.word) * 1.35
+                        contextualTransitionBonus(q.contextWord, q.secondaryContextWord, dw.word) * 1.35
                     } else 0.0
                     val demote = demotionPenalty(q.clean, dw.word, q.now)
                     val sc = dictChunkScore(dw.weight, -1.35 + ctxBg + demote, exactMultiSyllableBonus = false)
@@ -705,7 +717,7 @@ object PinyinEngine {
                 PinyinDictIndex.lookupAbbr(q.clean).take(48).forEachIndexed { idx, dw ->
                     if (q.isFilteredPersonName(dw.word, dw.weight)) return@forEachIndexed
                     val ctxBg = if (q.contextWord.isNotEmpty()) {
-                        PinyinBigramIndex.contextualBigramBonus(q.contextWord, q.secondaryContextWord, dw.word) * 1.25
+                        contextualTransitionBonus(q.contextWord, q.secondaryContextWord, dw.word) * 1.25
                     } else 0.0
                     val demote = demotionPenalty(q.clean, dw.word, q.now)
                     // Preserve Wanxiang curated abbr rank gently on ties
@@ -721,7 +733,7 @@ object PinyinEngine {
             ExtensionDictManager.lookupAbbr(q.clean).take(16).forEach { (extWord, extWeight) ->
                 if (q.isFilteredPersonName(extWord, extWeight)) return@forEach
                 val ctxBg = if (q.contextWord.isNotEmpty()) {
-                    PinyinBigramIndex.contextualBigramBonus(q.contextWord, q.secondaryContextWord, extWord) * 1.25
+                    contextualTransitionBonus(q.contextWord, q.secondaryContextWord, extWord) * 1.25
                 } else 0.0
                 val demote = demotionPenalty(q.clean, extWord, q.now)
                 val normWt = ExtensionDictManager.normalizedExtWeight(extWord, extWeight)
@@ -736,7 +748,7 @@ object PinyinEngine {
                 if (q.isFilteredPersonName(extWord, extWeight)) return@forEach
                 val demote = demotionPenalty(q.clean, extWord, q.now)
                 val ctxBg = if (q.contextWord.isNotEmpty()) {
-                    PinyinBigramIndex.contextualBigramBonus(q.contextWord, q.secondaryContextWord, extWord) * 1.20
+                    contextualTransitionBonus(q.contextWord, q.secondaryContextWord, extWord) * 1.20
                 } else 0.0
                 val normWt = ExtensionDictManager.normalizedExtWeight(extWord, extWeight)
                 val sc = dictChunkScore(normWt, ctxBg + demote, exactMultiSyllableBonus = false)
@@ -814,7 +826,7 @@ object PinyinEngine {
                             val splitPenalty =
                                 if (isSplitSyllableWord && dw.weight < 15_000) -2.4 else 0.0
                             val ctxBg = if (q.contextWord.isNotEmpty()) {
-                                PinyinBigramIndex.contextualBigramBonus(
+                                contextualTransitionBonus(
                                     q.contextWord, q.secondaryContextWord, dw.word
                                 ) * 1.25
                             } else 0.0
@@ -844,7 +856,7 @@ object PinyinEngine {
                     .forEachIndexed { idx, dw ->
                         val demote = demotionPenalty(q.clean, dw.word, q.now)
                         val ctxBg = if (q.contextWord.isNotEmpty()) {
-                            PinyinBigramIndex.contextualBigramBonus(
+                            contextualTransitionBonus(
                                 q.contextWord, q.secondaryContextWord, dw.word
                             ) * 1.25
                         } else {
@@ -999,7 +1011,7 @@ object PinyinEngine {
                     rawInput = latticeInput,
                     settings = q.settings,
                     now = q.now,
-                    beamWidth = PinyinLatticeDecoder.LATTICE_BEAM_WIDTH,
+                    beamWidth = if (!isMutated) PinyinLatticeDecoder.LATTICE_BEAM_WIDTH else 14,
                     maxResults = if (!isMutated) PinyinLatticeDecoder.LATTICE_MAX_SENTENCE_RESULTS else 3,
                     allowPhraseCalibration = !isMutated,
                     contextWord = q.contextWord,

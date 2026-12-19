@@ -386,6 +386,55 @@ object PinyinBigramIndex {
         return primary to secondary
     }
 
+    internal fun resolveWordId(word: String): Int = mapped?.findWordId(word) ?: -1
+
+    internal fun resolveLastCharId(word: String): Int =
+        if (word.length >= 2) mapped?.findWordId(word[word.length - 1].toString()) ?: -1 else -1
+
+    /**
+     * Fast path for [bigramBonus] using pre-resolved vocabulary IDs inside beam search loops.
+     */
+    internal fun bigramBonusFast(
+        prevWord: String,
+        prevWordId: Int,
+        prevLastCharId: Int,
+        nextWord: String,
+        nextWordId: Int
+    ): Double {
+        if (prevWord.isEmpty() || nextWord.isEmpty()) return 0.0
+        var bonus = 0.0
+        synchronized(userBigramLock) {
+            val userSet = userBigrams[prevWord]
+            if (userSet != null && nextWord in userSet) {
+                bonus = USER_BIGRAM_BONUS
+            }
+        }
+        val m = mapped ?: return bonus
+        if (nextWordId >= 0) {
+            if (prevWordId >= 0) {
+                val q = m.lookupEdgeByte(prevWordId, nextWordId)
+                if (q > 0) {
+                    val staticBonus = (q / 255.0) * MAX_BIGRAM_BONUS
+                    return maxOf(bonus, staticBonus)
+                }
+            }
+            if (prevWord.length >= 2 && prevLastCharId >= 0) {
+                val lastChar = prevWord[prevWord.length - 1]
+                val isFuncTail = lastChar in FUNCTION_CONTEXT_CHARS
+                val skipParticleLeak = !isFuncTail && (nextWord == "得" || nextWord == "地")
+                if (!skipParticleLeak) {
+                    val qBackoff = m.lookupEdgeByte(prevLastCharId, nextWordId)
+                    if (qBackoff > 0) {
+                        val scale = if (isFuncTail) 0.65 else 0.72
+                        val backoffBonus = (qBackoff / 255.0) * (MAX_BIGRAM_BONUS * scale)
+                        return maxOf(bonus, backoffBonus)
+                    }
+                }
+            }
+        }
+        return bonus
+    }
+
     /**
      * Computes a log-probability transition bonus for `(prevWord -> nextWord)`.
      * Falls back to trailing 1-char suffix of `prevWord` when the full `prevWord` has no direct edge.

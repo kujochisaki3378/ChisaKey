@@ -25,6 +25,8 @@ release/
 .DS_Store
 Thumbs.db
 *.log
+__pycache__/
+*.pyc
 
 # Benchmark downloaded raw corpora, ext-dict stress packs & ephemeral run outputs
 benchmark/raw_sources/

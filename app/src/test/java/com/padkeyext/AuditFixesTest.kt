@@ -77,6 +77,14 @@ class AuditFixesTest {
             ).firstOrNull { it.exists() }
                 ?: error("Cannot locate pinyin_bigram.bin from ${File(".").absolutePath}")
             PinyinBigramIndex.loadFromFileForTest(bigramFile)
+
+            val lmFile = listOf(
+                File("src/main/assets/pinyin_lm.bin"),
+                File("app/src/main/assets/pinyin_lm.bin")
+            ).firstOrNull { it.exists() }
+            if (lmFile != null) {
+                com.padkeyext.data.pinyin.PinyinCollocationLm.loadFromFileForTest(lmFile)
+            }
         }
     }
 

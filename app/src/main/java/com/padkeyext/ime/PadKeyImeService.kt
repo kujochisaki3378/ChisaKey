@@ -43,6 +43,7 @@ import com.padkeyext.data.db.ClipEntity
 import com.padkeyext.data.db.SymbolUsageEntity
 import com.padkeyext.data.db.UserWordEntity
 import com.padkeyext.data.english.EnglishDictIndex
+import com.padkeyext.data.pinyin.PinyinCollocationLm
 import com.padkeyext.data.english.EnglishEngine
 import com.padkeyext.data.input.SmartInputHelper
 import com.padkeyext.data.japanese.JapaneseDictIndex
@@ -199,6 +200,7 @@ class PadKeyImeService : InputMethodService() {
         serviceScope.launch {
             PinyinDictIndex.ensureLoaded(applicationContext)
             PinyinBigramIndex.ensureLoaded(applicationContext)
+            PinyinCollocationLm.ensureLoaded(applicationContext)
             EnglishDictIndex.ensureLoaded(applicationContext)
             SymbolAssetsIndex.ensureLoaded(applicationContext)
             // JapaneseDictIndex (~280K entries) is loaded lazily only when user switches to Japanese,
