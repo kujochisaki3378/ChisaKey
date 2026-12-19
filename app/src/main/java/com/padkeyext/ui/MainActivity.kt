@@ -155,8 +155,8 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
     val shellScope = rememberCoroutineScope()
 
     val currentVersionName = remember(context) {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.7.2" }
-            .getOrDefault("1.7.2")
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.8.0" }
+            .getOrDefault("1.8.0")
     }
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateStatusHint by remember { mutableStateOf("") }

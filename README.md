@@ -7,13 +7,13 @@
 **为安卓平板与手机设计的双形态轻量离线输入法**  
 手持触控时「拇指不离舒适区」，连接物理键盘时「智能按需、全程不触屏」
 
-[![Version](https://img.shields.io/badge/version-v1.7.2-F29BB3?style=flat-square)](CHANGELOG.md)
-[![APK Size](https://img.shields.io/badge/APK-~21.8%20MB-3E313B?style=flat-square)](../../releases)
+[![Version](https://img.shields.io/badge/version-v1.8.0-F29BB3?style=flat-square)](CHANGELOG.md)
+[![APK Size](https://img.shields.io/badge/APK-~46.9%20MB-3E313B?style=flat-square)](../../releases)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026--34)-E26D8A?style=flat-square)](#安装与上手)
 [![Offline First](https://img.shields.io/badge/Engine-零%20GC%20mmap%20离线引擎%20·%20无广告-281F26?style=flat-square)](#隐私与权限说明)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
-[核心特性](#核心特性总览) · [平板与手机触控](#1-平板与手机触控拇指不离舒适区) · [外接物理键盘](#2-外接物理键盘智能按需切换) · [离线拼音与化学式](#3-离线拼音引擎双拼与化学式) · [通用导入导出格式](#4-通用词库符号库与输入学习习惯导入导出) · [设置与深度客制化](#5-7-栏零重复设置与实时预览) · [构建与评测](#从源码构建与离线评测) · [下载安装](#安装与上手)
+[核心特性](#核心特性总览) · [平板与手机触控](#1-平板与手机触控拇指不离舒适区) · [外接物理键盘](#2-外接物理键盘智能按需切换) · [离线拼音与横向评测](#3-离线拼音引擎双拼与化学式) · [通用导入导出格式](#4-通用词库符号库与输入学习习惯导入导出) · [设置与深度客制化](#5-9-栏零重复设置与实时预览) · [构建与评测](#从源码构建与离线评测) · [下载安装](#安装与上手)
 
 </div>
 
@@ -21,16 +21,16 @@
 
 ## 核心特性总览
 
-**ChisaKey** 在约 **21.8 MB** 的包体中提供中 / 英 / 日三语离线输入，核心聚焦两类经常被主流输入法忽略的场景：**大屏平板双手触控**与**平板外接一体壳/蓝牙键盘**，同时兼顾手机端高效单手/双手输入。
+**ChisaKey** 在约 **46.9 MB** 的全离线包体中提供中 / 英 / 日三语输入（核心词库与 580 万条搭配语言模型全部零 GC `mmap` 直读），核心聚焦两类经常被主流输入法忽略的场景：**大屏平板双手触控**与**平板外接一体壳/蓝牙键盘**，同时兼顾手机端高效单手/双手输入。
 
 | 模块 | 核心能力 |
 | :--- | :--- |
-| **零 GC `mmap` 离线引擎** | 45 万+ 万象三语离线词库 + 1.73 MB 量化 Bigram + Lattice DAG 统一概率标尺解码；支持双锚点跨虚词上下文联想、纯首字母缩写全召回、防生僻词/符号抢占首位与 Tier-3 扩展词库防污染归一化。 |
-| **双拼与精细容错** | 内置**小鹤 / 自然码 / 微软 / 搜狗**四大双拼方案，支持**显示拼音 / 显示键位**自由切换与逐音节精确光标定位；提供 9 对模糊音单对精细开关、按键自动纠错开关、单字调频学习开关与人名过滤白名单。 |
-| **平板全系分体与触控效率** | **竖屏 / 横屏 10+ 项独立配置**（布局、分体、底部垫高条开关/高度/留白、顶部数字行、拼音顶行、候选微触控板、底行排布）；长按退格删完拼音自动停顿防误删正文；2D 符号触控板与 **Unicode 15.1 1,661 枚 Emoji 11 分组库**；先预览再发送剪贴板。 |
+| **零 GC `mmap` 离线引擎** | **59.2 万条**万象 `full50` 词库（无损 `CKPD v4`）+ **580 万条 `CKLM v2` 离线搭配语言模型** + `1.73 MB` 量化 Bigram + Lattice DAG 统一概率标尺解码；支持分步上屏预览（`PreEditBuffer`）、中英混输品牌置前、盲测 Top-1 **`62.19%`**（P50 `2.39 ms` / P95 `6.25 ms`）。 |
+| **双拼与英文输入增强** | 内置**小鹤 / 自然码 / 微软 / 搜狗**四大双拼方案，支持**显示拼音 / 显示键位**自由切换与逐音节光标定位；英文支持句首自动大写、上滑常用符号（`'`）、`@` 邮箱后缀联想与显式 V 模式；9 对模糊音精细开关。 |
+| **平板全系分体与触控效率** | **竖屏 / 横屏 10+ 项独立配置**（布局、分体、底部垫高条、顶部数字行、拼音顶行、候选微触控板、底行排布）；长按退格删完拼音自动停顿；统一符号组/V 模式 + 右侧拖拽手柄排序 + **Unicode 15.1 1,661 枚 Emoji**。 |
 | **外接物理键盘生态** | 专为键盘一体壳打造的「智能按需切换」；**完整支持实体键盘空闲猜词与删后改选**（`1–9` 选词、`-/=` 翻页、`↑/↓` 切换、`Enter` 上屏）；实体候选条 `80%–150%` 缩放、光标跟随浮条、`Alt+V` / `Alt+S` / `Alt+Q` 快捷键、英文长按 `A–Z` 自定义符号、应用直通屏蔽。 |
-| **学术直输与通用迁移** | `vc` 万能化学式、`u` 拆字音形联查、自定义 V 模式分组；在线扩展词库商店 + 免转换导入 Rime `.dict.yaml` / 搜狗 `.scel` / 搜狗·百度·QQ 短语 / Gboard 词典；**整机 JSON 备份完整覆盖输入学习习惯（学习词 + Bigram 联词 + 符号频次）** 并采用幂等合并。 |
-| **清晰设置与 CI 门禁评测** | **7 栏零重复**设置页，带顶部实时预览、全局快捷搜索、30 秒新手演练场与一键诊断日志；配套 **157 项单元测试**（含 Room 迁移契约校验）、GitHub Actions **B0 回归门禁**与 **2,764 条公开语料盲测 Benchmark**。 |
+| **学术直输与通用迁移** | `vc` 万能化学式、`u` 拆字音形联查、统一自定义 V 模式分组；在线扩展词库商店 + 免转换导入 Rime `.dict.yaml` / 搜狗 `.scel` / 搜狗·百度·QQ 短语 / Gboard 词典；**整机 JSON 备份完整覆盖输入学习习惯** 并采用幂等合并。 |
+| **清晰设置与 CI 门禁评测** | **9 栏零重复**设置页（独立「符号与表情」「软键盘布局」「按键与手势」），带实时预览与演练场；配套 **207 项单元测试**（含 29 项端到端交互状态机与 8 项架构红线）、`androidTest` 冒烟包、资产完整性与 **2,764 条公开语料盲测 Benchmark**。 |
 
 ![为什么安卓平板需要 ChisaKey](docs/images/comparison_card.png)
 
@@ -96,8 +96,18 @@
 ## 3. 离线拼音引擎、双拼与化学式
 
 ### 离线拼音与解码质量
-- **统一概率标尺（Single Ruler）**：内置 45 万+ 万象词库（`mmap` 零 GC 读取）与 1.73 MB 量化 Bigram，统一主词库、用户自学习与扩展词库的概率尺度；内置防生僻词与符号抢占首位机制，纯首字母缩写（如 `wlaq`、`zsm`）同时保证单字与前缀短词召回。
-- **上下文二元联想**：支持双锚点跨虚词上下文预测（跳过「的 / 了 / 吗」等虚词仍能衔接前文主题词），并允许自定义专属下一词联想规则（例如 `呢 → ？`）。
+- **统一概率标尺 + `CKLM v2` 搭配模型**：内置 **59.2 万条**万象 `full50` 词库（无损 `CKPD v4` 零 GC `mmap`）、**580 万条 `CKLM v2` 离线搭配语言模型**（`22.37 MB`）与 `1.73 MB` 量化 Bigram；支持分步上屏预览（`PreEditBuffer`）、防生僻词与符号抢占首位，纯首字母缩写同时保证单字与前缀短词召回。
+- **横向盲测对比（`blind_v1`，2,764 条无泄漏公开语料）**：
+
+| 引擎 / 版本 | 全集 Top-1 | 去模糊音 Top-1 | Top-3 | MRR | CER | P50 / P95 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ChisaKey `v1.7.2` | 55.28% | 55.81% | 67.80% | 0.6247 | 22.69% | 1.38 / 7.31 ms |
+| Rime 雾凇 `rime-ice` | 57.71% | 61.02% | 62.81% | 0.6072 | 20.97% | 1.09 / 2.23 ms |
+| Rime 雾凇 `ice + gram` | 60.75% | 64.23% | 65.85% | 0.6376 | 20.53% | 1.13 / 2.37 ms |
+| Rime 万象 `wx + gram`（满血 C++） | 61.32% | **64.84%** | 66.64% | 0.6439 | 19.59% | 3.15 / 7.29 ms |
+| **ChisaKey `v1.8.0`（`46.9 MB`）** | **62.19%** | 62.36% | **73.44%** | **0.6870** | **18.79%** | **2.39 / 6.25 ms** |
+
+- **上下文二元联想与中英混输**：支持双锚点跨虚词上下文预测与自定义下一词规则；中文模式下 `github` / `android` 等品牌词自动置前为 `GitHub` / `Android`。
 - **四大双拼 & 编码展示可选**：支持小鹤、自然码、微软、搜狗双拼；可在设置中选择候选栏**显示拼音**（如 `dao'ni'ming'ban`）或**显示键位**（如 `dc'ni'mk'bj`），且不干扰规范全拼词频学习。
 - **细粒度容错与学习管理**：
   - 模糊音支持平翘舌 / 前后鼻音 / 声母总开关 + **9 对单对独立开关**；
@@ -112,7 +122,7 @@
 - **`u` 拆字音形联查**：支持部件模糊拼写与 `u部件v读音` 联查（如 `umuvlin` 快速召回林 / 淋 / 霖）
 
 ### 按需扩展专业词库（Tier-3 防污染）
-基础包稳守约 **21.7 MB**，需要专业领域词汇时可在「词库与备份」按需下载或导入：
+基础包稳守约 **46.9 MB**（其中 `10/10` 个 `.bin` 资产总计 `44.84 MB`，零 GC 非压缩直读），需要专业领域词汇时可在「词库与备份」按需下载或导入：
 - 在线扩展包：化学化工、地质地理、医学医药、计算机理工、萌娘百科（动漫 / 声优 / 热词）、游戏综合（含原神 / 星铁）、网络热词等。
 - 本地词库导入：支持直接导入 Rime `.dict.yaml` 与搜狗 `.scel`，并可一键清空本地导入词库。
 - **Tier-3 权重归一化**：专业词库经归一化与多词路径隔离处理，既能准确召回专业名词，也不会把日常高频词挤下首位。
@@ -139,25 +149,27 @@
 
 ---
 
-## 5. 7 栏零重复设置与实时预览
+## 5. 9 栏零重复设置与实时预览
 
-设置页按使用心智划分为 **7 个互不重叠的分类**，所有开关唯一归位、支持顶部全局搜索与实时预览：
+设置页按使用心智划分为 **9 个互不重叠的分类**，所有开关唯一归位、支持顶部全局搜索与实时预览：
 
 ![吸顶实时预览皮肤工坊动图演示](docs/images/demo_theme_custom.gif)
 
 1. **首页**：激活向导、全局设置搜索、30 秒新手演练场、点哪改哪互动键盘、GitHub 更新检查与一键复制诊断日志。
-2. **拼音与候选**：全拼 / 四大双拼与显示模式、模糊音总开关与单对微调、按键自动纠错、单字学习与清空记忆、下一词与自定义联想规则、人名过滤、中英混输 / 云拼音、符号 / Emoji / 化学式联想。
-3. **软键盘与手势**：竖屏 / 横屏独立布局与分体宽度、独立数字行与底行排布、逐键上滑与长按延时（`200–600ms`）、大写锁定策略、退格三段行为、滑移光标、分级与场景细分震动（含 OriginOS 兼容通道）、触控护栏与动态热区校准。
-4. **外观与主题**：吸顶实时预览、8 套官方主题 + 自定义预设、跟随系统日夜自动配对、5 通道 RGB 配色与键帽圆角、工具栏排布、独立拼音顶行、空格极简图形与桌面图标切换。
-5. **外接键盘**：虚拟键盘弹出策略、实体候选条缩放、快捷键 / 热键 / 角落浮条、英文长按 `A–Z` 自定义、应用屏蔽 / 直通列表。
-6. **剪贴板与排版**：顶栏快捷粘贴与验证码胶囊、敏感剪贴板过滤、符号面板微触控布局、智能标点 / 成对括号 / 盘古之白 / 数学运算符空格。
-7. **词库与备份**：在线扩展词库商店、本地 `.dict.yaml` / `.scel` 导入与清理、颜文字 / 符号库 / 自定义 V 模式、自定义词条管理、选择性模块 JSON 导出与无损合并导入。
+2. **输入与候选**：全拼 / 四大双拼与显示模式、模糊音总开关与单对微调、英文自动大写/纠错/联想、按键自动纠错、单字学习与清空记忆、下一词与自定义联想规则、人名过滤、中英混输 / 云拼音、化学式联想。
+3. **软键盘布局**：竖屏 / 横屏独立布局与分体宽度、14/18 键快捷符号栏（条件显隐）、九宫格左右位、微触控板、独立数字行、底部垫高条与底行排布。
+4. **按键与手势**：逐键上滑与长按延时（`200–600ms`）、大写锁定策略、退格三段行为、滑移光标、分级与场景细分震动（含 OriginOS 兼容通道）、触控护栏与动态热区校准。
+5. **符号与表情**：统一符号组与 V 模式管理、右侧拖拽手柄排序、符号直出联想总开关与分组白名单、颜文字与 Emoji 触发词自定义。
+6. **外观与主题**：吸顶实时预览、8 套官方主题 + 自定义预设、跟随系统日夜自动配对、5 通道 RGB 配色与键帽圆角、工具栏排布、独立拼音顶行、空格极简图形与桌面图标切换。
+7. **外接键盘**：虚拟键盘弹出策略、实体候选条缩放、空闲猜词与删后改选开关、快捷键 / 热键 / 角落浮条、英文长按 `A–Z` 自定义、应用屏蔽 / 直通列表。
+8. **剪贴板与排版**：顶栏快捷粘贴与验证码胶囊、敏感剪贴板过滤、符号面板微触控布局、智能标点 / 成对括号 / 盘古之白 / 数学运算符空格。
+9. **词库与备份**：默认折叠的在线扩展词库商店、本地 `.dict.yaml` / `.scel` 导入与清理、自定义词条管理、选择性模块 JSON 导出与无损合并导入。
 
 ---
 
 ## 安装与上手
 
-1. 前往 [**Releases 页面**](../../releases) 下载最新正式签名包 `ChisaKey-v1.7.2-release.apk`（`~21.8 MB`，Android 8.0+）。
+1. 前往 [**Releases 页面**](../../releases) 下载最新正式签名包 `ChisaKey-v1.8.0-release.apk`（`~46.9 MB`，Android 8.0+）。
 2. 打开 **ChisaKey**，按首页指引启用并设为默认输入法，可花 30 秒体验首页「新手演练场」。
 3. **权限提示**：手机与平板触控模式**无需悬浮窗权限**；仅在外接实体键盘并启用「光标跟随悬浮条」时，才需按提示授予悬浮窗权限。
 
@@ -181,8 +193,11 @@ cd ChisaKey
 # 构建 Debug APK（无需签名密钥）
 ./gradlew :app:assembleDebug
 
-# 运行全部 157 项单元测试（直接加载真实 mmap 词库、Bigram 与 Room 迁移契约校验）
+# 运行全部 207 项单元测试（含 29 项交互状态机测试、架构红线与 Room 迁移契约校验）
 ./gradlew :app:testDebugUnitTest
+
+# 校验随包 .bin 资产格式、版本、体积与 mmap 非压缩约束
+py scripts/verify_assets.py
 
 # 运行 Android Lint 检查
 ./gradlew :app:lintDebug
@@ -217,13 +232,13 @@ python scripts/bench.py diff benchmark/results/before.json benchmark/results/cur
 <details>
 <summary>English Summary — Lightweight Dual-Mode Android Tablet &amp; Phone IME</summary>
 
-**ChisaKey** is a lightweight (`~21.7 MB`), offline-first Chinese / English / Japanese Input Method Editor built for **Android tablets (split touch + physical keyboard cases) and phones** (Android 8.0+, API 26–34).
+**ChisaKey** is an offline-first (`~46.9 MB`) Chinese / English / Japanese Input Method Editor built for **Android tablets (split touch + physical keyboard cases) and phones** (Android 8.0+, API 26–34).
 
-- **Zero-GC `mmap` Offline Engine**: 450K+ Wanxiang CN/EN/JP dictionary, 1.73 MB quantized Bigram LM, unified-scale Lattice DAG, dual-anchor context prediction, pure-initial abbreviation recall, deterministic symbol-slot gating, and Tier-3 normalized extension dictionaries (Rime `.dict.yaml` / Sogou `.scel`).
-- **Four Shuangpin Schemes & Exact Caret Alignment**: Xiaohe, Ziranma, Microsoft Pinyin, and Sogou Shuangpin with switchable **Full Pinyin / Raw Key** composing display, exact syllable/key-pair cursor mapping, per-pair fuzzy pinyin toggles (9 pairs), and independent typo-correction / single-char learning toggles.
-- **Zero-Reach Tablet & Phone Ergonomics**: Independent portrait/landscape layouts (26 / 18 / 14-key overlapping split + dual-thumb split T9), continuous Candidate Micro-Trackpad, 2D Symbol Trackpad, bottom cursor rail, `Shift + Backspace` 2D cross-line select-delete, and preview-first clipboard with offline segmentation & URL tracking cleaner.
-- **Smart On-Demand Physical Keyboard Workflow**: Automatically collapses the soft keyboard on the first physical keypress, resizable floating candidate bar (`80%–150%`), cursor-following bar & corner micro-pill, `Alt+V` / `Alt+S` / `Alt+Q` overlays, customizable `0.4s A–Z` symbols, and per-app passthrough list (Moonlight / Termux / password managers).
+- **Zero-GC `mmap` Offline Engine**: 592K Wanxiang `full50` lexicon (`CKPD v4`), **5.8M-entry `CKLM v2` collocation LM** (`22.37 MB`), `1.73 MB` quantized Bigram, Lattice DAG decoder with `PreEditBuffer` staged commits, reaching **62.19% Top-1 / 73.44% Top-3 / 18.79% CER** on `blind_v1` (2,764 cases) at **2.39 ms P50 / 6.25 ms P95** — ahead of full desktop Rime `wx+gram` (61.32%, 3.15 / 7.29 ms).
+- **Four Shuangpin Schemes & Enhanced English**: Xiaohe, Ziranma, Microsoft, and Sogou Shuangpin with **Full Pinyin / Raw Key** display toggle, per-pair fuzzy pinyin toggles (9 pairs), English auto-cap / email completion / flick-up symbols / explicit V-mode, and brand-cased mixed CN/EN promotion (`GitHub`, `Android`).
+- **Zero-Reach Tablet & Phone Ergonomics**: Independent portrait/landscape layouts (26 / 18 / 14-key + dual-thumb split T9), unified symbol/V-mode with drag-handle reorder, continuous Candidate Micro-Trackpad, 2D Symbol Trackpad, `Shift + Backspace` cross-line select-delete, and preview-first clipboard.
+- **Smart On-Demand Physical Keyboard Workflow**: Automatically collapses the soft keyboard on the first physical keypress, resizable floating candidate bar (`80%–150%`), hardware idle prediction & post-delete correction, `Alt+V` / `Alt+S` / `Alt+Q` overlays, customizable `0.4s A–Z` symbols, and per-app passthrough list.
 - **Universal Chemical Formula Mode (`vc`) & `u` Radical Lookup**: Automatic capitalization, subscripts, superscript charges, isotopes, and full reaction equations (`vch2so4` → `H₂SO₄`, `vcso42-` → `SO₄²⁻`, `vc2h2+o2->2h2o` → `2H₂ + O₂ ⟶ 2H₂O`).
-- **7-Tab Zero-Overlap Settings & Reproducible Benchmarks**: Live-preview settings across 7 clean tabs, modular JSON backup, 148 unit tests, and an offline 2,764-case blind pinyin benchmark (`scripts/bench.py`).
+- **9-Tab Zero-Overlap Settings & Guardrails**: Modularized `ImeSessionController` + delegated `AppPrefs`, 207 JVM unit tests (29 end-to-end session tests + 8 architectural contracts), `androidTest` smoke suite, CI asset/benchmark gates, and reproducible `scripts/bench.py` + `scripts/bench_rime.py`.
 
 </details>
