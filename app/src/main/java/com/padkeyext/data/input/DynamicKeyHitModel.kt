@@ -1,4 +1,4 @@
-package com.padkeyext.ime
+package com.padkeyext.data.input
 
 import com.padkeyext.data.prefs.InputLanguage
 import kotlin.math.abs

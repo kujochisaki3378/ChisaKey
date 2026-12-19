@@ -75,7 +75,7 @@ object PinyinEngine {
                 if (it.hasNext()) { it.next(); it.remove() }
             }
         }
-        PinyinLatticeDecoder.invalidatePrefixCache()
+        PinyinLexiconEpoch.bump()
     }
 
     fun clearBackspaceDemotion(rawCode: String, word: String) {
@@ -86,7 +86,7 @@ object PinyinEngine {
             }
             sessionDemotedWords.remove(word)
         }
-        PinyinLatticeDecoder.invalidatePrefixCache()
+        PinyinLexiconEpoch.bump()
     }
 
     internal fun clearAllDemotionsForTest() {
@@ -94,7 +94,7 @@ object PinyinEngine {
             sessionDemotions.clear()
             sessionDemotedWords.clear()
         }
-        PinyinLatticeDecoder.invalidatePrefixCache()
+        PinyinLexiconEpoch.bump()
     }
 
     internal fun demotionPenalty(cleanCode: String, word: String, now: Long): Double {
@@ -173,7 +173,7 @@ object PinyinEngine {
         }
         userWordsByCode = grouped
         customWordsList = customOnly
-        PinyinLatticeDecoder.invalidatePrefixCache()
+        PinyinLexiconEpoch.bump()
     }
 
     fun learnedPinyinCodes(): Set<String> = userWordsByCode.keys
@@ -245,7 +245,7 @@ object PinyinEngine {
             if (filtered.isNotEmpty()) mutable[k] = filtered
         }
         userWordsByCode = mutable
-        PinyinLatticeDecoder.invalidatePrefixCache()
+        PinyinLexiconEpoch.bump()
         scope.launch(Dispatchers.IO) {
             val dao = database.userWordDao()
             if (cleanCode.isNotEmpty()) {

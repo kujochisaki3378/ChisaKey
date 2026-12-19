@@ -545,6 +545,7 @@ object PinyinDictIndex {
                         clearLegacyMaps()
                         baseTotalCount = parsed.totalEntries
                         isLoaded = true
+                        PinyinLexiconEpoch.bump()
                         return parsed.totalEntries
                     }
                 }
@@ -579,6 +580,7 @@ object PinyinDictIndex {
                     hotFullMap = emptyMap()
                     hotAbbrMap = emptyMap()
                     _loadedCount.value = parsed.totalEntries
+                    PinyinLexiconEpoch.bump()
                     return
                 }
             }
@@ -627,6 +629,7 @@ object PinyinDictIndex {
                 clearLegacyMaps()
                 baseTotalCount = parsed.totalEntries
                 isLoaded = true
+                PinyinLexiconEpoch.bump()
                 return parsed.totalEntries
             }
         }
@@ -671,6 +674,7 @@ object PinyinDictIndex {
         }
         baseTotalCount = total
         isLoaded = true
+        PinyinLexiconEpoch.bump()
         return total
     }
 
@@ -772,6 +776,7 @@ object PinyinDictIndex {
             val loaded = loadCachedHotwordsInternal(context)
             richInitialCache.clear()
             _loadedCount.value = baseTotalCount + loaded
+            PinyinLexiconEpoch.bump()
             AppPrefs.setLastHotwordSyncTime(System.currentTimeMillis())
             Log.i(TAG, "Synced $loaded hotwords cleanly")
             Result.success(loaded)

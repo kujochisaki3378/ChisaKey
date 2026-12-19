@@ -86,6 +86,7 @@ object PinyinCollocationLm {
                 try {
                     val buf = mapAssetOrRead(context, ASSET_NAME)
                     mapped = parseMapped(buf)
+                    PinyinLexiconEpoch.bump()
                     val elapsed = System.currentTimeMillis() - startMs
                     val m = mapped
                     if (m != null) {
@@ -104,6 +105,7 @@ object PinyinCollocationLm {
                 val ch = fis.channel
                 val mb = ch.map(FileChannel.MapMode.READ_ONLY, 0, file.length())
                 mapped = parseMapped(mb)
+                PinyinLexiconEpoch.bump()
             }
         }
     }

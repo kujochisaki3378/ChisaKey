@@ -161,6 +161,7 @@ object PinyinBigramIndex {
                 try {
                     val buf = mapAssetOrRead(context, ASSET_NAME)
                     mapped = parseMapped(buf)
+                    PinyinLexiconEpoch.bump()
                     val elapsed = System.currentTimeMillis() - startMs
                     val m = mapped
                     if (m != null) {
@@ -179,6 +180,7 @@ object PinyinBigramIndex {
                 val ch = fis.channel
                 val mb = ch.map(FileChannel.MapMode.READ_ONLY, 0, file.length())
                 mapped = parseMapped(mb)
+                PinyinLexiconEpoch.bump()
             }
         }
     }
@@ -187,6 +189,7 @@ object PinyinBigramIndex {
         synchronized(loadLock) {
             val bytes = input.readBytes()
             mapped = parseMapped(ByteBuffer.wrap(bytes))
+            PinyinLexiconEpoch.bump()
         }
     }
 
@@ -194,6 +197,7 @@ object PinyinBigramIndex {
         synchronized(userBigramLock) {
             userBigrams.clear()
         }
+        PinyinLexiconEpoch.bump()
     }
 
     /** Clears the live session user-bigram memory (the static mmap Bigram table is untouched). */
@@ -201,6 +205,7 @@ object PinyinBigramIndex {
         synchronized(userBigramLock) {
             userBigrams.clear()
         }
+        PinyinLexiconEpoch.bump()
     }
 
     private fun mapAssetOrRead(context: Context, assetName: String): ByteBuffer {
@@ -245,6 +250,7 @@ object PinyinBigramIndex {
                 set.add(e.nextWord)
             }
         }
+        PinyinLexiconEpoch.bump()
     }
 
     /**
@@ -272,6 +278,7 @@ object PinyinBigramIndex {
                 }
             }
         }
+        PinyinLexiconEpoch.bump()
         if (scope != null && database != null) {
             val now = System.currentTimeMillis()
             scope.launch(Dispatchers.IO) {
@@ -312,6 +319,7 @@ object PinyinBigramIndex {
                 }
             }
         }
+        PinyinLexiconEpoch.bump()
         if (scope != null && database != null) {
             val now = System.currentTimeMillis()
             scope.launch(Dispatchers.IO) {

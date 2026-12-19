@@ -228,6 +228,76 @@ class SettingsAndArchitectureContractTest {
         )
     }
 
+    @Test
+    fun dataLayerNeverDependsOnImeOrUi() {
+        val dataDir = resolveProjectFile("src/main/java/com/padkeyext/data")
+        val violations = mutableListOf<String>()
+        dataDir.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .forEach { file ->
+                file.readLines(Charsets.UTF_8).forEachIndexed { idx, line ->
+                    val trimmed = line.trim()
+                    if (trimmed.startsWith("import com.padkeyext.ime.") ||
+                        trimmed.startsWith("import com.padkeyext.ui.")
+                    ) {
+                        violations.add("${file.name}:${idx + 1} -> $trimmed")
+                    }
+                }
+            }
+        assertTrue(
+            "Unidirectional layering violation (data/* must not import ime/* or ui/*): $violations",
+            violations.isEmpty()
+        )
+    }
+
+    @Test
+    fun refactoredFilesRespectLineCeiling() {
+        // Explicit shrinking debt list for legacy files > 900 lines (entries can only shrink, never grow).
+        val legacyCeilings = mapOf(
+            "ime/ImeSoftTopBarAndBars.kt" to 2081,
+            "ime/ImeSoftSplitLayouts.kt" to 1696,
+            "ui/overlay/OverlaySymbolPanel.kt" to 1516,
+            "ui/MainActivity.kt" to 1388,
+            "ime/ImeSoftFullWidthLayouts.kt" to 1330,
+            "data/symbol/CustomLexiconStore.kt" to 1326,
+            "data/pinyin/PinyinEngine.kt" to 1316,
+            "ime/ImeCandidateBar.kt" to 1310,
+            "ui/SettingsLivePreview.kt" to 1245,
+            "ime/PadKeyImeService.kt" to 1224,
+            "ime/ImeSoftGestureEditController.kt" to 1159,
+            "ui/SettingsSoftKeyboardSections.kt" to 1132,
+            "ui/SettingsLexiconSection.kt" to 1054,
+            "ime/ImeSoftKeyboard.kt" to 1046,
+            "ime/ImeHardwareKeyboardRouter.kt" to 1032,
+            "ui/overlay/OverlayClipboardPanel.kt" to 1028,
+            "data/symbol/SymbolRepository.kt" to 1009,
+            "data/prefs/AppPrefsSerialization.kt" to 953,
+            "data/pinyin/PinyinDictIndex.kt" to 945,
+            "ui/overlay/OverlayPanel.kt" to 936,
+            "ui/SettingsAppearanceSection.kt" to 934,
+            "data/prefs/AppPrefsLayout.kt" to 935,
+            "data/english/EnglishEngine.kt" to 929,
+            "ui/SettingsVisualHub.kt" to 920,
+            "ime/ImeSoftBodySections.kt" to 915
+        )
+        val rootDir = resolveProjectFile("src/main/java/com/padkeyext")
+        val violations = mutableListOf<String>()
+        rootDir.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .forEach { file ->
+                val rel = file.relativeTo(rootDir).path.replace('\\', '/')
+                val lines = file.readLines(Charsets.UTF_8).size
+                val ceiling = legacyCeilings[rel] ?: 900
+                if (lines > ceiling) {
+                    violations.add("$rel ($lines lines > ceiling $ceiling)")
+                }
+            }
+        assertTrue(
+            "File line ceiling exceeded (split into focused modules): $violations",
+            violations.isEmpty()
+        )
+    }
+
     private fun resolveProjectFile(appRelativePath: String): File {
         val direct = File(appRelativePath)
         if (direct.exists()) return direct

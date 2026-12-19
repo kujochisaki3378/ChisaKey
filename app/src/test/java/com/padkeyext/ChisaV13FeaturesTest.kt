@@ -3,9 +3,9 @@ package com.padkeyext
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.InputLanguage
 import com.padkeyext.data.prefs.PadKeySettings
-import com.padkeyext.ime.DynamicKeyHitModel
-import com.padkeyext.ime.KeyHitBounds
-import com.padkeyext.ime.LearnedKeyOffset
+import com.padkeyext.data.input.DynamicKeyHitModel
+import com.padkeyext.data.input.KeyHitBounds
+import com.padkeyext.data.input.LearnedKeyOffset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull

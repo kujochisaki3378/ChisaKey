@@ -143,16 +143,26 @@ class PadKeyImeService : InputMethodService() {
     @Volatile
     internal var radicalDictLoading = false
 
-    internal var pendingPhraseCode = ""
-    internal var preEditBuffer = com.padkeyext.data.pinyin.PreEditBuffer()
+    internal lateinit var session: ImeSessionController
 
-    internal var pendingPhraseWord = ""
-
-    internal var lastCommittedPinyinCode = ""
-
-    internal var lastCommittedWord = ""
-
-    internal var lastCommittedAtMs = 0L
+    internal var pendingPhraseCode: String
+        get() = session.pendingPhraseCode
+        set(value) { session.pendingPhraseCode = value }
+    internal var preEditBuffer: com.padkeyext.data.pinyin.PreEditBuffer
+        get() = session.preEditBuffer
+        set(value) { session.preEditBuffer = value }
+    internal var pendingPhraseWord: String
+        get() = session.pendingPhraseWord
+        set(value) { session.pendingPhraseWord = value }
+    internal var lastCommittedPinyinCode: String
+        get() = session.lastCommittedPinyinCode
+        set(value) { session.lastCommittedPinyinCode = value }
+    internal var lastCommittedWord: String
+        get() = session.lastCommittedWord
+        set(value) { session.lastCommittedWord = value }
+    internal var lastCommittedAtMs: Long
+        get() = session.lastCommittedAtMs
+        set(value) { session.lastCommittedAtMs = value }
 
     internal var returnTo123AfterOverlay = false
 
@@ -184,6 +194,7 @@ class PadKeyImeService : InputMethodService() {
         hwRouter = ImeHardwareKeyboardRouter(this)
         softGesture = ImeSoftGestureEditController(this)
         inlineLexicon = ImeInlineLexiconController(this)
+        session = ImeSessionController(_uiState, createHostBridge())
 
         try {
             inputManager.registerInputDeviceListener(hwRouter.inputDeviceListener, mainHandler)
@@ -763,180 +774,73 @@ class PadKeyImeService : InputMethodService() {
         return handled ?: super.onKeyUp(keyCode, event)
     }
 
-    internal fun updateComposing(
-        raw: String,
-        cursorPos: Int = raw.length,
-        lockedT9Syllables: List<String>? = null
-    ) {
-        val currentState = _uiState.value
-        val wasIdle = currentState.composingRaw.isEmpty()
-        val settings = AppPrefs.settings.value
-        val lang = currentState.inputLanguage
-        val incomingLocks = lockedT9Syllables ?: currentState.t9LockedSyllables
+    private fun createHostBridge(): ImeHostBridge = object : ImeHostBridge {
+        override fun readTextBeforeCursor(maxChars: Int): CharSequence? =
+            this@PadKeyImeService.readContextBeforeCursor(maxChars)
 
-        val candidates: List<ImeCandidate>
-        val displayText: String
-        val correctedHint: String
-        var zhCloudQuery = ""
-        var jaCloudQuery = ""
-        var t9Options: List<String> = emptyList()
-        var effectiveLockedT9List: List<String> = emptyList()
+        override fun deleteSurroundingText(beforeLength: Int, afterLength: Int) {
+            currentInputConnection?.deleteSurroundingText(beforeLength, afterLength)
+        }
 
-        when (lang) {
-            InputLanguage.CHINESE -> {
-                if (raw.length >= 2 && raw.startsWith("u") && RadicalDictIndex.loadedCount.value == 0) {
-                    ensureRadicalDictLoadedAsync(refreshComposing = true, refreshSymbols = false)
-                }
-                val ctxBefore = if (!currentState.isNoLearningField) {
-                    preEditBuffer.buildQueryContext(readContextBeforeCursor())
-                } else null
-                val activeLayout = settings.effectiveChineseKeyLayout(isCurrentlyLandscape())
-                val isT9Input = raw.isNotEmpty() && raw[0] in '2'..'9'
-                val isCompactAlphaLayout = currentState.showSoftKeyboard &&
-                    (activeLayout == ChineseKeyLayout.COMPACT_14 || activeLayout == ChineseKeyLayout.COMPACT_18) &&
-                    raw.isNotEmpty() &&
-                    !raw.startsWith("u") &&
-                    !raw.startsWith("v", ignoreCase = true) &&
-                    !PinyinEngine.isUrlOrEmailRaw(raw)
-                if (isT9Input || isCompactAlphaLayout) {
-                    val targetLayout = if (isT9Input) ChineseKeyLayout.T9_9 else activeLayout
-                    val t9Res = T9PinyinEngine.queryForLayout(
-                        rawKeys = raw,
-                        layout = targetLayout,
-                        lockedSyllables = incomingLocks,
-                        settings = settings,
-                        contextBeforeCursor = ctxBefore
-                    )
-                    candidates = t9Res.candidates
-                    displayText = t9Res.displayPinyin
-                    correctedHint = ""
-                    t9Options = t9Res.syllableOptions
-                    effectiveLockedT9List = t9Res.lockedSyllables
-                    zhCloudQuery = t9Res.bestPinyin.replace("'", "")
-                } else {
-                    val res = PinyinEngine.queryAll(
-                        rawInput = raw,
-                        symbolUsage = inlineLexicon.cachedSymbolUsage,
-                        settings = settings,
-                        contextBeforeCursor = ctxBefore
-                    )
-                    val baseList = res.candidates
-                    candidates = if (settings.enableMixedCnEnInput &&
-                        raw.length >= 2 &&
-                        raw.all { it in 'a'..'z' || it in 'A'..'Z' } &&
-                        !raw.startsWith("u", ignoreCase = true) &&
-                        !raw.startsWith("v", ignoreCase = true)
-                    ) {
-                        val brandWord = SmartInputHelper.resolveMixedBrandCasing(raw)
-                        val exactEn: ImeCandidate? = if (brandWord != null) {
-                            ImeCandidate(text = brandWord, commitText = brandWord, consumedLength = raw.length)
-                        } else if (raw.length >= 3 && EnglishDictIndex.isExactWord(raw)) {
-                            ImeCandidate(text = raw, commitText = raw, consumedLength = raw.length)
-                        } else null
-                        if (exactEn != null && baseList.none { it.commitText.equals(exactEn.commitText, ignoreCase = true) }) {
-                            val merged = baseList.toMutableList()
-                            val insertAt = if (merged.isNotEmpty()) 1 else 0
-                            merged.add(insertAt, exactEn)
-                            merged
-                        } else {
-                            baseList
-                        }
-                    } else {
-                        baseList
-                    }
-                    displayText = res.displayInfo.displayText
-                    correctedHint = res.displayInfo.correctedHint
-                    zhCloudQuery = res.cloudQuery
-                }
-            }
-            InputLanguage.ENGLISH -> {
-                if (currentState.explicitVMode && raw.startsWith("v", ignoreCase = true)) {
-                    val vRes = VModeEngine.query(raw, inlineLexicon.cachedSymbolUsage)
-                    candidates = vRes.candidates
-                    displayText = vRes.displayInfo.displayText
-                    correctedHint = vRes.displayInfo.correctedHint
-                } else if (ChemFormulaEngine.isChemModeRaw(raw) && raw.length >= 3) {
-                    val chemList = ChemFormulaEngine.query(raw)
-                    val enRes = EnglishEngine.queryAll(raw, settings.enableEnglishAutoCorrect)
-                    val merged = ArrayList<ImeCandidate>(chemList.size + enRes.candidates.size)
-                    val seenText = HashSet<String>()
-                    chemList.forEach { if (seenText.add(it.text)) merged.add(it) }
-                    enRes.candidates.forEach { if (seenText.add(it.text)) merged.add(it) }
-                    candidates = merged
-                    displayText = raw
-                    correctedHint = ""
-                } else {
-                    val res = EnglishEngine.queryAll(raw, settings.enableEnglishAutoCorrect)
-                    candidates = res.candidates
-                    displayText = res.displayInfo.displayText
-                    correctedHint = res.displayInfo.correctedHint
-                }
-            }
-            InputLanguage.JAPANESE -> {
-                if (JapaneseDictIndex.loadedCount.value == 0) {
-                    serviceScope.launch {
-                        JapaneseDictIndex.ensureLoaded(applicationContext)
-                        mainHandler.post {
-                            val latest = _uiState.value
-                            if (latest.inputLanguage == InputLanguage.JAPANESE && latest.composingRaw == raw) {
-                                updateComposing(latest.composingRaw, latest.composingCursor)
-                            }
-                        }
+        override fun sendSoftBackspace() = sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+
+        override fun commitDirectText(text: String, applySmartRules: Boolean) =
+            softGesture.commitDirectText(text, applySmartRules)
+
+        override fun commitDirectSymbolOrPair(symbol: String) =
+            softGesture.commitDirectSymbolOrPair(symbol)
+
+        override fun markClipboardPasteUndoable(text: String) =
+            clipboard.markClipboardPasteUndoable(text)
+
+        override fun onEnglishAutoSpaceCommitted(uptimeMs: Long) {
+            softGesture.lastEnglishAutoSpaceAtMs = uptimeMs
+        }
+
+        override fun recordEnglishAutoCorrect(raw: String, committed: String, uptimeMs: Long) {
+            softGesture.lastEnglishAutoCorrectRaw = raw
+            softGesture.lastEnglishAutoCorrectCommitted = committed
+            softGesture.lastEnglishAutoCorrectAtMs = if (raw.isEmpty()) 0L else uptimeMs
+        }
+
+        override fun isLandscape(): Boolean = isCurrentlyLandscape()
+
+        override fun isEnglishPreferredEditor(): Boolean =
+            isEnglishPreferredField(currentInputEditorInfo)
+
+        override fun requestCursorTracking(enabled: Boolean) =
+            this@PadKeyImeService.requestCursorTracking(enabled)
+
+        override fun syncFloatingImeBar() = inlineLexicon.syncFloatingImeBar()
+
+        override fun onIdleSuggestionsReset() {
+            hwRouter.idleSuggestionNavigated = false
+        }
+
+        override fun refreshEnglishAutoCap() = this@PadKeyImeService.refreshEnglishAutoCap()
+
+        override fun ensureRadicalDictLoadedAsync(refreshComposing: Boolean, refreshSymbols: Boolean) =
+            this@PadKeyImeService.ensureRadicalDictLoadedAsync(refreshComposing, refreshSymbols)
+
+        override fun ensureJapaneseDictLoadedAsync(raw: String, cursorPos: Int) {
+            serviceScope.launch {
+                JapaneseDictIndex.ensureLoaded(applicationContext)
+                mainHandler.post {
+                    val latest = _uiState.value
+                    if (latest.inputLanguage == InputLanguage.JAPANESE && latest.composingRaw == raw) {
+                        updateComposing(latest.composingRaw, latest.composingCursor)
                     }
                 }
-                val res = JapaneseEngine.queryAll(raw)
-                candidates = res.candidates
-                displayText = res.displayInfo.displayText
-                correctedHint = res.displayInfo.correctedHint
-                jaCloudQuery = res.cloudQuery
             }
         }
 
-        _uiState.update {
-            it.copy(
-                composingRaw = raw,
-                composingDisplay = displayText,
-                composingHint = correctedHint,
-                composingCursor = cursorPos.coerceIn(0, raw.length),
-                preEditCommittedText = preEditBuffer.committedText,
-                candidates = candidates,
-                candidateStripMode = CandidateStripMode.COMPOSING,
-                t9SyllableOptions = t9Options,
-                t9LockedSyllable = effectiveLockedT9List.firstOrNull(),
-                t9LockedSyllables = effectiveLockedT9List,
-                selectedCandidateIndex = 0,
-                pageIndex = 0,
-                isIdleExpanded = false
-            )
-        }
-        if (wasIdle && raw.isNotEmpty()) {
-            requestCursorTracking(true)
-        }
-        inlineLexicon.syncFloatingImeBar()
-
-        cloudJob?.cancel()
-        val shouldFetchZh = lang == InputLanguage.CHINESE &&
-            settings.enableCloudPinyin &&
-            !currentState.isNoLearningField &&
-            zhCloudQuery.isNotEmpty() &&
-            !raw.startsWith("u") &&
-            !raw.startsWith("v", ignoreCase = true) &&
-            !PinyinEngine.isUrlOrEmailRaw(raw) &&
-            raw.length >= 4 &&
-            !isEnglishPreferredField(currentInputEditorInfo)
-        val shouldFetchJa = lang == InputLanguage.JAPANESE &&
-            settings.enableCloudPinyin &&
-            !currentState.isNoLearningField &&
-            jaCloudQuery.length >= 3 &&
-            !isEnglishPreferredField(currentInputEditorInfo)
-
-        if (shouldFetchZh || shouldFetchJa) {
+        override fun scheduleCloudQuery(lang: InputLanguage, raw: String, query: String) {
             cloudJob = serviceScope.launch {
                 delay(130L)
-                val cloudWords = if (shouldFetchJa) {
-                    CloudPinyinClient.fetchJapaneseCandidates(jaCloudQuery)
+                val cloudWords = if (lang == InputLanguage.JAPANESE) {
+                    CloudPinyinClient.fetchJapaneseCandidates(query)
                 } else {
-                    CloudPinyinClient.fetchCandidates(zhCloudQuery)
+                    CloudPinyinClient.fetchCandidates(query)
                 }
                 val topCloud = cloudWords.firstOrNull() ?: return@launch
                 mainHandler.post {
@@ -953,41 +857,42 @@ class PadKeyImeService : InputMethodService() {
                         )
                         val updated = ArrayList<ImeCandidate>(current.candidates.size + 1).apply {
                             addAll(current.candidates)
-                            val insertIdx = if (isNotEmpty()) 1 else 0
-                            add(insertIdx, cloudCandidate)
+                            add(if (isNotEmpty()) 1 else 0, cloudCandidate)
                         }
                         _uiState.update { it.copy(candidates = updated) }
                     }
                 }
             }
         }
+
+        override fun cancelCloudQuery() {
+            cloudJob?.cancel()
+        }
+
+        override fun recordChineseWordCommit(code: String, word: String) =
+            PinyinEngine.recordSelectionAsync(code, word, serviceScope, database)
+
+        override fun recordChineseBigramCommit(prev: String, next: String) =
+            PinyinBigramIndex.recordUserBigram(prev, next, serviceScope, database)
+
+        override fun recordEnglishWordCommit(word: String, prevEnglishWord: String) =
+            EnglishEngine.recordSelectionAsync(word, prevEnglishWord, serviceScope, database)
+
+        override fun recordSymbolUsage(symbol: String) = inlineLexicon.recordSymbolUsageAsync(symbol)
+
+        override fun symbolUsageSnapshot(): Map<String, SymbolUsageEntity> =
+            inlineLexicon.cachedSymbolUsage
+
+        override fun uptimeMs(): Long = SystemClock.uptimeMillis()
     }
 
-    internal fun resetComposingOnly() {
-        cloudJob?.cancel()
-        pendingPhraseCode = ""
-        pendingPhraseWord = ""
-        preEditBuffer.clear()
-        _uiState.update {
-            it.copy(
-                composingRaw = "",
-                composingDisplay = "",
-                composingHint = "",
-                composingCursor = 0,
-                composingSwipeDeleteCount = 0,
-                preEditCommittedText = "",
-                candidates = emptyList(),
-                candidateStripMode = CandidateStripMode.COMPOSING,
-                t9SyllableOptions = emptyList(),
-                t9LockedSyllable = null,
-                t9LockedSyllables = emptyList(),
-                selectedCandidateIndex = 0,
-                pageIndex = 0,
-                explicitVMode = false
-            )
-        }
-        inlineLexicon.syncFloatingImeBar()
-    }
+    internal fun updateComposing(
+        raw: String,
+        cursorPos: Int = raw.length,
+        lockedT9Syllables: List<String>? = null
+    ) = session.updateComposing(raw, cursorPos, lockedT9Syllables)
+
+    internal fun resetComposingOnly() = session.resetComposingOnly()
 
     internal fun resolveEnglishAutoCapMode(
         info: EditorInfo?,
@@ -1060,470 +965,24 @@ class PadKeyImeService : InputMethodService() {
         }
     }
 
-    internal fun clearIdleSuggestions() {
-        hwRouter.idleSuggestionNavigated = false
-        val st = _uiState.value
-        if (st.composingRaw.isEmpty() && st.candidates.isNotEmpty()) {
-            _uiState.update {
-                it.copy(
-                    candidates = emptyList(),
-                    candidateStripMode = CandidateStripMode.COMPOSING,
-                    selectedCandidateIndex = 0,
-                    pageIndex = 0
-                )
-            }
-            inlineLexicon.syncFloatingImeBar()
-        }
-    }
+    internal fun clearIdleSuggestions() = session.clearIdleSuggestions()
 
-    internal fun showNextWordPredictions(contextText: CharSequence?) {
-        val st = _uiState.value
-        val settings = AppPrefs.settings.value
-        if (!settings.effectiveNextWordPrediction(isSoft = st.showSoftKeyboard) ||
-            st.isNoLearningField ||
-            st.composingRaw.isNotEmpty()
-        ) {
-            return
-        }
-        val preds: List<ImeCandidate> = when (st.inputLanguage) {
-            InputLanguage.CHINESE -> {
-                val customWords = AppPrefs.resolveCustomNextWordCandidates(contextText, settings.customNextWordRules)
-                val enginePreds = PinyinEngine.queryNextWordPredictions(contextText, limit = 14)
-                if (customWords.isEmpty()) {
-                    enginePreds
-                } else {
-                    val seen = HashSet<String>(customWords.size + enginePreds.size)
-                    buildList {
-                        for (w in customWords) {
-                            if (seen.add(w)) {
-                                add(ImeCandidate(text = w, commitText = w, consumedLength = 0))
-                            }
-                        }
-                        for (c in enginePreds) {
-                            if (seen.add(c.commitText)) {
-                                add(c)
-                            }
-                        }
-                    }.take(16)
-                }
-            }
-            InputLanguage.ENGLISH -> {
-                if (!settings.enableEnglishPrediction || isEnglishPreferredField(currentInputEditorInfo)) {
-                    emptyList()
-                } else {
-                    EnglishEngine.queryNextWordPredictions(contextText, limit = 10)
-                }
-            }
-            InputLanguage.JAPANESE -> emptyList()
-        }
-        if (preds.isNotEmpty()) {
-            hwRouter.idleSuggestionNavigated = false
-            _uiState.update {
-                it.copy(
-                    candidates = preds,
-                    candidateStripMode = CandidateStripMode.PREDICTION,
-                    selectedCandidateIndex = 0,
-                    pageIndex = 0
-                )
-            }
-            inlineLexicon.syncFloatingImeBar()
-        }
-    }
+    internal fun showNextWordPredictions(contextText: CharSequence?) =
+        session.showNextWordPredictions(contextText)
 
-    /**
-     * Handles idle Chinese backspace for both soft and hardware keyboards.
-     * Returns `true` if this method already performed the text deletion directly (e.g., Scheme A
-     * single-initial restore or RESTORE_PINYIN whole-word undo), so hardware `hwRouter.onKeyDown` should
-     * consume `KEYCODE_DEL` instead of deleting a second time.
-     */
+    internal fun prepareIdleBackspaceCorrection(sendSoftDel: Boolean): Boolean =
+        session.prepareIdleBackspaceCorrection(sendSoftDel)
 
-    internal fun prepareIdleBackspaceCorrection(sendSoftDel: Boolean): Boolean {
-        val st = _uiState.value
-        val settings = AppPrefs.settings.value
-        val delMode = settings.effectivePostDeleteMode(isSoft = sendSoftDel)
-        val before = if (!st.isNoLearningField) readContextBeforeCursor(16) else null
-        val now = System.currentTimeMillis()
-        val isDeletingRecentCommit = lastCommittedWord.isNotEmpty() &&
-            (now - lastCommittedAtMs) <= 8_000L &&
-            before != null &&
-            before.endsWith(lastCommittedWord)
+    internal fun handleBackspaceInPreEdit(cursor: Int, raw: String): Boolean =
+        session.handleBackspaceInPreEdit(cursor, raw)
 
-        if (isDeletingRecentCommit) {
-            PinyinEngine.recordBackspaceDemotion(lastCommittedPinyinCode, lastCommittedWord, now)
-        }
+    internal fun commitRawComposing() = session.commitRawComposing()
 
-        if (delMode == PostDeleteMode.OFF) {
-            if (sendSoftDel) sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
-            clearIdleSuggestions()
-            return sendSoftDel
-        }
+    internal fun commitCandidateAt(index: Int, trailingPunct: String? = null) =
+        session.commitCandidateAt(index, trailingPunct)
 
-        // Scheme A (RESTORE_PINYIN only): If user accidentally committed a single Chinese char from a
-        // 1-letter initial (e.g. typed `l` and picked `乐`, actually wanted `lai`), restore `l` directly
-        // into composingRaw. Under CANDIDATES_ONLY mode, delete normally and show initial+homophone candidates!
-        if (delMode == PostDeleteMode.RESTORE_PINYIN &&
-            isDeletingRecentCommit &&
-            lastCommittedWord.length == 1 &&
-            lastCommittedPinyinCode.length == 1 &&
-            lastCommittedPinyinCode[0] in 'a'..'z' &&
-            (now - lastCommittedAtMs) <= 4_500L &&
-            st.inputLanguage == InputLanguage.CHINESE &&
-            !st.isNoLearningField
-        ) {
-            val restoreInitial = lastCommittedPinyinCode
-            lastCommittedWord = ""
-            lastCommittedPinyinCode = ""
-            lastCommittedAtMs = 0L
-            currentInputConnection?.deleteSurroundingText(1, 0)
-            updateComposing(restoreInitial, restoreInitial.length)
-            return true
-        }
-
-        // Explicit RESTORE_PINYIN mode: within 3.5s of committing a multi-char Chinese word,
-        // undo the whole word back into composingRaw with the rejected word demoted.
-        if (delMode == PostDeleteMode.RESTORE_PINYIN &&
-            isDeletingRecentCommit &&
-            lastCommittedWord.length >= 2 &&
-            lastCommittedPinyinCode.isNotEmpty() &&
-            (now - lastCommittedAtMs) <= 3_500L &&
-            st.inputLanguage == InputLanguage.CHINESE &&
-            !st.isNoLearningField
-        ) {
-            val restoreCode = lastCommittedPinyinCode
-            val wordLen = lastCommittedWord.length
-            lastCommittedWord = ""
-            lastCommittedPinyinCode = ""
-            lastCommittedAtMs = 0L
-            currentInputConnection?.deleteSurroundingText(wordLen, 0)
-            updateComposing(restoreCode, restoreCode.length)
-            return true
-        }
-
-        if (sendSoftDel) {
-            sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
-        }
-
-        if (st.inputLanguage != InputLanguage.CHINESE ||
-            st.isNoLearningField ||
-            before.isNullOrEmpty()
-        ) {
-            clearIdleSuggestions()
-            return sendSoftDel
-        }
-        val deletedChar = before[before.length - 1]
-        val isCjk = deletedChar.code in 0x4E00..0x9FFF || deletedChar.code in 0x3400..0x4DBF
-        if (!isCjk) {
-            clearIdleSuggestions()
-            return sendSoftDel
-        }
-        val ctxBeforeDeleted = before.subSequence(0, before.length - 1)
-        val corrections = PinyinEngine.queryPostDeleteCorrections(
-            deletedChar = deletedChar,
-            textBeforeCursor = ctxBeforeDeleted,
-            limit = 18,
-            recentWord = if (isDeletingRecentCommit) lastCommittedWord else "",
-            recentPinyinCode = if (isDeletingRecentCommit) lastCommittedPinyinCode else "",
-            settings = settings
-        )
-        if (corrections.isNotEmpty()) {
-            hwRouter.idleSuggestionNavigated = false
-            _uiState.update {
-                it.copy(
-                    candidates = corrections,
-                    candidateStripMode = CandidateStripMode.DELETE_CORRECTION,
-                    selectedCandidateIndex = 0,
-                    pageIndex = 0
-                )
-            }
-            inlineLexicon.syncFloatingImeBar()
-        } else {
-            clearIdleSuggestions()
-        }
-        return sendSoftDel
-    }
-
-    /**
-     * Handles Backspace when segmented pre-edit text (e.g. `自动` in `自动da'xiao'xie`) is staged:
-     * - Cursor at 0, or deleting the final remaining pinyin char, pops the last staged segment
-     *   back into editable composing pinyin (`zi'dong`) so the user can re-select seamlessly.
-     */
-    internal fun handleBackspaceInPreEdit(cursor: Int, raw: String): Boolean {
-        if (preEditBuffer.isEmpty) return false
-        if (cursor == 0) {
-            val popped = preEditBuffer.popLast() ?: return false
-            pendingPhraseCode = preEditBuffer.committedCanonicalCode
-            pendingPhraseWord = preEditBuffer.committedText
-            val restored = popped.rawCode + raw
-            updateComposing(restored, popped.rawCode.length)
-            return true
-        }
-        val next = raw.removeRange(cursor - 1, cursor)
-        if (next.isEmpty()) {
-            val popped = preEditBuffer.popLast() ?: return false
-            pendingPhraseCode = preEditBuffer.committedCanonicalCode
-            pendingPhraseWord = preEditBuffer.committedText
-            updateComposing(popped.rawCode, popped.rawCode.length)
-            return true
-        }
-        return false
-    }
-
-    internal fun commitRawComposing() {
-        val raw = _uiState.value.composingRaw
-        val combined = preEditBuffer.combineForRawCommit(raw)
-        resetComposingOnly()
-        if (combined.isNotEmpty()) {
-            softGesture.commitDirectText(combined)
-        }
-    }
-
-    internal fun commitCandidateAt(index: Int, trailingPunct: String? = null) {
-        val state = _uiState.value
-        val candidate = state.candidates.getOrNull(index) ?: return
-        val raw = state.composingRaw
-        val prevCtxWord = if (state.inputLanguage == InputLanguage.CHINESE && !state.isNoLearningField) {
-            PinyinBigramIndex.extractContextWord(preEditBuffer.buildQueryContext(readContextBeforeCursor(12)))
-        } else {
-            ""
-        }
-        val prevEnglishWord = if (state.inputLanguage == InputLanguage.ENGLISH && !state.isNoLearningField) {
-            EnglishEngine.extractLastEnglishWord(readContextBeforeCursor(32))
-        } else {
-            ""
-        }
-
-        // Handle tapping a Next-Word Prediction or Post-Delete Correction chip when composing is empty
-        if (raw.isEmpty()) {
-            if (candidate.replaceBeforeCount > 0) {
-                currentInputConnection?.deleteSurroundingText(candidate.replaceBeforeCount, 0)
-            }
-            val commitValue = candidate.commitText
-            val isEmailDomainChip = candidate.annotation == "邮箱"
-            val appendEnSpace = state.inputLanguage == InputLanguage.ENGLISH &&
-                !isEmailDomainChip &&
-                trailingPunct == null &&
-                AppPrefs.settings.value.enableEnglishAutoSpace &&
-                EnglishEngine.isAsciiEnglishWord(commitValue)
-            if (appendEnSpace) {
-                softGesture.commitDirectText("$commitValue ", applySmartRules = false)
-                softGesture.lastEnglishAutoSpaceAtMs = android.os.SystemClock.uptimeMillis()
-            } else {
-                softGesture.commitDirectText(commitValue, applySmartRules = !isEmailDomainChip)
-            }
-            if (state.inputLanguage == InputLanguage.CHINESE && !state.isNoLearningField) {
-                if (prevCtxWord.isNotEmpty() && candidate.replaceBeforeCount == 0 && !isEmailDomainChip) {
-                    PinyinBigramIndex.recordUserBigram(prevCtxWord, commitValue, serviceScope, database)
-                }
-                lastCommittedPinyinCode = ""
-                lastCommittedWord = commitValue
-                lastCommittedAtMs = System.currentTimeMillis()
-                clearIdleSuggestions()
-                if (trailingPunct != null) {
-                    softGesture.commitDirectText(trailingPunct)
-                } else if (!isEmailDomainChip) {
-                    showNextWordPredictions(if (candidate.replaceBeforeCount > 0) commitValue else (prevCtxWord + commitValue))
-                }
-            } else if (state.inputLanguage == InputLanguage.ENGLISH && !state.isNoLearningField && !isEmailDomainChip) {
-                EnglishEngine.recordSelectionAsync(commitValue, prevEnglishWord, serviceScope, database)
-                clearIdleSuggestions()
-                if (trailingPunct != null) {
-                    softGesture.commitDirectText(trailingPunct)
-                } else {
-                    showNextWordPredictions(commitValue)
-                }
-                refreshEnglishAutoCap()
-            } else {
-                clearIdleSuggestions()
-                if (trailingPunct != null) softGesture.commitDirectText(trailingPunct)
-                refreshEnglishAutoCap()
-            }
-            return
-        }
-
-        val consumed = candidate.consumedLength.coerceIn(1, raw.length)
-        val consumedCode = raw.substring(0, consumed)
-        val remaining = raw.substring(consumed)
-        val canonicalCode = resolveCanonicalPinyinCode(consumedCode, state, isFullComposing = remaining.isEmpty())
-        val canLearn = !state.isNoLearningField && state.inlineLexiconDraft == null
-        val settingsNow = AppPrefs.settings.value
-
-        val commitValue = candidate.commitText
-        val stageAsPreEdit = remaining.isNotEmpty() &&
-            trailingPunct == null &&
-            state.inputLanguage == InputLanguage.CHINESE
-        val shouldAppendEnglishAutoSpace = state.inputLanguage == InputLanguage.ENGLISH &&
-            remaining.isEmpty() &&
-            trailingPunct == null &&
-            settingsNow.enableEnglishAutoSpace &&
-            !candidate.isSymbol &&
-            !state.explicitVMode &&
-            candidate.annotation != "邮箱" &&
-            '@' !in commitValue &&
-            !PinyinEngine.isUrlOrEmailRaw(commitValue) &&
-            EnglishEngine.isAsciiEnglishWord(commitValue)
-
-        val atomicCommitValue = if (stageAsPreEdit) commitValue else preEditBuffer.combineForFinalCommit(commitValue)
-        if (!stageAsPreEdit) {
-            if (candidate.isSymbol && preEditBuffer.isEmpty && trailingPunct == null && remaining.isEmpty()) {
-                if (commitValue.contains('\n') || commitValue.length >= 4) {
-                    clipboard.markClipboardPasteUndoable(commitValue)
-                }
-                softGesture.commitDirectSymbolOrPair(commitValue)
-            } else if (shouldAppendEnglishAutoSpace) {
-                softGesture.commitDirectText("$atomicCommitValue ", applySmartRules = false)
-                softGesture.lastEnglishAutoSpaceAtMs = android.os.SystemClock.uptimeMillis()
-            } else {
-                if (atomicCommitValue.contains('\n')) {
-                    clipboard.markClipboardPasteUndoable(atomicCommitValue)
-                }
-                softGesture.commitDirectText(atomicCommitValue, applySmartRules = '@' !in atomicCommitValue && candidate.annotation != "邮箱")
-            }
-        }
-
-        if (state.inputLanguage == InputLanguage.ENGLISH && remaining.isEmpty() && !candidate.isSymbol && !state.explicitVMode) {
-            if (commitValue != raw && raw.isNotEmpty() && candidate.annotation != "邮箱") {
-                softGesture.lastEnglishAutoCorrectRaw = raw
-                softGesture.lastEnglishAutoCorrectCommitted = if (shouldAppendEnglishAutoSpace) "$commitValue " else commitValue
-                softGesture.lastEnglishAutoCorrectAtMs = android.os.SystemClock.uptimeMillis()
-            } else {
-                softGesture.lastEnglishAutoCorrectRaw = ""
-                softGesture.lastEnglishAutoCorrectCommitted = ""
-            }
-        }
-
-        if (candidate.isRadical || candidate.isSymbol) {
-            inlineLexicon.recordSymbolUsageAsync(commitValue)
-        } else if (canLearn && state.inputLanguage == InputLanguage.CHINESE && !PinyinEngine.isUrlOrEmailRaw(consumedCode)) {
-            if (canonicalCode.isNotEmpty()) {
-                PinyinEngine.clearBackspaceDemotion(canonicalCode, commitValue)
-                PinyinEngine.recordSelectionAsync(canonicalCode, commitValue, serviceScope, database)
-            }
-            if (prevCtxWord.isNotEmpty()) {
-                PinyinBigramIndex.recordUserBigram(prevCtxWord, commitValue, serviceScope, database)
-            }
-        } else if (canLearn && state.inputLanguage == InputLanguage.ENGLISH && !state.explicitVMode &&
-            '@' !in commitValue && EnglishEngine.isAsciiEnglishWord(commitValue)
-        ) {
-            EnglishEngine.recordSelectionAsync(commitValue, prevEnglishWord, serviceScope, database)
-        }
-
-        if (remaining.isNotEmpty()) {
-            if (stageAsPreEdit) {
-                preEditBuffer.push(rawCode = consumedCode, canonicalCode = canonicalCode, word = commitValue)
-                pendingPhraseCode = preEditBuffer.committedCanonicalCode
-                pendingPhraseWord = preEditBuffer.committedText
-            } else if (canonicalCode.isNotEmpty()) {
-                pendingPhraseCode += canonicalCode
-                pendingPhraseWord += commitValue
-            }
-            if (trailingPunct != null) {
-                softGesture.commitDirectText(remaining + trailingPunct)
-                resetComposingOnly()
-            } else if (state.inputLanguage == InputLanguage.CHINESE &&
-                (remaining[0] in '2'..'9' ||
-                    (state.showSoftKeyboard &&
-                        AppPrefs.settings.value.effectiveChineseKeyLayout(isCurrentlyLandscape()) in setOf(ChineseKeyLayout.COMPACT_14, ChineseKeyLayout.COMPACT_18)))
-            ) {
-                updateComposing(remaining, remaining.length, lockedT9Syllables = emptyList())
-            } else {
-                val (nextCands, nextDisplay, nextHint) = when (state.inputLanguage) {
-                    InputLanguage.CHINESE -> {
-                        val nextCtx = if (!state.isNoLearningField) {
-                            preEditBuffer.buildQueryContext(readContextBeforeCursor(12))
-                        } else commitValue
-                        val nr = PinyinEngine.queryAll(
-                            rawInput = remaining,
-                            symbolUsage = inlineLexicon.cachedSymbolUsage,
-                            contextBeforeCursor = nextCtx
-                        )
-                        Triple(nr.candidates, nr.displayInfo.displayText, nr.displayInfo.correctedHint)
-                    }
-                    InputLanguage.JAPANESE -> {
-                        val nr = JapaneseEngine.queryAll(remaining)
-                        Triple(nr.candidates, nr.displayInfo.displayText, nr.displayInfo.correctedHint)
-                    }
-                    InputLanguage.ENGLISH -> {
-                        val nr = EnglishEngine.queryAll(remaining)
-                        Triple(nr.candidates, nr.displayInfo.displayText, nr.displayInfo.correctedHint)
-                    }
-                }
-                _uiState.update {
-                    it.copy(
-                        composingRaw = remaining,
-                        composingDisplay = nextDisplay,
-                        composingHint = nextHint,
-                        composingCursor = remaining.length,
-                        preEditCommittedText = preEditBuffer.committedText,
-                        candidates = nextCands,
-                        candidateStripMode = CandidateStripMode.COMPOSING,
-                        selectedCandidateIndex = 0,
-                        pageIndex = 0
-                    )
-                }
-                inlineLexicon.syncFloatingImeBar()
-            }
-        } else {
-            val fullCode = (if (preEditBuffer.isNotEmpty) preEditBuffer.committedCanonicalCode else pendingPhraseCode) + canonicalCode
-            val fullWord = if (preEditBuffer.isNotEmpty) preEditBuffer.combineForFinalCommit(commitValue) else (pendingPhraseWord + commitValue)
-            val hadPrefixPhrase = preEditBuffer.isNotEmpty || pendingPhraseWord.isNotEmpty()
-            if (canLearn &&
-                hadPrefixPhrase &&
-                fullCode.isNotEmpty() &&
-                !candidate.isRadical &&
-                !candidate.isSymbol &&
-                state.inputLanguage == InputLanguage.CHINESE &&
-                !PinyinEngine.isUrlOrEmailRaw(raw)
-            ) {
-                if (fullWord.length in 2..6) {
-                    PinyinEngine.recordSelectionAsync(fullCode, fullWord, serviceScope, database)
-                }
-            }
-            val shouldPredictNext = trailingPunct == null &&
-                canLearn &&
-                (state.inputLanguage == InputLanguage.CHINESE ||
-                    (state.inputLanguage == InputLanguage.ENGLISH && !state.explicitVMode && '@' !in commitValue)) &&
-                !candidate.isRadical &&
-                !candidate.isSymbol &&
-                !PinyinEngine.isUrlOrEmailRaw(raw)
-            if (shouldPredictNext && state.inputLanguage == InputLanguage.CHINESE) {
-                lastCommittedPinyinCode = fullCode
-                lastCommittedWord = fullWord
-                lastCommittedAtMs = System.currentTimeMillis()
-            }
-            resetComposingOnly()
-            if (trailingPunct != null) {
-                softGesture.commitDirectText(trailingPunct)
-            } else if (shouldPredictNext) {
-                showNextWordPredictions(if (state.inputLanguage == InputLanguage.ENGLISH) commitValue else fullWord)
-            }
-            refreshEnglishAutoCap()
-        }
-    }
-
-    /**
-     * Resolves canonical full pinyin code for user_words persistence so Shuangpin, T9, and 14/18-key
-     * never pollute user_words with raw compact/shuangpin key codes.
-     */
-
-    internal fun resolveCanonicalPinyinCode(rawSegment: String, state: ImeUiState, isFullComposing: Boolean): String {
-        if (rawSegment.isEmpty() || PinyinEngine.isUrlOrEmailRaw(rawSegment)) return ""
-        val lower = rawSegment.lowercase().replace("'", "")
-        if (lower.isEmpty() || lower.startsWith("u") || lower.startsWith("v")) return ""
-        val settings = AppPrefs.settings.value
-        val isCompactOrT9 = lower.any { it in '2'..'9' } || (
-            state.showSoftKeyboard &&
-                settings.effectiveChineseKeyLayout(isCurrentlyLandscape()) != ChineseKeyLayout.QWERTY_26
-            )
-        if (isCompactOrT9) {
-            if (!isFullComposing) return ""
-            return state.composingDisplay.lowercase().filter { it in 'a'..'z' }
-        }
-        if (settings.shuangpinScheme != ShuangpinScheme.OFF) {
-            val sp = ShuangpinEngine.decode(rawSegment, settings.shuangpinScheme)
-            return sp.fullPinyin.lowercase().filter { it in 'a'..'z' }
-        }
-        return lower.filter { it in 'a'..'z' }
-    }
+    internal fun resolveCanonicalPinyinCode(rawSegment: String, state: ImeUiState, isFullComposing: Boolean): String =
+        session.resolveCanonicalPinyinCode(rawSegment, state, isFullComposing)
 
     internal fun moveCandidateSelection(delta: Int) {
         _uiState.update { state ->

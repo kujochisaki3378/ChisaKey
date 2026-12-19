@@ -229,7 +229,7 @@ object ExtensionDictManager {
         activeWordsByCode = entries
         activeWordsByAbbr = abbrEntries
         _totalActiveWords.value = entries.values.sumOf { it.size }
-        PinyinLatticeDecoder.invalidatePrefixCache()
+        PinyinLexiconEpoch.bump()
     }
 
     fun reloadEnabledPacksFromDisk() = synchronized(reloadLock) {
@@ -301,7 +301,7 @@ object ExtensionDictManager {
         activeWordsByAbbr = mergedAbbr
         _packStatuses.value = statusMap
         _totalActiveWords.value = totalWords
-        PinyinLatticeDecoder.invalidatePrefixCache()
+        PinyinLexiconEpoch.bump()
     }
 
     fun setPackEnabled(packId: String, enabled: Boolean) {

@@ -2,7 +2,7 @@ package com.padkeyext.data.prefs
 
 import android.content.SharedPreferences
 import com.padkeyext.data.pinyin.ShuangpinScheme
-import com.padkeyext.ime.DynamicKeyHitModel
+import com.padkeyext.data.input.DynamicKeyHitModel
 import org.json.JSONArray
 import org.json.JSONObject
 

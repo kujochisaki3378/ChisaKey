@@ -1,5 +1,8 @@
 package com.padkeyext.ime
 
+import com.padkeyext.data.input.DynamicKeyHitModel
+import com.padkeyext.data.input.KeyHitBounds
+import com.padkeyext.data.input.LearnedKeyOffset
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable

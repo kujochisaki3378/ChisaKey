@@ -1,6 +1,7 @@
 package com.padkeyext.ime
 
 import android.graphics.Rect
+import com.padkeyext.data.input.KeyHitBounds
 import com.padkeyext.data.prefs.ChineseKeyLayout
 import com.padkeyext.data.prefs.InputLanguage
 import androidx.compose.runtime.Immutable

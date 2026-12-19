@@ -35,13 +35,10 @@ internal object PinyinLatticeDecoder {
     private val prefixCacheLock = Any()
 
     @Volatile
-    private var cacheVersion: Long = 0L
-
-    @Volatile
     private var cachedPrefix: PrefixCacheEntry? = null
 
     internal fun invalidatePrefixCache() {
-        cacheVersion++
+        PinyinLexiconEpoch.bump()
         synchronized(prefixCacheLock) {
             cachedPrefix = null
         }
@@ -129,7 +126,7 @@ internal object PinyinLatticeDecoder {
         val hasIncompleteTrailingPrefix = PinyinDisplayFormatter.isTrailingIncompletePrefix(primarySeg)
         val cacheKey = if (!hasApostrophe) {
             PrefixCacheKey(
-                version = cacheVersion,
+                version = PinyinLexiconEpoch.current(),
                 allowPhraseCalibration = allowPhraseCalibration,
                 fuzzyRetroflex = settings.fuzzyRetroflex,
                 fuzzyNasal = settings.fuzzyNasal,

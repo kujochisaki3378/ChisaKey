@@ -1,5 +1,8 @@
 package com.padkeyext.ime
 
+import com.padkeyext.data.input.DynamicKeyHitModel
+import com.padkeyext.data.input.KeyHitBounds
+import com.padkeyext.data.input.LearnedKeyOffset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue

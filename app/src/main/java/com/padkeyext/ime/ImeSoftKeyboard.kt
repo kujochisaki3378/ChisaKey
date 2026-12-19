@@ -1,5 +1,6 @@
 package com.padkeyext.ime
 
+import com.padkeyext.data.input.KeyHitBounds
 import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
