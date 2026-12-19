@@ -319,7 +319,22 @@ internal object AppPrefsStorage {
             enableSingleCharLearning = sp.getBoolean(KEY_ENABLE_SINGLE_CHAR_LEARNING, true),
             softLongPressDelayMs = sp.getInt(KEY_SOFT_LONG_PRESS_DELAY_MS, AppPrefs.DEFAULT_SOFT_LONG_PRESS_DELAY_MS)
                 .coerceIn(AppPrefs.MIN_SOFT_LONG_PRESS_DELAY_MS, AppPrefs.MAX_SOFT_LONG_PRESS_DELAY_MS),
-            disabledSoftHapticKinds = sp.getStringSet(KEY_DISABLED_SOFT_HAPTIC_KINDS, emptySet())?.toSet() ?: emptySet()
+            disabledSoftHapticKinds = sp.getStringSet(KEY_DISABLED_SOFT_HAPTIC_KINDS, emptySet())?.toSet() ?: emptySet(),
+            enableEnglishAutoSpace = sp.getBoolean(KEY_ENGLISH_AUTO_SPACE, true),
+            enableEnglishAutoCorrect = sp.getBoolean(KEY_ENGLISH_AUTO_CORRECT, true),
+            enableEnglishAutoCap = sp.getBoolean(KEY_ENGLISH_AUTO_CAP, true),
+            enableEnglishDoubleSpacePeriod = sp.getBoolean(KEY_ENGLISH_DOUBLE_SPACE_PERIOD, true),
+            symbolCategoryOrder = AppPrefs.normalizeSymbolCategoryOrder(
+                sp.getString(KEY_SYMBOL_CATEGORY_ORDER, null)?.split(',')?.mapNotNull { it.trim().toIntOrNull() }
+            ),
+            symbolGroupOrder = sp.getString(KEY_SYMBOL_GROUP_ORDER, null)
+                ?.split(',')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.distinct()
+                ?: emptyList(),
+            hiddenSymbolGroups = (sp.getStringSet(KEY_HIDDEN_SYMBOL_GROUPS, emptySet())?.toSet() ?: emptySet()) -
+                com.padkeyext.data.symbol.SymbolGroupKey.builtIn(com.padkeyext.data.symbol.SymbolRepository.CAT_FREQUENT)
         )
     }
 }

@@ -361,7 +361,15 @@ data class PadKeySettings(
     val enablePinyinTypoCorrection: Boolean = true,
     val enableSingleCharLearning: Boolean = true,
     val softLongPressDelayMs: Int = AppPrefs.DEFAULT_SOFT_LONG_PRESS_DELAY_MS,
-    val disabledSoftHapticKinds: Set<String> = emptySet()
+    val disabledSoftHapticKinds: Set<String> = emptySet(),
+    // v1.7.3: English input ergonomics + customizable symbol panel left-rail category order
+    val enableEnglishAutoSpace: Boolean = true,
+    val enableEnglishAutoCorrect: Boolean = true,
+    val enableEnglishAutoCap: Boolean = true,
+    val enableEnglishDoubleSpacePeriod: Boolean = true,
+    val symbolCategoryOrder: List<Int> = AppPrefs.DEFAULT_SYMBOL_CATEGORY_ORDER,
+    val symbolGroupOrder: List<String> = emptyList(),
+    val hiddenSymbolGroups: Set<String> = emptySet()
 ) : ThemeSettingsSource {
     fun effectiveNextWordPrediction(isSoft: Boolean): Boolean =
         if (isSoft) enableNextWordPrediction
@@ -459,12 +467,7 @@ data class SoftKeyboardSettingsSlice(
     override val kbSystemDarkThemeId: String,
     val landscapeSoftProfile: SoftKeyboardOrientationProfile,
     val portraitSoftProfile: SoftKeyboardOrientationProfile,
-    val chineseKeyLayout: ChineseKeyLayout,
-    val enableChineseT9: Boolean,
     val enableFlickUpSubLabel: Boolean,
-    val enableCandidateTrackpad: Boolean,
-    val candidateTrackpadOnLeft: Boolean,
-    val candidateTrackpadWidthDp: Int,
     val enableSoftHapticFeedback: Boolean,
     val enableSoftKeyPopup: Boolean,
     val softFloatingWidthLevel: Int,
@@ -476,29 +479,22 @@ data class SoftKeyboardSettingsSlice(
     val enableSplitSpaceSelect: Boolean,
     val splitSpaceSelectOnRight: Boolean,
     val enableTopBarClipboardSuggestion: Boolean,
-    val softKeyboardBottomChinEnabled: Boolean,
-    val softKeyboardBottomChinHeightDp: Int,
     val softBottomChinRightAction: String,
-    val softBottomChinHorizontalPaddingDp: Int,
     val enableDynamicKeyHitTarget: Boolean,
     val enableDynamicKeyHitAutoLearn: Boolean,
     val cursorGlideMode: CursorGlideMode,
     val cursorGlideTriggerDp: Int,
-    val softShowNumberRow: Boolean,
     val softKeyFlickMap: Map<String, String>,
-    val softBottomRowOrder: List<String>,
-    val softBottomRowHidden: Set<String>,
     val softSpacebarGraphic: Boolean,
     val softCapsLockMode: SoftCapsLockMode,
     val cnShiftSingleTapCapsLock: Boolean,
     val splitRepeatExtraMidlineKeys: Boolean,
     val splitVerticalRaiseDp: Int,
-    val compactLeftSymbolRail: Boolean,
     val enableSpatialTouchGuard: Boolean,
     val softLetterLongPressMode: SoftLetterLongPressMode,
-    val softPinnedPinyinRow: Boolean,
     val shuangpinScheme: ShuangpinScheme = ShuangpinScheme.OFF,
-    val shuangpinDisplayRawKeys: Boolean = false
+    val shuangpinDisplayRawKeys: Boolean = false,
+    val softLongPressDelayMs: Int = AppPrefs.DEFAULT_SOFT_LONG_PRESS_DELAY_MS
 ) : ThemeSettingsSource {
     fun softProfile(isLandscape: Boolean): SoftKeyboardOrientationProfile =
         if (isLandscape) landscapeSoftProfile else portraitSoftProfile
@@ -537,18 +533,15 @@ data class OverlayPanelSettingsSlice(
     override val kbSystemDarkThemeId: String,
     val landscapeSoftProfile: SoftKeyboardOrientationProfile,
     val portraitSoftProfile: SoftKeyboardOrientationProfile,
-    val chineseKeyLayout: ChineseKeyLayout,
-    val enableChineseT9: Boolean,
     val cursorGlideMode: CursorGlideMode,
-    val softKeyboardBottomChinEnabled: Boolean,
-    val softKeyboardBottomChinHeightDp: Int,
     val softBottomChinRightAction: String,
-    val softBottomChinHorizontalPaddingDp: Int,
-    val softShowNumberRow: Boolean,
     val splitVerticalRaiseDp: Int,
     val symbolTrackpadSameSideAsTabs: Boolean,
     val symbolShowTrackpadOnPhone: Boolean,
-    val phoneClipboardPreviewExpanded: Boolean
+    val phoneClipboardPreviewExpanded: Boolean,
+    val symbolCategoryOrder: List<Int> = AppPrefs.DEFAULT_SYMBOL_CATEGORY_ORDER,
+    val symbolGroupOrder: List<String> = emptyList(),
+    val hiddenSymbolGroups: Set<String> = emptySet()
 ) : ThemeSettingsSource {
     fun softProfile(isLandscape: Boolean): SoftKeyboardOrientationProfile =
         if (isLandscape) landscapeSoftProfile else portraitSoftProfile
@@ -581,12 +574,7 @@ fun PadKeySettings.toSoftKeyboardSlice(): SoftKeyboardSettingsSlice = SoftKeyboa
     kbSystemDarkThemeId = kbSystemDarkThemeId,
     landscapeSoftProfile = landscapeSoftProfile,
     portraitSoftProfile = portraitSoftProfile,
-    chineseKeyLayout = chineseKeyLayout,
-    enableChineseT9 = enableChineseT9,
     enableFlickUpSubLabel = enableFlickUpSubLabel,
-    enableCandidateTrackpad = enableCandidateTrackpad,
-    candidateTrackpadOnLeft = candidateTrackpadOnLeft,
-    candidateTrackpadWidthDp = candidateTrackpadWidthDp,
     enableSoftHapticFeedback = enableSoftHapticFeedback,
     enableSoftKeyPopup = enableSoftKeyPopup,
     softFloatingWidthLevel = softFloatingWidthLevel,
@@ -598,27 +586,56 @@ fun PadKeySettings.toSoftKeyboardSlice(): SoftKeyboardSettingsSlice = SoftKeyboa
     enableSplitSpaceSelect = enableSplitSpaceSelect,
     splitSpaceSelectOnRight = splitSpaceSelectOnRight,
     enableTopBarClipboardSuggestion = enableTopBarClipboardSuggestion,
-    softKeyboardBottomChinEnabled = softKeyboardBottomChinEnabled,
-    softKeyboardBottomChinHeightDp = softKeyboardBottomChinHeightDp,
     softBottomChinRightAction = softBottomChinRightAction,
-    softBottomChinHorizontalPaddingDp = softBottomChinHorizontalPaddingDp,
     enableDynamicKeyHitTarget = enableDynamicKeyHitTarget,
     enableDynamicKeyHitAutoLearn = enableDynamicKeyHitAutoLearn,
     cursorGlideMode = cursorGlideMode,
     cursorGlideTriggerDp = cursorGlideTriggerDp,
-    softShowNumberRow = softShowNumberRow,
     softKeyFlickMap = softKeyFlickMap,
-    softBottomRowOrder = softBottomRowOrder,
-    softBottomRowHidden = softBottomRowHidden,
     softSpacebarGraphic = softSpacebarGraphic,
     softCapsLockMode = softCapsLockMode,
     cnShiftSingleTapCapsLock = cnShiftSingleTapCapsLock,
     splitRepeatExtraMidlineKeys = splitRepeatExtraMidlineKeys,
     splitVerticalRaiseDp = splitVerticalRaiseDp,
-    compactLeftSymbolRail = compactLeftSymbolRail,
     enableSpatialTouchGuard = enableSpatialTouchGuard,
     softLetterLongPressMode = softLetterLongPressMode,
-    softPinnedPinyinRow = softPinnedPinyinRow,
+    shuangpinScheme = shuangpinScheme,
+    shuangpinDisplayRawKeys = shuangpinDisplayRawKeys,
+    softLongPressDelayMs = softLongPressDelayMs
+)
+
+/**
+ * Narrow settings slice consumed by candidate bar, idle pill and idle drawer composables.
+ * Excludes high-frequency or unrelated fields so unrelated writes never recompose the floating bars.
+ */
+data class CandidateBarSettingsSlice(
+    override val kbThemeId: String,
+    override val kbThemeBgColor: Int,
+    override val kbThemeKeyColor: Int,
+    override val kbThemeFnColor: Int,
+    override val kbThemeAccentColor: Int,
+    override val kbThemeTextColor: Int,
+    override val kbKeyCornerDp: Int,
+    override val customThemePresets: List<CustomThemePreset>,
+    override val kbSystemLightThemeId: String,
+    override val kbSystemDarkThemeId: String,
+    val hwCandidateBarScalePercent: Int = AppPrefs.DEFAULT_HW_BAR_SCALE_PERCENT,
+    val shuangpinScheme: ShuangpinScheme = ShuangpinScheme.OFF,
+    val shuangpinDisplayRawKeys: Boolean = false
+) : ThemeSettingsSource
+
+fun PadKeySettings.toCandidateBarSlice(): CandidateBarSettingsSlice = CandidateBarSettingsSlice(
+    kbThemeId = kbThemeId,
+    kbThemeBgColor = kbThemeBgColor,
+    kbThemeKeyColor = kbThemeKeyColor,
+    kbThemeFnColor = kbThemeFnColor,
+    kbThemeAccentColor = kbThemeAccentColor,
+    kbThemeTextColor = kbThemeTextColor,
+    kbKeyCornerDp = kbKeyCornerDp,
+    customThemePresets = customThemePresets,
+    kbSystemLightThemeId = kbSystemLightThemeId,
+    kbSystemDarkThemeId = kbSystemDarkThemeId,
+    hwCandidateBarScalePercent = hwCandidateBarScalePercent,
     shuangpinScheme = shuangpinScheme,
     shuangpinDisplayRawKeys = shuangpinDisplayRawKeys
 )
@@ -636,16 +653,13 @@ fun PadKeySettings.toOverlayPanelSlice(): OverlayPanelSettingsSlice = OverlayPan
     kbSystemDarkThemeId = kbSystemDarkThemeId,
     landscapeSoftProfile = landscapeSoftProfile,
     portraitSoftProfile = portraitSoftProfile,
-    chineseKeyLayout = chineseKeyLayout,
-    enableChineseT9 = enableChineseT9,
     cursorGlideMode = cursorGlideMode,
-    softKeyboardBottomChinEnabled = softKeyboardBottomChinEnabled,
-    softKeyboardBottomChinHeightDp = softKeyboardBottomChinHeightDp,
     softBottomChinRightAction = softBottomChinRightAction,
-    softBottomChinHorizontalPaddingDp = softBottomChinHorizontalPaddingDp,
-    softShowNumberRow = softShowNumberRow,
     splitVerticalRaiseDp = splitVerticalRaiseDp,
     symbolTrackpadSameSideAsTabs = symbolTrackpadSameSideAsTabs,
     symbolShowTrackpadOnPhone = symbolShowTrackpadOnPhone,
-    phoneClipboardPreviewExpanded = phoneClipboardPreviewExpanded
+    phoneClipboardPreviewExpanded = phoneClipboardPreviewExpanded,
+    symbolCategoryOrder = symbolCategoryOrder,
+    symbolGroupOrder = symbolGroupOrder,
+    hiddenSymbolGroups = hiddenSymbolGroups
 )

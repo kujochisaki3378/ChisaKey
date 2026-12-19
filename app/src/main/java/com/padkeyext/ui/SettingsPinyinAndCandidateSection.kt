@@ -40,11 +40,10 @@ import com.padkeyext.data.pinyin.PinyinEngine
 import com.padkeyext.data.pinyin.ShuangpinScheme
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.PadKeySettings
-import com.padkeyext.data.symbol.SymbolRepository
 import kotlinx.coroutines.launch
 
 /**
- * PINYIN tab: 拼音方案 / 模糊音与纠错, 候选智能增强, 符号·Emoji·化学式联想, 个人学习记忆.
+ * PINYIN tab: 拼音方案 / 模糊音与纠错, 候选智能增强, 英文输入增强, 个人学习记忆.
  *
  * All settings values arrive through [settings] (never read a StateFlow in composition); every write
  * goes through the existing [AppPrefs] setters so the rest of the app stays in sync.
@@ -233,21 +232,14 @@ fun SettingsPinyinAndCandidateSection(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "软硬键盘联想、自定义下一词、人名屏蔽与中英混输",
+                    text = "下一词联想、自定义规则、人名屏蔽与中英混输",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 SettingSwitchRow(
-                    title = "软硬键盘输入设置同步",
-                    subtitle = "软键盘与外接键盘共用同一套联想与删字设置",
-                    checked = settings.syncSoftHwInputSettings,
-                    onCheckedChange = { AppPrefs.setSyncSoftHwInputSettings(it) }
-                )
-
-                SettingSwitchRow(
                     title = "打完字自动联想下一词",
-                    subtitle = "选完词后在软键盘候选栏给出下一词（外接键盘猜词请前往「外接键盘」页独立开关）",
+                    subtitle = "选完词后在软键盘候选栏给出下一词（外接键盘猜词请在「外接键盘」页独立设置）",
                     checked = settings.enableNextWordPrediction,
                     onCheckedChange = { AppPrefs.setNextWordPrediction(isSoft = true, enabled = it) }
                 )
@@ -486,12 +478,6 @@ fun SettingsPinyinAndCandidateSection(
                     onCheckedChange = { AppPrefs.setEnableMixedCnEnInput(it) }
                 )
                 SettingSwitchRow(
-                    title = "英文词库联想",
-                    subtitle = "关闭后英文模式直接上屏",
-                    checked = settings.enableEnglishPrediction,
-                    onCheckedChange = { AppPrefs.setEnableEnglishPrediction(it) }
-                )
-                SettingSwitchRow(
                     title = "云拼音补全",
                     subtitle = "长句联网补充网络新词",
                     checked = settings.enableCloudPinyin,
@@ -500,91 +486,56 @@ fun SettingsPinyinAndCandidateSection(
             }
         }
 
-        // ────────────────────────────── 符号 / Emoji / 化学式联想 ──────────────────────────────
+        // ────────────────────────────── 英文输入增强 ──────────────────────────────
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "符号 / Emoji / 化学式联想",
+                    text = "英文输入增强",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "候选中的符号与表情分级、分组白名单与化学式顺带输出",
+                    text = "英文模式选词自动空格、缩写/拼写自动纠错、句首自动大写与双击空格句号（支持 @ 邮箱补全与长按「符」进入 V 模式）",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-
                 SettingSwitchRow(
-                    title = "候选栏符号联想总开关",
-                    subtitle = "打 alpha/du/jiantou 等拼音时顺带推荐对应符号；候选栏长按任意符号可直接「降频 / 屏蔽 / 改触发词」",
-                    checked = settings.enableDirectSymbolSuggest,
-                    onCheckedChange = { AppPrefs.setEnableDirectSymbolSuggest(it) }
+                    title = "英文词库联想与下一词预测",
+                    subtitle = "关闭后英文模式直接上屏，不显示候选词",
+                    checked = settings.enableEnglishPrediction,
+                    onCheckedChange = { AppPrefs.setEnableEnglishPrediction(it) }
                 )
-                if (settings.enableDirectSymbolSuggest || settings.enablePinyinEmoji) {
-                    Text(
-                        text = "允许出现在候选中的符号分组（点亮=允许，熄灭=关闭）",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    val suggestCats = remember {
-                        listOf(
-                            SymbolRepository.CAT_PUNCT to "标点",
-                            SymbolRepository.CAT_MATH to "数学",
-                            SymbolRepository.CAT_GREEK to "希腊",
-                            SymbolRepository.CAT_UNIT to "单位",
-                            SymbolRepository.CAT_SHAPE to "图形",
-                            SymbolRepository.CAT_ARROW to "箭头",
-                            SymbolRepository.CAT_EMOJI to "Emoji",
-                            SymbolRepository.CAT_CUSTOM to "自定义"
+                AnimatedVisibility(visible = settings.enableEnglishPrediction) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SettingSwitchRow(
+                            title = "英文选词自动空格与标点吞空格",
+                            subtitle = "点击候选词自动追加空格；紧跟输入句号/逗号等标点时自动吞掉多余空格",
+                            checked = settings.enableEnglishAutoSpace,
+                            onCheckedChange = { AppPrefs.setEnableEnglishAutoSpace(it) }
+                        )
+                        SettingSwitchRow(
+                            title = "英文自动纠错与缩写补全（退格一键还原）",
+                            subtitle = "自动将 i→I、dont→don't 及高置信误拼置顶，误纠时按一次退格立即还原原文",
+                            checked = settings.enableEnglishAutoCorrect,
+                            onCheckedChange = { AppPrefs.setEnableEnglishAutoCorrect(it) }
                         )
                     }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        suggestCats.forEach { (catId, label) ->
-                            val enabled = catId !in settings.disabledSymbolSuggestCategories
-                            FilterChip(
-                                selected = enabled,
-                                onClick = { AppPrefs.toggleSymbolSuggestCategory(catId) },
-                                label = { Text(label) }
-                            )
-                        }
-                    }
-                    if (settings.blockedSuggestSymbols.isNotEmpty() || settings.demotedSuggestSymbols.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "已屏蔽 ${settings.blockedSuggestSymbols.size} 个 · 已降频 ${settings.demotedSuggestSymbols.size} 个",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            TextButton(onClick = { AppPrefs.resetSymbolSuggestAdjustments() }) {
-                                Text("全部恢复")
-                            }
-                        }
-                    }
                 }
-
                 HorizontalDivider(thickness = 0.5.dp)
-
                 SettingSwitchRow(
-                    title = "拼音联想 Emoji",
-                    subtitle = "打情绪或物品词时靠后附带表情",
-                    checked = settings.enablePinyinEmoji,
-                    onCheckedChange = { AppPrefs.setEnablePinyinEmoji(it) }
+                    title = "英文句首自动大写",
+                    subtitle = "空输入框、换行或句末标点后自动切为首字母大写",
+                    checked = settings.enableEnglishAutoCap,
+                    onCheckedChange = { AppPrefs.setEnableEnglishAutoCap(it) }
                 )
                 SettingSwitchRow(
-                    title = "化学式与化合物快速输入",
-                    subtitle = "打 liusuan/eryanghuatan 等拼音顺带出 H₂SO₄/CO₂；随时打 vc 进入万能化学式",
-                    checked = settings.enableChemPinyinSuggest,
-                    onCheckedChange = { AppPrefs.setEnableChemPinyinSuggest(it) }
+                    title = "双击空格输入句号（. ）",
+                    subtitle = "英文单词后连按两次空格自动替换为「. 」并衔接句首大写",
+                    checked = settings.enableEnglishDoubleSpacePeriod,
+                    onCheckedChange = { AppPrefs.setEnableEnglishDoubleSpacePeriod(it) }
                 )
             }
         }

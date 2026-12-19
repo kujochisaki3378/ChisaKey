@@ -3,6 +3,7 @@ package com.padkeyext.ime
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.os.Build
 import android.os.SystemClock
 import android.widget.Toast
 import com.padkeyext.data.db.ClipEntity
@@ -37,6 +38,9 @@ internal class ImeClipboardController(private val service: PadKeyImeService) {
     @Volatile
     internal var lastInternalClipWriteAtMs = 0L
 
+    @Volatile
+    internal var suppressedSystemClipTexts: Set<String> = emptySet()
+
     internal val clearRecentClipRunnable = service.run {
         Runnable {
         _uiState.update { it.copy(recentClipSuggestion = null) }
@@ -47,7 +51,22 @@ internal class ImeClipboardController(private val service: PadKeyImeService) {
         if (SystemClock.uptimeMillis() - lastInternalClipWriteAtMs < 600L) {
             return@OnPrimaryClipChangedListener
         }
+        // A fresh external user copy lifts any prior delete-suppression so re-copying the same text works.
+        suppressedSystemClipTexts = emptySet()
         captureLiveClipboardAsync(showTopBarSuggestion = true)
+    }
+
+    private fun suppressDeletedSystemClips(deletedTexts: Collection<String>) = service.run {
+        val nonBlank = deletedTexts.filter { it.isNotBlank() }.toSet()
+        if (nonBlank.isEmpty()) return@run
+        suppressedSystemClipTexts = (suppressedSystemClipTexts + nonBlank).toList().takeLast(16).toSet()
+        val live = extractSafeClipboardText()
+        if (live != null && live in nonBlank) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                lastInternalClipWriteAtMs = SystemClock.uptimeMillis()
+                runCatching { clipboardManager.clearPrimaryClip() }
+            }
+        }
     }
     fun selectClipboardTab(tabIndex: Int) : Unit = service.run {
         _uiState.update { state ->
@@ -88,8 +107,15 @@ internal class ImeClipboardController(private val service: PadKeyImeService) {
     }
 
     fun deleteClipById(id: Long) : Unit = service.run {
+        val deletedText = cachedClips.firstOrNull { it.id == id }?.text
         cachedClips = cachedClips.filterNot { it.id == id }
         pasteQueue.removeAll { it.id == id }
+        if (deletedText != null) {
+            suppressDeletedSystemClips(listOf(deletedText))
+            if (_uiState.value.recentClipSuggestion == deletedText) {
+                clearRecentClipSuggestion()
+            }
+        }
         refreshClipboardUi()
         serviceScope.launch {
             database.clipDao().deleteById(id)
@@ -189,12 +215,12 @@ internal class ImeClipboardController(private val service: PadKeyImeService) {
             ic.deleteSurroundingText(text.length, 0)
             clearClipboardPasteUndo()
             refreshClipboardUi()
-            Toast.makeText(this, "已撤回上次剪贴板输出", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "已撤回上次输出", Toast.LENGTH_SHORT).show()
         } else if (normalizedBefore.endsWith(normalizedText)) {
             ic.deleteSurroundingText(normalizedText.length, 0)
             clearClipboardPasteUndo()
             refreshClipboardUi()
-            Toast.makeText(this, "已撤回上次剪贴板输出", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "已撤回上次输出", Toast.LENGTH_SHORT).show()
         } else {
             // Never blindly delete mismatched host text when cursor moved or app switched!
             clearClipboardPasteUndo()
@@ -234,8 +260,15 @@ internal class ImeClipboardController(private val service: PadKeyImeService) {
     fun handleBatchDeleteClips(ids: List<Long>) : Unit = service.run {
         if (ids.isEmpty()) return
         val idSet = ids.toSet()
+        val deletedTexts = cachedClips.filter { it.id in idSet }.map { it.text }
         cachedClips = cachedClips.filterNot { it.id in idSet }
         pasteQueue.removeAll { it.id in idSet }
+        if (deletedTexts.isNotEmpty()) {
+            suppressDeletedSystemClips(deletedTexts)
+            if (_uiState.value.recentClipSuggestion in deletedTexts) {
+                clearRecentClipSuggestion()
+            }
+        }
         refreshClipboardUi()
         serviceScope.launch {
             ids.forEach { id -> database.clipDao().deleteById(id) }
@@ -284,6 +317,7 @@ internal class ImeClipboardController(private val service: PadKeyImeService) {
         showTopBarSuggestion: Boolean = false
     ) : Unit = service.run {
         val liveText = extractSafeClipboardText() ?: return
+        if (liveText in suppressedSystemClipTexts) return
         if (showTopBarSuggestion && AppPrefs.settings.value.enableTopBarClipboardSuggestion) {
             mainHandler.removeCallbacks(clearRecentClipRunnable)
             val otp = SmartInputHelper.extractVerificationCode(liveText)
@@ -323,6 +357,7 @@ internal class ImeClipboardController(private val service: PadKeyImeService) {
 
     suspend fun captureLiveClipboardInternal() : Unit = service.run {
         val liveText = extractSafeClipboardText() ?: return
+        if (liveText in suppressedSystemClipTexts) return
         saveClipboardText(liveText)
         refreshCachesFromDb()
     }

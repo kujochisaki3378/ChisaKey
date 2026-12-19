@@ -1,0 +1,125 @@
+{"category":"contraction","input":"im","expected":"I'm"}
+{"category":"contraction","input":"Im","expected":"I'm"}
+{"category":"contraction","input":"ive","expected":"I've"}
+{"category":"contraction","input":"dont","expected":"don't"}
+{"category":"contraction","input":"Dont","expected":"Don't"}
+{"category":"contraction","input":"doesnt","expected":"doesn't"}
+{"category":"contraction","input":"didnt","expected":"didn't"}
+{"category":"contraction","input":"cant","expected":"can't"}
+{"category":"contraction","input":"wont","expected":"won't"}
+{"category":"contraction","input":"isnt","expected":"isn't"}
+{"category":"contraction","input":"arent","expected":"aren't"}
+{"category":"contraction","input":"wasnt","expected":"wasn't"}
+{"category":"contraction","input":"werent","expected":"weren't"}
+{"category":"contraction","input":"havent","expected":"haven't"}
+{"category":"contraction","input":"hasnt","expected":"hasn't"}
+{"category":"contraction","input":"wouldnt","expected":"wouldn't"}
+{"category":"contraction","input":"couldnt","expected":"couldn't"}
+{"category":"contraction","input":"shouldnt","expected":"shouldn't"}
+{"category":"contraction","input":"youre","expected":"you're"}
+{"category":"contraction","input":"theyre","expected":"they're"}
+{"category":"contraction","input":"thats","expected":"that's"}
+{"category":"contraction","input":"whats","expected":"what's"}
+{"category":"contraction","input":"theres","expected":"there's"}
+{"category":"contraction","input":"lets","expected":"let's"}
+{"category":"contraction","input":"weve","expected":"we've"}
+{"category":"anti_hijack","input":"ok","expected":"ok"}
+{"category":"anti_hijack","input":"lol","expected":"lol"}
+{"category":"anti_hijack","input":"idk","expected":"idk"}
+{"category":"anti_hijack","input":"tbh","expected":"tbh"}
+{"category":"anti_hijack","input":"brb","expected":"brb"}
+{"category":"anti_hijack","input":"btw","expected":"btw"}
+{"category":"anti_hijack","input":"omg","expected":"omg"}
+{"category":"anti_hijack","input":"fyi","expected":"fyi"}
+{"category":"anti_hijack","input":"imo","expected":"imo"}
+{"category":"anti_hijack","input":"json","expected":"json"}
+{"category":"anti_hijack","input":"yaml","expected":"yaml"}
+{"category":"anti_hijack","input":"http","expected":"http"}
+{"category":"anti_hijack","input":"https","expected":"https"}
+{"category":"anti_hijack","input":"html","expected":"html"}
+{"category":"anti_hijack","input":"css","expected":"css"}
+{"category":"anti_hijack","input":"api","expected":"api"}
+{"category":"anti_hijack","input":"sdk","expected":"sdk"}
+{"category":"anti_hijack","input":"adb","expected":"adb"}
+{"category":"anti_hijack","input":"git","expected":"git"}
+{"category":"anti_hijack","input":"github","expected":"github"}
+{"category":"anti_hijack","input":"npm","expected":"npm"}
+{"category":"anti_hijack","input":"cpu","expected":"cpu"}
+{"category":"anti_hijack","input":"gpu","expected":"gpu"}
+{"category":"anti_hijack","input":"ram","expected":"ram"}
+{"category":"anti_hijack","input":"usb","expected":"usb"}
+{"category":"anti_hijack","input":"pdf","expected":"pdf"}
+{"category":"anti_hijack","input":"png","expected":"png"}
+{"category":"anti_hijack","input":"well","expected":"well"}
+{"category":"anti_hijack","input":"were","expected":"were"}
+{"category":"anti_hijack","input":"its","expected":"its"}
+{"category":"anti_hijack","input":"ill","expected":"ill"}
+{"category":"anti_hijack","input":"id","expected":"id"}
+{"category":"anti_hijack","input":"kotlin","expected":"kotlin"}
+{"category":"anti_hijack","input":"android","expected":"android"}
+{"category":"anti_hijack","input":"chisakey","expected":"chisakey"}
+{"category":"prefix","input":"envir","expected":"environment"}
+{"category":"prefix","input":"developm","expected":"development"}
+{"category":"prefix","input":"importa","expected":"important"}
+{"category":"prefix","input":"governm","expected":"government"}
+{"category":"prefix","input":"informa","expected":"information"}
+{"category":"prefix","input":"underst","expected":"understand"}
+{"category":"prefix","input":"tomorro","expected":"tomorrow"}
+{"category":"prefix","input":"becaus","expected":"because"}
+{"category":"prefix","input":"probabl","expected":"probably"}
+{"category":"prefix","input":"actuall","expected":"actually"}
+{"category":"prefix","input":"definit","expected":"definitely"}
+{"category":"prefix","input":"differe","expected":"different"}
+{"category":"prefix","input":"experie","expected":"experience"}
+{"category":"prefix","input":"questio","expected":"question"}
+{"category":"prefix","input":"beautif","expected":"beautiful"}
+{"category":"mobile_typo","input":"teh","expected":"the"}
+{"category":"mobile_typo","input":"taht","expected":"that"}
+{"category":"mobile_typo","input":"adn","expected":"and"}
+{"category":"mobile_typo","input":"hte","expected":"the"}
+{"category":"mobile_typo","input":"becuase","expected":"because"}
+{"category":"mobile_typo","input":"recieve","expected":"receive"}
+{"category":"mobile_typo","input":"beleive","expected":"believe"}
+{"category":"mobile_typo","input":"freind","expected":"friend"}
+{"category":"mobile_typo","input":"seperate","expected":"separate"}
+{"category":"mobile_typo","input":"occured","expected":"occurred"}
+{"category":"mobile_typo","input":"untill","expected":"until"}
+{"category":"mobile_typo","input":"tomorow","expected":"tomorrow"}
+{"category":"mobile_typo","input":"definately","expected":"definitely"}
+{"category":"mobile_typo","input":"wierd","expected":"weird"}
+{"category":"mobile_typo","input":"thier","expected":"their"}
+{"category":"mobile_typo","input":"wprld","expected":"world"}
+{"category":"mobile_typo","input":"helllo","expected":"hello"}
+{"category":"mobile_typo","input":"thansk","expected":"thanks"}
+{"category":"mobile_typo","input":"pleaes","expected":"please"}
+{"category":"mobile_typo","input":"soory","expected":"sorry"}
+{"category":"mobile_typo","input":"mornign","expected":"morning"}
+{"category":"mobile_typo","input":"kyeboard","expected":"keyboard"}
+{"category":"mobile_typo","input":"mesage","expected":"message"}
+{"category":"mobile_typo","input":"answre","expected":"answer"}
+{"category":"mobile_typo","input":"probem","expected":"problem"}
+{"category":"email","input":"alice@","expected":"alice@qq.com"}
+{"category":"email","input":"alice@g","expected":"alice@gmail.com"}
+{"category":"email","input":"bob@16","expected":"bob@163.com"}
+{"category":"email","input":"dev@o","expected":"dev@outlook.com"}
+{"category":"email","input":"me@i","expected":"me@icloud.com"}
+{"category":"email","input":"test@f","expected":"test@foxmail.com"}
+{"category":"email","input":"user@p","expected":"user@proton.me"}
+{"category":"email","input":"hi@h","expected":"hi@hotmail.com"}
+{"category":"email","input":"admin@12","expected":"admin@126.com"}
+{"category":"email","input":"x@e","expected":"x@edu.cn"}
+{"category":"next_word","input":"Thank ","expected":"you"}
+{"category":"next_word","input":"Good ","expected":"morning"}
+{"category":"next_word","input":"See ","expected":"you"}
+{"category":"next_word","input":"How ","expected":"are"}
+{"category":"next_word","input":"I ","expected":"am"}
+{"category":"next_word","input":"I'm ","expected":"not"}
+{"category":"next_word","input":"Let's ","expected":"go"}
+{"category":"next_word","input":"Do ","expected":"you"}
+{"category":"next_word","input":"Nice ","expected":"to"}
+{"category":"next_word","input":"Looking ","expected":"forward"}
+{"category":"next_word","input":"Of ","expected":"course"}
+{"category":"next_word","input":"No ","expected":"problem"}
+{"category":"next_word","input":"In ","expected":"the"}
+{"category":"next_word","input":"Happy ","expected":"birthday"}
+{"category":"next_word","input":"Have ","expected":"a"}

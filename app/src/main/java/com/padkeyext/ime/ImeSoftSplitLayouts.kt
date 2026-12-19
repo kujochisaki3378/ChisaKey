@@ -376,13 +376,13 @@ internal fun EqualWidthSplitAbcKeyboard(
                     val commaSub = resolveSoftSub(",", punct.commaSub, customFlickMap)
                     SoftKeyCap(
                         label = "符",
-                        subTop = if (inputLanguage == InputLanguage.CHINESE) "V" else "",
+                        subTop = if (inputLanguage == InputLanguage.CHINESE || inputLanguage == InputLanguage.ENGLISH) "V" else "",
                         height = keyHeight,
                         weight = 1f,
                         kind = SoftKeyKind.FN,
                         palette = palette,
                         onTap = onOpenSymbol,
-                        onLongPress = if (inputLanguage == InputLanguage.CHINESE) onEnterVMode else null,
+                        onLongPress = if (inputLanguage == InputLanguage.CHINESE || inputLanguage == InputLanguage.ENGLISH) onEnterVMode else null,
                         onLongPressStateChange = onLongPressStateChange
                     )
                     SoftKeyCap("123", height = keyHeight, weight = 1.1f, kind = SoftKeyKind.FN, palette = palette, onTap = onTo123)
@@ -588,13 +588,13 @@ internal fun SplitAbcLeftHalf(
         val commaSub = resolveSoftSub(",", punct.commaSub, customFlickMap)
         SoftKeyCap(
             label = "符",
-            subTop = if (inputLanguage == InputLanguage.CHINESE) "V" else "",
+            subTop = if (inputLanguage == InputLanguage.CHINESE || inputLanguage == InputLanguage.ENGLISH) "V" else "",
             height = keyHeight,
             weight = 1f,
             kind = SoftKeyKind.FN,
             palette = palette,
             onTap = onOpenSymbol,
-            onLongPress = if (inputLanguage == InputLanguage.CHINESE) onEnterVMode else null,
+            onLongPress = if (inputLanguage == InputLanguage.CHINESE || inputLanguage == InputLanguage.ENGLISH) onEnterVMode else null,
             onLongPressStateChange = onLongPressStateChange
         )
         SoftKeyCap("123", height = keyHeight, weight = 1.15f, kind = SoftKeyKind.FN, palette = palette, onTap = onTo123)

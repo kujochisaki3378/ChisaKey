@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -59,6 +60,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+enum class LexiconSectionMode {
+    WORDS_ONLY,
+    SYMBOLS_ONLY
+}
+
 private enum class LexiconTab(val label: String) {
     WORDS("自定义词库 / 短语"),
     LEARNED("自动学习词条"),
@@ -67,12 +73,23 @@ private enum class LexiconTab(val label: String) {
     SYMBOLS("直出符号库")
 }
 
+private data class LexiconEditModalState(
+    val tab: LexiconTab,
+    val wordId: Long? = null,
+    val originalSymbol: String? = null,
+    val isBuiltIn: Boolean = false,
+    val code: String,
+    val value: String,
+    val name: String
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsLexiconSection(
     database: AppDatabase,
-    customWords: List<UserWordEntity>,
-    learnedWords: List<UserWordEntity> = emptyList()
+    customWords: List<UserWordEntity> = emptyList(),
+    learnedWords: List<UserWordEntity> = emptyList(),
+    mode: LexiconSectionMode = LexiconSectionMode.WORDS_ONLY
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -84,15 +101,23 @@ fun SettingsLexiconSection(
     val customSymbols by CustomLexiconStore.customSymbols.collectAsState()
     val hiddenSymbols by CustomLexiconStore.hiddenSymbols.collectAsState()
 
-    var activeTab by remember { mutableStateOf(LexiconTab.WORDS) }
+    val visibleTabs = remember(mode) {
+        when (mode) {
+            LexiconSectionMode.WORDS_ONLY -> listOf(LexiconTab.WORDS, LexiconTab.LEARNED)
+            LexiconSectionMode.SYMBOLS_ONLY -> listOf(LexiconTab.KAOMOJI, LexiconTab.EMOJI, LexiconTab.SYMBOLS)
+        }
+    }
+    var activeTab by remember(mode) { mutableStateOf(visibleTabs.first()) }
     var searchQuery by remember { mutableStateOf("") }
     var feedback by remember { mutableStateOf("") }
 
-    // Manual Add / Edit inputs
+    // Manual Add inputs
     var codeInput by remember { mutableStateOf("") }
     var valueInput by remember { mutableStateOf("") }
     var nameInput by remember { mutableStateOf("") }
     var editingWordId by remember { mutableStateOf<Long?>(null) }
+    // In-place Edit Modal Dialog (keeps list scroll position intact + full multiline editing)
+    var editModal by remember { mutableStateOf<LexiconEditModalState?>(null) }
 
     // Bulk paste area
     var bulkText by remember { mutableStateOf("") }
@@ -232,46 +257,56 @@ fun SettingsLexiconSection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FilterChip(
-                        selected = activeTab == LexiconTab.WORDS,
-                        onClick = {
-                            activeTab = LexiconTab.WORDS
-                            editingWordId = null; codeInput = ""; valueInput = ""; nameInput = ""; feedback = ""
-                        },
-                        label = { Text("${LexiconTab.WORDS.label} (${customWords.size})") }
-                    )
-                    FilterChip(
-                        selected = activeTab == LexiconTab.LEARNED,
-                        onClick = {
-                            activeTab = LexiconTab.LEARNED
-                            editingWordId = null; codeInput = ""; valueInput = ""; nameInput = ""; feedback = ""
-                        },
-                        label = { Text("${LexiconTab.LEARNED.label} (${learnedWords.size})") }
-                    )
-                    FilterChip(
-                        selected = activeTab == LexiconTab.KAOMOJI,
-                        onClick = {
-                            activeTab = LexiconTab.KAOMOJI
-                            editingWordId = null; codeInput = ""; valueInput = ""; nameInput = ""; feedback = ""
-                        },
-                        label = { Text("${LexiconTab.KAOMOJI.label} (+${customKaomojis.size})") }
-                    )
-                    FilterChip(
-                        selected = activeTab == LexiconTab.EMOJI,
-                        onClick = {
-                            activeTab = LexiconTab.EMOJI
-                            editingWordId = null; codeInput = ""; valueInput = ""; nameInput = ""; feedback = ""
-                        },
-                        label = { Text("${LexiconTab.EMOJI.label} (+${customEmojis.size})") }
-                    )
-                    FilterChip(
-                        selected = activeTab == LexiconTab.SYMBOLS,
-                        onClick = {
-                            activeTab = LexiconTab.SYMBOLS
-                            editingWordId = null; codeInput = ""; valueInput = ""; nameInput = ""; feedback = ""
-                        },
-                        label = { Text("${LexiconTab.SYMBOLS.label} (+${customSymbols.size})") }
-                    )
+                    if (LexiconTab.WORDS in visibleTabs) {
+                        FilterChip(
+                            selected = activeTab == LexiconTab.WORDS,
+                            onClick = {
+                                activeTab = LexiconTab.WORDS
+                                editingWordId = null; codeInput = ""; valueInput = ""; nameInput = ""; feedback = ""
+                            },
+                            label = { Text("${LexiconTab.WORDS.label} (${customWords.size})") }
+                        )
+                    }
+                    if (LexiconTab.LEARNED in visibleTabs) {
+                        FilterChip(
+                            selected = activeTab == LexiconTab.LEARNED,
+                            onClick = {
+                                activeTab = LexiconTab.LEARNED
+                                editingWordId = null; codeInput = ""; valueInput = ""; nameInput = ""; feedback = ""
+                            },
+                            label = { Text("${LexiconTab.LEARNED.label} (${learnedWords.size})") }
+                        )
+                    }
+                    if (LexiconTab.KAOMOJI in visibleTabs) {
+                        FilterChip(
+                            selected = activeTab == LexiconTab.KAOMOJI,
+                            onClick = {
+                                activeTab = LexiconTab.KAOMOJI
+                                editingWordId = null; codeInput = ""; valueInput = ""; nameInput = ""; feedback = ""
+                            },
+                            label = { Text("${LexiconTab.KAOMOJI.label} (+${customKaomojis.size})") }
+                        )
+                    }
+                    if (LexiconTab.EMOJI in visibleTabs) {
+                        FilterChip(
+                            selected = activeTab == LexiconTab.EMOJI,
+                            onClick = {
+                                activeTab = LexiconTab.EMOJI
+                                editingWordId = null; codeInput = ""; valueInput = ""; nameInput = ""; feedback = ""
+                            },
+                            label = { Text("${LexiconTab.EMOJI.label} (+${customEmojis.size})") }
+                        )
+                    }
+                    if (LexiconTab.SYMBOLS in visibleTabs) {
+                        FilterChip(
+                            selected = activeTab == LexiconTab.SYMBOLS,
+                            onClick = {
+                                activeTab = LexiconTab.SYMBOLS
+                                editingWordId = null; codeInput = ""; valueInput = ""; nameInput = ""; feedback = ""
+                            },
+                            label = { Text("${LexiconTab.SYMBOLS.label} (+${customSymbols.size})") }
+                        )
+                    }
                 }
 
                 // Inline Import Format Guide & Template Box right next to controls
@@ -481,12 +516,14 @@ fun SettingsLexiconSection(
                         value = valueInput,
                         onValueChange = { valueInput = it },
                         modifier = Modifier.weight(0.38f),
-                        singleLine = true,
+                        singleLine = false,
+                        minLines = 1,
+                        maxLines = 6,
                         label = {
                             Text(
                                 when (activeTab) {
                                     LexiconTab.WORDS, LexiconTab.LEARNED -> "词条 / 常用语"
-                                    LexiconTab.KAOMOJI -> "颜文字本体"
+                                    LexiconTab.KAOMOJI -> "颜文字 / 多行字符画"
                                     LexiconTab.EMOJI -> "Emoji 本体 (如 🍉)"
                                     LexiconTab.SYMBOLS -> "符号本体 (如 Ω)"
                                 }
@@ -594,9 +631,13 @@ fun SettingsLexiconSection(
                                     value = item.word,
                                     tag = "自定义",
                                     onEdit = {
-                                        editingWordId = item.id
-                                        codeInput = item.code
-                                        valueInput = item.word
+                                        editModal = LexiconEditModalState(
+                                            tab = LexiconTab.WORDS,
+                                            wordId = item.id,
+                                            code = item.code,
+                                            value = item.word,
+                                            name = ""
+                                        )
                                     },
                                     onDelete = {
                                         scope.launch(Dispatchers.IO) { database.userWordDao().deleteById(item.id) }
@@ -619,10 +660,13 @@ fun SettingsLexiconSection(
                                     value = item.word,
                                     tag = "已用 ${item.useCount} 次 · 自动学习",
                                     onEdit = {
-                                        editingWordId = item.id
-                                        codeInput = item.code
-                                        valueInput = item.word
-                                        feedback = "已载入学习词「${item.word}」，点击上方保存可升为常驻自定义词"
+                                        editModal = LexiconEditModalState(
+                                            tab = LexiconTab.LEARNED,
+                                            wordId = item.id,
+                                            code = item.code,
+                                            value = item.word,
+                                            name = ""
+                                        )
                                     },
                                     onDelete = {
                                         scope.launch(Dispatchers.IO) { database.userWordDao().deleteById(item.id) }
@@ -651,10 +695,14 @@ fun SettingsLexiconSection(
                                     value = entry.symbol,
                                     tag = if (isCustom) "${entry.name} · 已修改" else entry.name,
                                     onEdit = {
-                                        codeInput = entry.aliases.joinToString(", ")
-                                        valueInput = entry.symbol
-                                        nameInput = entry.name
-                                        feedback = "已载入「${entry.symbol}」，在上方修改触发词后点保存即可"
+                                        editModal = LexiconEditModalState(
+                                            tab = LexiconTab.KAOMOJI,
+                                            originalSymbol = entry.symbol,
+                                            isBuiltIn = isBuiltIn,
+                                            code = entry.aliases.joinToString(", "),
+                                            value = entry.symbol,
+                                            name = entry.name
+                                        )
                                     },
                                     onDelete = {
                                         CustomLexiconStore.removeOrHideKaomoji(entry.symbol, isBuiltIn)
@@ -688,10 +736,14 @@ fun SettingsLexiconSection(
                                     value = entry.symbol,
                                     tag = if (isCustom) "${entry.name} · 自定义" else entry.name,
                                     onEdit = {
-                                        codeInput = entry.aliases.joinToString(", ")
-                                        valueInput = entry.symbol
-                                        nameInput = entry.name
-                                        feedback = "已载入「${entry.symbol}」，在上方修改触发词后点保存即可"
+                                        editModal = LexiconEditModalState(
+                                            tab = LexiconTab.EMOJI,
+                                            originalSymbol = entry.symbol,
+                                            isBuiltIn = isBuiltIn,
+                                            code = entry.aliases.joinToString(", "),
+                                            value = entry.symbol,
+                                            name = entry.name
+                                        )
                                     },
                                     onDelete = {
                                         CustomLexiconStore.removeOrHideEmoji(entry.symbol, isBuiltIn)
@@ -736,10 +788,14 @@ fun SettingsLexiconSection(
                                     value = row.sym,
                                     tag = row.tag,
                                     onEdit = {
-                                        codeInput = row.fullTrigs
-                                        valueInput = row.sym
-                                        nameInput = row.tag.substringBefore(" ·")
-                                        feedback = "已载入符号「${row.sym}」，修改编码后保存即覆盖"
+                                        editModal = LexiconEditModalState(
+                                            tab = LexiconTab.SYMBOLS,
+                                            originalSymbol = row.sym,
+                                            isBuiltIn = isBuiltIn,
+                                            code = row.fullTrigs,
+                                            value = row.sym,
+                                            name = row.tag.substringBefore(" ·")
+                                        )
                                     },
                                     onDelete = {
                                         CustomLexiconStore.removeOrHideSymbol(row.sym, isBuiltIn)
@@ -752,6 +808,133 @@ fun SettingsLexiconSection(
                 }
             }
         }
+    }
+
+    val activeModal = editModal
+    if (activeModal != null) {
+        AlertDialog(
+            onDismissRequest = { editModal = null },
+            title = {
+                Text(
+                    when (activeModal.tab) {
+                        LexiconTab.WORDS -> "编辑自定义词条"
+                        LexiconTab.LEARNED -> "编辑并升为常驻词条"
+                        LexiconTab.KAOMOJI -> "编辑颜文字 / 字符画"
+                        LexiconTab.EMOJI -> "编辑 Emoji 触发词"
+                        LexiconTab.SYMBOLS -> "编辑直出符号"
+                    }
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = activeModal.code,
+                        onValueChange = { editModal = activeModal.copy(code = it) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = {
+                            Text(
+                                when (activeModal.tab) {
+                                    LexiconTab.WORDS, LexiconTab.LEARNED -> "编码（如 ck）"
+                                    LexiconTab.KAOMOJI, LexiconTab.EMOJI -> "触发拼音（逗号分隔）"
+                                    LexiconTab.SYMBOLS -> "直出编码（逗号分隔）"
+                                }
+                            )
+                        }
+                    )
+                    OutlinedTextField(
+                        value = activeModal.value,
+                        onValueChange = { editModal = activeModal.copy(value = it) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = false,
+                        minLines = 2,
+                        maxLines = 8,
+                        label = {
+                            Text(
+                                when (activeModal.tab) {
+                                    LexiconTab.WORDS, LexiconTab.LEARNED -> "词条 / 多行常用语"
+                                    LexiconTab.KAOMOJI -> "颜文字 / 多行字符画本体"
+                                    LexiconTab.EMOJI -> "Emoji 本体"
+                                    LexiconTab.SYMBOLS -> "符号本体"
+                                }
+                            )
+                        }
+                    )
+                    if (activeModal.tab != LexiconTab.WORDS && activeModal.tab != LexiconTab.LEARNED) {
+                        OutlinedTextField(
+                            value = activeModal.name,
+                            onValueChange = { editModal = activeModal.copy(name = it) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("备注 / 自定义名称") }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val rawCode = activeModal.code.trim()
+                        val rawVal = activeModal.value.trimEnd()
+                        if (rawCode.isEmpty() || rawVal.isBlank()) {
+                            Toast.makeText(context, "编码与内容不能为空", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        when (activeModal.tab) {
+                            LexiconTab.WORDS, LexiconTab.LEARNED -> {
+                                val cleanCode = rawCode.lowercase().replace(" ", "")
+                                val oldId = activeModal.wordId
+                                scope.launch(Dispatchers.IO) {
+                                    if (oldId != null) {
+                                        database.userWordDao().deleteById(oldId)
+                                    }
+                                    database.userWordDao().upsert(
+                                        UserWordEntity(code = cleanCode, word = rawVal, weight = 80_000, isCustom = true)
+                                    )
+                                    withContext(Dispatchers.Main) {
+                                        feedback = "已保存词条：$cleanCode → ${rawVal.lineSequence().firstOrNull().orEmpty()}"
+                                    }
+                                }
+                            }
+                            LexiconTab.KAOMOJI -> {
+                                val trigs = rawCode.split(',', '，', ';', '；').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+                                if (activeModal.originalSymbol != null && activeModal.originalSymbol != rawVal) {
+                                    CustomLexiconStore.removeOrHideKaomoji(activeModal.originalSymbol, activeModal.isBuiltIn)
+                                }
+                                CustomLexiconStore.upsertCustomKaomoji(
+                                    CustomSymbolRecord(rawVal, activeModal.name.trim().ifEmpty { rawVal.lineSequence().firstOrNull().orEmpty() }, trigs)
+                                )
+                                feedback = "已保存颜文字：${trigs.joinToString(",")}"
+                            }
+                            LexiconTab.EMOJI -> {
+                                val trigs = rawCode.split(',', '，', ';', '；').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+                                if (activeModal.originalSymbol != null && activeModal.originalSymbol != rawVal) {
+                                    CustomLexiconStore.removeOrHideEmoji(activeModal.originalSymbol, activeModal.isBuiltIn)
+                                }
+                                CustomLexiconStore.upsertCustomEmoji(
+                                    CustomSymbolRecord(rawVal, activeModal.name.trim().ifEmpty { rawVal }, trigs)
+                                )
+                                feedback = "已保存 Emoji：${trigs.joinToString(",")} → $rawVal"
+                            }
+                            LexiconTab.SYMBOLS -> {
+                                val trigs = rawCode.split(',', '，', ';', '；').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+                                if (activeModal.originalSymbol != null && activeModal.originalSymbol != rawVal) {
+                                    CustomLexiconStore.removeOrHideSymbol(activeModal.originalSymbol, activeModal.isBuiltIn)
+                                }
+                                CustomLexiconStore.upsertCustomSymbol(
+                                    CustomSymbolRecord(rawVal, activeModal.name.trim().ifEmpty { rawVal }, trigs)
+                                )
+                                feedback = "已保存直出符号：${trigs.joinToString(",")} → $rawVal"
+                            }
+                        }
+                        editModal = null
+                    }
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editModal = null }) { Text("取消") }
+            }
+        )
     }
 }
 
@@ -774,31 +957,34 @@ private fun LexiconItemRow(
                 .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Line 1: Content + tag + pinned right-side Edit/Delete actions (never squeezed by long trigger lists!)
+            // Line 1: Left content+tag group fills 100% of remaining width so Edit/Delete stay flush right
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = value,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                if (tag.isNotBlank()) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
-                        text = tag,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        text = value,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                } else {
-                    Spacer(Modifier.weight(1f))
+                    if (tag.isNotBlank()) {
+                        Text(
+                            text = tag,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 Text(
                     text = "改",

@@ -143,6 +143,7 @@ class PadKeyImeService : InputMethodService() {
     internal var radicalDictLoading = false
 
     internal var pendingPhraseCode = ""
+    internal var preEditBuffer = com.padkeyext.data.pinyin.PreEditBuffer()
 
     internal var pendingPhraseWord = ""
 
@@ -214,6 +215,7 @@ class PadKeyImeService : InputMethodService() {
         serviceScope.launch {
             database.userWordDao().observeAllWords().collect { words ->
                 PinyinEngine.updateUserWords(words)
+                EnglishEngine.updateUserWords(words)
             }
         }
         serviceScope.launch {
@@ -461,7 +463,14 @@ class PadKeyImeService : InputMethodService() {
                         onCursorMove = { dx, dy -> softGesture.handleSoftCursorMove(dx, dy) },
                         onSetComposingCursor = { pos -> softGesture.handleSetComposingCursor(pos) },
                         onSetComposingRaw = { nextRaw ->
-                            if (nextRaw.isEmpty()) resetComposingOnly() else updateComposing(nextRaw, nextRaw.length)
+                            if (nextRaw.isEmpty()) {
+                                resetComposingOnly()
+                            } else {
+                                if (nextRaw.startsWith("v", ignoreCase = true)) {
+                                    _uiState.update { it.copy(explicitVMode = true) }
+                                }
+                                updateComposing(nextRaw, nextRaw.length)
+                            }
                         },
                         onSet123Page = { is123 -> _uiState.update { it.copy(isSoft123Page = is123) } },
                         onSelectionDrag = { dx, dy -> softGesture.handleSoftSelectionDrag(dx, dy) },
@@ -627,6 +636,7 @@ class PadKeyImeService : InputMethodService() {
         if (isEditableFieldActive) {
             requestCursorTracking(true)
             inlineLexicon.syncFloatingImeBar()
+            refreshEnglishAutoCap()
         } else {
             requestCursorTracking(false)
             inlineLexicon.hideFloatingImeBar()
@@ -775,7 +785,9 @@ class PadKeyImeService : InputMethodService() {
                 if (raw.length >= 2 && raw.startsWith("u") && RadicalDictIndex.loadedCount.value == 0) {
                     ensureRadicalDictLoadedAsync(refreshComposing = true, refreshSymbols = false)
                 }
-                val ctxBefore = if (!currentState.isNoLearningField) readContextBeforeCursor() else null
+                val ctxBefore = if (!currentState.isNoLearningField) {
+                    preEditBuffer.buildQueryContext(readContextBeforeCursor())
+                } else null
                 val activeLayout = settings.effectiveChineseKeyLayout(isCurrentlyLandscape())
                 val isT9Input = raw.isNotEmpty() && raw[0] in '2'..'9'
                 val isCompactAlphaLayout = currentState.showSoftKeyboard &&
@@ -836,9 +848,14 @@ class PadKeyImeService : InputMethodService() {
                 }
             }
             InputLanguage.ENGLISH -> {
-                if (ChemFormulaEngine.isChemModeRaw(raw) && raw.length >= 3) {
+                if (currentState.explicitVMode && raw.startsWith("v", ignoreCase = true)) {
+                    val vRes = VModeEngine.query(raw, inlineLexicon.cachedSymbolUsage)
+                    candidates = vRes.candidates
+                    displayText = vRes.displayInfo.displayText
+                    correctedHint = vRes.displayInfo.correctedHint
+                } else if (ChemFormulaEngine.isChemModeRaw(raw) && raw.length >= 3) {
                     val chemList = ChemFormulaEngine.query(raw)
-                    val enRes = EnglishEngine.queryAll(raw)
+                    val enRes = EnglishEngine.queryAll(raw, settings.enableEnglishAutoCorrect)
                     val merged = ArrayList<ImeCandidate>(chemList.size + enRes.candidates.size)
                     val seenText = HashSet<String>()
                     chemList.forEach { if (seenText.add(it.text)) merged.add(it) }
@@ -847,7 +864,7 @@ class PadKeyImeService : InputMethodService() {
                     displayText = raw
                     correctedHint = ""
                 } else {
-                    val res = EnglishEngine.queryAll(raw)
+                    val res = EnglishEngine.queryAll(raw, settings.enableEnglishAutoCorrect)
                     candidates = res.candidates
                     displayText = res.displayInfo.displayText
                     correctedHint = res.displayInfo.correctedHint
@@ -879,6 +896,7 @@ class PadKeyImeService : InputMethodService() {
                 composingDisplay = displayText,
                 composingHint = correctedHint,
                 composingCursor = cursorPos.coerceIn(0, raw.length),
+                preEditCommittedText = preEditBuffer.committedText,
                 candidates = candidates,
                 candidateStripMode = CandidateStripMode.COMPOSING,
                 t9SyllableOptions = t9Options,
@@ -947,6 +965,7 @@ class PadKeyImeService : InputMethodService() {
         cloudJob?.cancel()
         pendingPhraseCode = ""
         pendingPhraseWord = ""
+        preEditBuffer.clear()
         _uiState.update {
             it.copy(
                 composingRaw = "",
@@ -954,11 +973,76 @@ class PadKeyImeService : InputMethodService() {
                 composingHint = "",
                 composingCursor = 0,
                 composingSwipeDeleteCount = 0,
+                preEditCommittedText = "",
                 candidates = emptyList(),
                 candidateStripMode = CandidateStripMode.COMPOSING,
                 t9SyllableOptions = emptyList(),
                 t9LockedSyllable = null,
                 t9LockedSyllables = emptyList(),
+                selectedCandidateIndex = 0,
+                pageIndex = 0,
+                explicitVMode = false
+            )
+        }
+        inlineLexicon.syncFloatingImeBar()
+    }
+
+    internal fun resolveEnglishAutoCapMode(
+        info: EditorInfo?,
+        settings: PadKeySettings = AppPrefs.settings.value
+    ): EnglishEngine.AutoCapMode {
+        val st = _uiState.value
+        if (st.isPasswordField || st.isNumericField || isEnglishPreferredField(info)) {
+            return EnglishEngine.AutoCapMode.NONE
+        }
+        val inputType = info?.inputType ?: 0
+        val cls = inputType and InputType.TYPE_MASK_CLASS
+        if (cls == InputType.TYPE_CLASS_TEXT) {
+            if ((inputType and InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS) != 0) {
+                return EnglishEngine.AutoCapMode.ALL_CHARS
+            }
+            if ((inputType and InputType.TYPE_TEXT_FLAG_CAP_WORDS) != 0) {
+                return EnglishEngine.AutoCapMode.WORDS
+            }
+        }
+        return if (settings.enableEnglishAutoCap) EnglishEngine.AutoCapMode.SENTENCE else EnglishEngine.AutoCapMode.NONE
+    }
+
+    internal fun refreshEnglishAutoCap() {
+        val st = _uiState.value
+        val settings = AppPrefs.settings.value
+        val mode = resolveEnglishAutoCapMode(currentInputEditorInfo, settings)
+        val isEn = st.inputLanguage == InputLanguage.ENGLISH
+        val shouldCapsLock = isEn && mode == EnglishEngine.AutoCapMode.ALL_CHARS
+        val shouldCap = isEn &&
+            st.composingRaw.isEmpty() &&
+            mode != EnglishEngine.AutoCapMode.NONE &&
+            EnglishEngine.shouldAutoCapitalize(readContextBeforeCursor(16), mode)
+        if (st.englishAutoCapRequested != shouldCap || st.englishAutoCapCapsLock != shouldCapsLock) {
+            _uiState.update {
+                it.copy(
+                    englishAutoCapRequested = shouldCap,
+                    englishAutoCapCapsLock = shouldCapsLock
+                )
+            }
+        }
+    }
+
+    internal fun showEmailDomainSuggestionsIfApplicable() {
+        val st = _uiState.value
+        if (st.isPasswordField || st.composingRaw.isNotEmpty()) return
+        val before = readContextBeforeCursor(32)?.toString().orEmpty()
+        if (!before.endsWith("@")) return
+        val prefix = before.dropLast(1).takeLastWhile { it in URL_EMAIL_CHARS && it != '@' }
+        if (prefix.isEmpty()) return
+        val preds = EnglishEngine.EMAIL_DOMAINS.map { domain ->
+            ImeCandidate(text = "@$domain", commitText = domain, annotation = "邮箱", consumedLength = 0)
+        }
+        hwRouter.idleSuggestionNavigated = false
+        _uiState.update {
+            it.copy(
+                candidates = preds,
+                candidateStripMode = CandidateStripMode.PREDICTION,
                 selectedCandidateIndex = 0,
                 pageIndex = 0
             )
@@ -994,30 +1078,41 @@ class PadKeyImeService : InputMethodService() {
         val st = _uiState.value
         val settings = AppPrefs.settings.value
         if (!settings.effectiveNextWordPrediction(isSoft = st.showSoftKeyboard) ||
-            st.inputLanguage != InputLanguage.CHINESE ||
             st.isNoLearningField ||
             st.composingRaw.isNotEmpty()
         ) {
             return
         }
-        val customWords = AppPrefs.resolveCustomNextWordCandidates(contextText, settings.customNextWordRules)
-        val enginePreds = PinyinEngine.queryNextWordPredictions(contextText, limit = 14)
-        val preds = if (customWords.isEmpty()) {
-            enginePreds
-        } else {
-            val seen = HashSet<String>(customWords.size + enginePreds.size)
-            buildList {
-                for (w in customWords) {
-                    if (seen.add(w)) {
-                        add(ImeCandidate(text = w, commitText = w, consumedLength = 0))
-                    }
+        val preds: List<ImeCandidate> = when (st.inputLanguage) {
+            InputLanguage.CHINESE -> {
+                val customWords = AppPrefs.resolveCustomNextWordCandidates(contextText, settings.customNextWordRules)
+                val enginePreds = PinyinEngine.queryNextWordPredictions(contextText, limit = 14)
+                if (customWords.isEmpty()) {
+                    enginePreds
+                } else {
+                    val seen = HashSet<String>(customWords.size + enginePreds.size)
+                    buildList {
+                        for (w in customWords) {
+                            if (seen.add(w)) {
+                                add(ImeCandidate(text = w, commitText = w, consumedLength = 0))
+                            }
+                        }
+                        for (c in enginePreds) {
+                            if (seen.add(c.commitText)) {
+                                add(c)
+                            }
+                        }
+                    }.take(16)
                 }
-                for (c in enginePreds) {
-                    if (seen.add(c.commitText)) {
-                        add(c)
-                    }
+            }
+            InputLanguage.ENGLISH -> {
+                if (!settings.enableEnglishPrediction || isEnglishPreferredField(currentInputEditorInfo)) {
+                    emptyList()
+                } else {
+                    EnglishEngine.queryNextWordPredictions(contextText, limit = 10)
                 }
-            }.take(16)
+            }
+            InputLanguage.JAPANESE -> emptyList()
         }
         if (preds.isNotEmpty()) {
             hwRouter.idleSuggestionNavigated = false
@@ -1145,11 +1240,38 @@ class PadKeyImeService : InputMethodService() {
         return sendSoftDel
     }
 
+    /**
+     * Handles Backspace when segmented pre-edit text (e.g. `自动` in `自动da'xiao'xie`) is staged:
+     * - Cursor at 0, or deleting the final remaining pinyin char, pops the last staged segment
+     *   back into editable composing pinyin (`zi'dong`) so the user can re-select seamlessly.
+     */
+    internal fun handleBackspaceInPreEdit(cursor: Int, raw: String): Boolean {
+        if (preEditBuffer.isEmpty) return false
+        if (cursor == 0) {
+            val popped = preEditBuffer.popLast() ?: return false
+            pendingPhraseCode = preEditBuffer.committedCanonicalCode
+            pendingPhraseWord = preEditBuffer.committedText
+            val restored = popped.rawCode + raw
+            updateComposing(restored, popped.rawCode.length)
+            return true
+        }
+        val next = raw.removeRange(cursor - 1, cursor)
+        if (next.isEmpty()) {
+            val popped = preEditBuffer.popLast() ?: return false
+            pendingPhraseCode = preEditBuffer.committedCanonicalCode
+            pendingPhraseWord = preEditBuffer.committedText
+            updateComposing(popped.rawCode, popped.rawCode.length)
+            return true
+        }
+        return false
+    }
+
     internal fun commitRawComposing() {
         val raw = _uiState.value.composingRaw
+        val combined = preEditBuffer.combineForRawCommit(raw)
         resetComposingOnly()
-        if (raw.isNotEmpty()) {
-            softGesture.commitDirectText(raw)
+        if (combined.isNotEmpty()) {
+            softGesture.commitDirectText(combined)
         }
     }
 
@@ -1158,7 +1280,12 @@ class PadKeyImeService : InputMethodService() {
         val candidate = state.candidates.getOrNull(index) ?: return
         val raw = state.composingRaw
         val prevCtxWord = if (state.inputLanguage == InputLanguage.CHINESE && !state.isNoLearningField) {
-            PinyinBigramIndex.extractContextWord(readContextBeforeCursor(12))
+            PinyinBigramIndex.extractContextWord(preEditBuffer.buildQueryContext(readContextBeforeCursor(12)))
+        } else {
+            ""
+        }
+        val prevEnglishWord = if (state.inputLanguage == InputLanguage.ENGLISH && !state.isNoLearningField) {
+            EnglishEngine.extractLastEnglishWord(readContextBeforeCursor(32))
         } else {
             ""
         }
@@ -1169,9 +1296,20 @@ class PadKeyImeService : InputMethodService() {
                 currentInputConnection?.deleteSurroundingText(candidate.replaceBeforeCount, 0)
             }
             val commitValue = candidate.commitText
-            softGesture.commitDirectText(commitValue)
+            val isEmailDomainChip = candidate.annotation == "邮箱"
+            val appendEnSpace = state.inputLanguage == InputLanguage.ENGLISH &&
+                !isEmailDomainChip &&
+                trailingPunct == null &&
+                AppPrefs.settings.value.enableEnglishAutoSpace &&
+                EnglishEngine.isAsciiEnglishWord(commitValue)
+            if (appendEnSpace) {
+                softGesture.commitDirectText("$commitValue ", applySmartRules = false)
+                softGesture.lastEnglishAutoSpaceAtMs = android.os.SystemClock.uptimeMillis()
+            } else {
+                softGesture.commitDirectText(commitValue, applySmartRules = !isEmailDomainChip)
+            }
             if (state.inputLanguage == InputLanguage.CHINESE && !state.isNoLearningField) {
-                if (prevCtxWord.isNotEmpty() && candidate.replaceBeforeCount == 0) {
+                if (prevCtxWord.isNotEmpty() && candidate.replaceBeforeCount == 0 && !isEmailDomainChip) {
                     PinyinBigramIndex.recordUserBigram(prevCtxWord, commitValue, serviceScope, database)
                 }
                 lastCommittedPinyinCode = ""
@@ -1180,12 +1318,22 @@ class PadKeyImeService : InputMethodService() {
                 clearIdleSuggestions()
                 if (trailingPunct != null) {
                     softGesture.commitDirectText(trailingPunct)
-                } else {
+                } else if (!isEmailDomainChip) {
                     showNextWordPredictions(if (candidate.replaceBeforeCount > 0) commitValue else (prevCtxWord + commitValue))
                 }
+            } else if (state.inputLanguage == InputLanguage.ENGLISH && !state.isNoLearningField && !isEmailDomainChip) {
+                EnglishEngine.recordSelectionAsync(commitValue, prevEnglishWord, serviceScope, database)
+                clearIdleSuggestions()
+                if (trailingPunct != null) {
+                    softGesture.commitDirectText(trailingPunct)
+                } else {
+                    showNextWordPredictions(commitValue)
+                }
+                refreshEnglishAutoCap()
             } else {
                 clearIdleSuggestions()
                 if (trailingPunct != null) softGesture.commitDirectText(trailingPunct)
+                refreshEnglishAutoCap()
             }
             return
         }
@@ -1195,13 +1343,52 @@ class PadKeyImeService : InputMethodService() {
         val remaining = raw.substring(consumed)
         val canonicalCode = resolveCanonicalPinyinCode(consumedCode, state, isFullComposing = remaining.isEmpty())
         val canLearn = !state.isNoLearningField && state.inlineLexiconDraft == null
+        val settingsNow = AppPrefs.settings.value
 
         val commitValue = candidate.commitText
-        if (candidate.isSymbol && trailingPunct == null && remaining.isEmpty()) {
-            softGesture.commitDirectSymbolOrPair(commitValue)
-        } else {
-            softGesture.commitDirectText(commitValue)
+        val stageAsPreEdit = remaining.isNotEmpty() &&
+            trailingPunct == null &&
+            state.inputLanguage == InputLanguage.CHINESE
+        val shouldAppendEnglishAutoSpace = state.inputLanguage == InputLanguage.ENGLISH &&
+            remaining.isEmpty() &&
+            trailingPunct == null &&
+            settingsNow.enableEnglishAutoSpace &&
+            !candidate.isSymbol &&
+            !state.explicitVMode &&
+            candidate.annotation != "邮箱" &&
+            '@' !in commitValue &&
+            !PinyinEngine.isUrlOrEmailRaw(commitValue) &&
+            EnglishEngine.isAsciiEnglishWord(commitValue)
+
+        val atomicCommitValue = if (stageAsPreEdit) commitValue else preEditBuffer.combineForFinalCommit(commitValue)
+        if (!stageAsPreEdit) {
+            if (candidate.isSymbol && preEditBuffer.isEmpty && trailingPunct == null && remaining.isEmpty()) {
+                if (commitValue.contains('\n') || commitValue.length >= 4) {
+                    clipboard.markClipboardPasteUndoable(commitValue)
+                }
+                softGesture.commitDirectSymbolOrPair(commitValue)
+            } else if (shouldAppendEnglishAutoSpace) {
+                softGesture.commitDirectText("$atomicCommitValue ", applySmartRules = false)
+                softGesture.lastEnglishAutoSpaceAtMs = android.os.SystemClock.uptimeMillis()
+            } else {
+                if (atomicCommitValue.contains('\n')) {
+                    clipboard.markClipboardPasteUndoable(atomicCommitValue)
+                }
+                softGesture.commitDirectText(atomicCommitValue, applySmartRules = '@' !in atomicCommitValue && candidate.annotation != "邮箱")
+            }
         }
+
+        if (state.inputLanguage == InputLanguage.ENGLISH && remaining.isEmpty() && !candidate.isSymbol && !state.explicitVMode) {
+            if (commitValue != raw && raw.isNotEmpty() && candidate.annotation != "邮箱") {
+                softGesture.lastEnglishAutoCorrectRaw = raw
+                softGesture.lastEnglishAutoCorrectCommitted = if (shouldAppendEnglishAutoSpace) "$commitValue " else commitValue
+                softGesture.lastEnglishAutoCorrectAtMs = android.os.SystemClock.uptimeMillis()
+            } else {
+                softGesture.lastEnglishAutoCorrectRaw = ""
+                softGesture.lastEnglishAutoCorrectCommitted = ""
+            }
+        }
+
         if (candidate.isRadical || candidate.isSymbol) {
             inlineLexicon.recordSymbolUsageAsync(commitValue)
         } else if (canLearn && state.inputLanguage == InputLanguage.CHINESE && !PinyinEngine.isUrlOrEmailRaw(consumedCode)) {
@@ -1212,10 +1399,18 @@ class PadKeyImeService : InputMethodService() {
             if (prevCtxWord.isNotEmpty()) {
                 PinyinBigramIndex.recordUserBigram(prevCtxWord, commitValue, serviceScope, database)
             }
+        } else if (canLearn && state.inputLanguage == InputLanguage.ENGLISH && !state.explicitVMode &&
+            '@' !in commitValue && EnglishEngine.isAsciiEnglishWord(commitValue)
+        ) {
+            EnglishEngine.recordSelectionAsync(commitValue, prevEnglishWord, serviceScope, database)
         }
 
         if (remaining.isNotEmpty()) {
-            if (canonicalCode.isNotEmpty()) {
+            if (stageAsPreEdit) {
+                preEditBuffer.push(rawCode = consumedCode, canonicalCode = canonicalCode, word = commitValue)
+                pendingPhraseCode = preEditBuffer.committedCanonicalCode
+                pendingPhraseWord = preEditBuffer.committedText
+            } else if (canonicalCode.isNotEmpty()) {
                 pendingPhraseCode += canonicalCode
                 pendingPhraseWord += commitValue
             }
@@ -1231,10 +1426,13 @@ class PadKeyImeService : InputMethodService() {
             } else {
                 val (nextCands, nextDisplay, nextHint) = when (state.inputLanguage) {
                     InputLanguage.CHINESE -> {
+                        val nextCtx = if (!state.isNoLearningField) {
+                            preEditBuffer.buildQueryContext(readContextBeforeCursor(12))
+                        } else commitValue
                         val nr = PinyinEngine.queryAll(
                             rawInput = remaining,
                             symbolUsage = inlineLexicon.cachedSymbolUsage,
-                            contextBeforeCursor = commitValue
+                            contextBeforeCursor = nextCtx
                         )
                         Triple(nr.candidates, nr.displayInfo.displayText, nr.displayInfo.correctedHint)
                     }
@@ -1253,6 +1451,7 @@ class PadKeyImeService : InputMethodService() {
                         composingDisplay = nextDisplay,
                         composingHint = nextHint,
                         composingCursor = remaining.length,
+                        preEditCommittedText = preEditBuffer.committedText,
                         candidates = nextCands,
                         candidateStripMode = CandidateStripMode.COMPOSING,
                         selectedCandidateIndex = 0,
@@ -1262,10 +1461,11 @@ class PadKeyImeService : InputMethodService() {
                 inlineLexicon.syncFloatingImeBar()
             }
         } else {
-            val fullCode = pendingPhraseCode + canonicalCode
-            val fullWord = pendingPhraseWord + commitValue
+            val fullCode = (if (preEditBuffer.isNotEmpty) preEditBuffer.committedCanonicalCode else pendingPhraseCode) + canonicalCode
+            val fullWord = if (preEditBuffer.isNotEmpty) preEditBuffer.combineForFinalCommit(commitValue) else (pendingPhraseWord + commitValue)
+            val hadPrefixPhrase = preEditBuffer.isNotEmpty || pendingPhraseWord.isNotEmpty()
             if (canLearn &&
-                pendingPhraseWord.isNotEmpty() &&
+                hadPrefixPhrase &&
                 fullCode.isNotEmpty() &&
                 !candidate.isRadical &&
                 !candidate.isSymbol &&
@@ -1278,11 +1478,12 @@ class PadKeyImeService : InputMethodService() {
             }
             val shouldPredictNext = trailingPunct == null &&
                 canLearn &&
-                state.inputLanguage == InputLanguage.CHINESE &&
+                (state.inputLanguage == InputLanguage.CHINESE ||
+                    (state.inputLanguage == InputLanguage.ENGLISH && !state.explicitVMode && '@' !in commitValue)) &&
                 !candidate.isRadical &&
                 !candidate.isSymbol &&
                 !PinyinEngine.isUrlOrEmailRaw(raw)
-            if (shouldPredictNext) {
+            if (shouldPredictNext && state.inputLanguage == InputLanguage.CHINESE) {
                 lastCommittedPinyinCode = fullCode
                 lastCommittedWord = fullWord
                 lastCommittedAtMs = System.currentTimeMillis()
@@ -1291,8 +1492,9 @@ class PadKeyImeService : InputMethodService() {
             if (trailingPunct != null) {
                 softGesture.commitDirectText(trailingPunct)
             } else if (shouldPredictNext) {
-                showNextWordPredictions(fullWord)
+                showNextWordPredictions(if (state.inputLanguage == InputLanguage.ENGLISH) commitValue else fullWord)
             }
+            refreshEnglishAutoCap()
         }
     }
 
@@ -1357,6 +1559,7 @@ class PadKeyImeService : InputMethodService() {
             InputLanguage.JAPANESE -> InputLanguage.CHINESE
         }
         _uiState.update { it.copy(inputLanguage = next) }
+        refreshEnglishAutoCap()
     }
 
     internal fun toggleJapaneseMode() {
@@ -1370,6 +1573,7 @@ class PadKeyImeService : InputMethodService() {
             InputLanguage.JAPANESE
         }
         _uiState.update { it.copy(inputLanguage = next) }
+        refreshEnglishAutoCap()
     }
 
     internal fun isNumericOnlyField(info: EditorInfo?): Boolean {
@@ -1394,6 +1598,13 @@ class PadKeyImeService : InputMethodService() {
     internal fun isIncognitoField(info: EditorInfo?): Boolean {
         if (info == null) return false
         return (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+    }
+
+    internal fun isEmailField(info: EditorInfo?): Boolean {
+        if (info == null) return false
+        val variation = info.inputType and InputType.TYPE_MASK_VARIATION
+        return variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
+            variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
     }
 
     internal fun isEnglishPreferredField(info: EditorInfo?): Boolean {

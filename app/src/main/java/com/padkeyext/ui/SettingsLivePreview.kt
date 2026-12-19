@@ -129,7 +129,7 @@ internal fun LiveSoftKeyboardPreview(
         PreviewKeyboardTopBar(
             palette = palette, effectiveMode = effectiveMode, isFloatingKb = isFloatingKb,
             toolbarAlign = toolbarAlign, visibleToolbar = visibleToolbar,
-            splitHalfPct = splitHalfPct, settings = settings
+            splitHalfPct = splitHalfPct, activeProfile = activeProfile
         )
 
         PreviewKeyPopup(palette = palette, settings = settings, effectiveMode = effectiveMode)
@@ -163,7 +163,8 @@ internal fun LiveSoftKeyboardPreview(
 
         // Live Bottom Chin preview (reflects enabled, height, right quick action & bottom cursor bar!)
         PreviewBottomChin(
-            palette = palette, settings = settings, effectiveMode = effectiveMode, isFloatingKb = isFloatingKb
+            palette = palette, settings = settings, activeProfile = activeProfile,
+            effectiveMode = effectiveMode, isFloatingKb = isFloatingKb
         )
     }
     }
@@ -177,7 +178,7 @@ private fun PreviewKeyboardTopBar(
     toolbarAlign: Int,
     visibleToolbar: List<String>,
     splitHalfPct: Int,
-    settings: PadKeySettings
+    activeProfile: SoftKeyboardOrientationProfile
 ) {
     fun previewLabelFor(id: String): Pair<String, Boolean> = when (id) {
         SoftToolbarItem.SPLIT.id -> (if (effectiveMode == PreviewLayoutMode.FULL) "◫ 分体" else "◫ 合拢") to false
@@ -239,8 +240,8 @@ private fun PreviewKeyboardTopBar(
         }
 
         // Live Candidate Micro-Trackpad bar preview in split mode when enabled
-        if (effectiveMode == PreviewLayoutMode.SPLIT_ABC && settings.enableCandidateTrackpad) {
-            val trackW = (settings.candidateTrackpadWidthDp * 0.56f).dp.coerceIn(78.dp, 165.dp)
+        if (effectiveMode == PreviewLayoutMode.SPLIT_ABC && activeProfile.enableCandidateTrackpad) {
+            val trackW = (activeProfile.candidateTrackpadWidthDp * 0.56f).dp.coerceIn(78.dp, 165.dp)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -273,7 +274,7 @@ private fun PreviewKeyboardTopBar(
                         Text("3 键盘", fontSize = 10.sp, color = palette.subText, style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)))
                     }
                 }
-                if (settings.candidateTrackpadOnLeft) {
+                if (activeProfile.candidateTrackpadOnLeft) {
                     trackChip()
                     candStrip()
                 } else {
@@ -839,9 +840,15 @@ private fun PreviewSymbolPanel(
 }
 
 @Composable
-private fun PreviewBottomChin(palette: ResolvedKeyboardPalette, settings: PadKeySettings, effectiveMode: PreviewLayoutMode, isFloatingKb: Boolean) {
-    if (!isFloatingKb && settings.softKeyboardBottomChinEnabled && effectiveMode != PreviewLayoutMode.SYMBOL) {
-        val previewChinH = (settings.softKeyboardBottomChinHeightDp * 0.42f).dp.coerceIn(11.dp, 24.dp)
+private fun PreviewBottomChin(
+    palette: ResolvedKeyboardPalette,
+    settings: PadKeySettings,
+    activeProfile: SoftKeyboardOrientationProfile,
+    effectiveMode: PreviewLayoutMode,
+    isFloatingKb: Boolean
+) {
+    if (!isFloatingKb && activeProfile.bottomChinEnabled && effectiveMode != PreviewLayoutMode.SYMBOL) {
+        val previewChinH = (activeProfile.bottomChinHeightDp * 0.42f).dp.coerceIn(11.dp, 24.dp)
         val rightLabel = when (settings.softBottomChinRightAction) {
             AppPrefs.CHIN_ACTION_CLIPBOARD -> "剪贴板"
             AppPrefs.CHIN_ACTION_EMOJI -> "表情"
@@ -1133,54 +1140,6 @@ internal fun AppearancePinnedPreviewCard(
     }
 }
 
-@Composable
-internal fun AppearanceClipboardCard(
-    settings: PadKeySettings,
-    previewMode: PreviewLayoutMode,
-    onPreviewModeChange: (PreviewLayoutMode) -> Unit,
-    editingLandscape: Boolean,
-    onEditingLandscapeChange: (Boolean) -> Unit,
-    sectionAnchors: SnapshotStateMap<String, Int>
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .onGloballyPositioned { sectionAnchors["CLIPBOARD"] = it.positionInParent().y.toInt() },
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
-    ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "剪贴板面板样式与交互",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                TextButton(onClick = { onPreviewModeChange(PreviewLayoutMode.CLIPBOARD) }) {
-                    Text("预览剪贴板")
-                }
-            }
-
-            SettingSwitchRow(
-                title = "手机竖屏剪贴板默认展开全文预览",
-                subtitle = "默认关闭保持紧凑列表（支持左右滑单条展开或收起全文预览）；切到「竖屏」预览可实时查看效果",
-                checked = settings.phoneClipboardPreviewExpanded,
-                onCheckedChange = {
-                    AppPrefs.setPhoneClipboardPreviewExpanded(it)
-                    onEditingLandscapeChange(false)
-                    onPreviewModeChange(PreviewLayoutMode.CLIPBOARD)
-                }
-            )
-        }
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AppearanceToolbarCard(
@@ -1207,7 +1166,7 @@ internal fun AppearanceToolbarCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "候选词微触控区与顶栏工具自定义",
+                    text = "顶栏工具自定义",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -1215,68 +1174,6 @@ internal fun AppearanceToolbarCard(
                     Text("恢复顶栏默认")
                 }
             }
-
-            SettingSwitchRow(
-                title = "分体键盘：候选词微触控区（连续滚动 + 序号提示）",
-                subtitle = "大拇指滑选可视候选词、松手发送；左右边缘 ‹/› 连续顺滑滚动整条候选流；最右 ✕ 取消",
-                checked = settings.enableCandidateTrackpad,
-                onCheckedChange = {
-                    AppPrefs.setEnableCandidateTrackpad(it)
-                    onPreviewModeChange(PreviewLayoutMode.SPLIT_ABC)
-                }
-            )
-
-            if (settings.enableCandidateTrackpad) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("微触控区停靠侧", style = MaterialTheme.typography.bodyMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = !settings.candidateTrackpadOnLeft,
-                            onClick = {
-                                AppPrefs.setCandidateTrackpadOnLeft(false)
-                                onPreviewModeChange(PreviewLayoutMode.SPLIT_ABC)
-                            },
-                            label = { Text("右侧（默认）") }
-                        )
-                        FilterChip(
-                            selected = settings.candidateTrackpadOnLeft,
-                            onClick = {
-                                AppPrefs.setCandidateTrackpadOnLeft(true)
-                                onPreviewModeChange(PreviewLayoutMode.SPLIT_ABC)
-                            },
-                            label = { Text("左侧") }
-                        )
-                    }
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("候选词微触控区宽度", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Text(
-                            text = "${settings.candidateTrackpadWidthDp} dp",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    Slider(
-                        value = settings.candidateTrackpadWidthDp.toFloat(),
-                        onValueChange = {
-                            AppPrefs.setCandidateTrackpadWidthDp(it.toInt())
-                            onPreviewModeChange(PreviewLayoutMode.SPLIT_ABC)
-                        },
-                        valueRange = AppPrefs.MIN_CANDIDATE_TRACKPAD_WIDTH_DP.toFloat()..AppPrefs.MAX_CANDIDATE_TRACKPAD_WIDTH_DP.toFloat()
-                    )
-                }
-            }
-
-            HorizontalDivider()
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1304,46 +1201,44 @@ internal fun AppearanceToolbarCard(
             }
 
             Text(
-                text = "顶栏按钮显隐与排序（改动实时反映在上方预览）",
+                text = "顶栏按钮显隐与排序（按住右侧 ☰ 拖动，改动实时反映在上方预览）",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            settings.softToolbarOrder.forEachIndexed { idx, id ->
-                val item = SoftToolbarItem.fromId(id) ?: return@forEachIndexed
+            DragReorderColumn(
+                items = settings.softToolbarOrder,
+                keySelector = { it },
+                onCommitOrder = { nextOrder -> AppPrefs.setSoftToolbarOrder(nextOrder) },
+                rowHeight = 46.dp,
+                rowGap = 6.dp
+            ) { idx, id, isDragging, isHighlighted ->
+                val item = SoftToolbarItem.fromId(id)
                 val visible = id !in settings.softToolbarHidden
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (isDragging || isHighlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "${idx + 1}. ${item.label}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(
-                            enabled = idx > 0,
-                            onClick = { AppPrefs.moveSoftToolbarItem(id, -1) }
-                        ) { Text("↑") }
-                        TextButton(
-                            enabled = idx < settings.softToolbarOrder.lastIndex,
-                            onClick = { AppPrefs.moveSoftToolbarItem(id, +1) }
-                        ) { Text("↓") }
-                        Switch(
-                            checked = visible,
-                            onCheckedChange = { AppPrefs.setSoftToolbarItemVisible(id, it) }
-                        )
-                    }
+                    Text(
+                        text = "${idx + 1}",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isDragging || isHighlighted) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
                 }
+                Text(
+                    text = item?.label ?: id,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (isDragging || isHighlighted) FontWeight.Bold else FontWeight.Medium,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 10.dp)
+                )
+                Switch(
+                    checked = visible,
+                    onCheckedChange = { AppPrefs.setSoftToolbarItemVisible(id, it) }
+                )
             }
         }
     }

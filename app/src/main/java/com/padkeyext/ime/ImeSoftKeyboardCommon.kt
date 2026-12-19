@@ -14,7 +14,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -76,17 +75,15 @@ internal val LocalSoftSelecting2D = compositionLocalOf { false }
 
 internal val LocalSoftComposingActive = compositionLocalOf { false }
 
+internal val LocalSoftLongPressDelayMs = compositionLocalOf { AppPrefs.DEFAULT_SOFT_LONG_PRESS_DELAY_MS.toLong() }
+
 /**
  * Runtime-configurable soft-key long-press delay (PadKeySettings.softLongPressDelayMs, default 320 ms).
- * Collected as Compose state — this file must never read `AppPrefs.settings.value` inside composition
- * (compose lint StateFlowValueCalledInComposition). Callers use the value directly or capture it with
- * `rememberUpdatedState(...)` for pointer/coroutine handlers.
+ * Sourced from [LocalSoftLongPressDelayMs] (provided once at keyboard root from the narrow
+ * `SoftKeyboardSettingsSlice`) so individual keys never subscribe to the full `AppPrefs.settings`.
  */
 @Composable
-internal fun rememberSoftLongPressDelayMs(): Long {
-    val prefs by AppPrefs.settings.collectAsState()
-    return prefs.softLongPressDelayMs.toLong()
-}
+internal fun rememberSoftLongPressDelayMs(): Long = LocalSoftLongPressDelayMs.current
 
 internal typealias SoftKbPalette = ResolvedKeyboardPalette
 
@@ -113,10 +110,10 @@ internal fun punctPackFor(lang: InputLanguage): SoftPunctPack = when (lang) {
     )
     InputLanguage.ENGLISH -> SoftPunctPack(
         comma = ",", commaSub = ";", period = ".", periodSub = "...",
-        abcR2 = listOf("~", "!", "@", "#", "%", "\"", "\"", "*", "?"),
+        abcR2 = listOf("~", "!", "@", "#", "%", "'", "\"", "*", "?"),
         abcR3 = listOf("(", ")", "-", "_", ":", ";", "/"),
         p1 = listOf("!", "?", ":", ";", "/"),
-        p2 = listOf("(", ")", "\"", "\"", "<", ">"),
+        p2 = listOf("(", ")", "'", "\"", "<", ">"),
         p3 = listOf("~", "@", "#", "$", "%", "&")
     )
     InputLanguage.JAPANESE -> SoftPunctPack(

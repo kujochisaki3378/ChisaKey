@@ -42,7 +42,14 @@ object SymbolAssetsIndex {
     private var bySymbolMap: Map<String, SymbolEntry> = emptyMap()
 
     @Volatile
-    private var pinyinToEmojiMap: Map<String, SymbolEntry> = emptyMap()
+    private var pinyinToEmojiMap: Map<String, List<SymbolEntry>> = emptyMap()
+
+    @Volatile
+    private var pinyinToKaomojiMap: Map<String, List<SymbolEntry>> = emptyMap()
+
+    private val shortEmojiAliases: Set<String> = setOf(
+        "ye", "ok", "ku", "nu", "tu", "yu", "ai", "ha", "wa", "bi", "qi"
+    )
 
     private val _emojiCount = MutableStateFlow(0)
     val emojiCount: StateFlow<Int> = _emojiCount.asStateFlow()
@@ -183,24 +190,56 @@ object SymbolAssetsIndex {
         for (k in kaomojiEntries) symMap.putIfAbsent(k.symbol, k)
         bySymbolMap = symMap
 
-        val pyMap = HashMap<String, SymbolEntry>(emojiEntries.size * 2)
+        val pyEmojiLists = HashMap<String, MutableList<SymbolEntry>>(emojiEntries.size * 2)
+        fun addEmojiAlias(alias: String, entry: SymbolEntry) {
+            val bucket = pyEmojiLists.getOrPut(alias) { ArrayList(3) }
+            if (bucket.none { it.symbol == entry.symbol } && bucket.size < 6) {
+                bucket.add(entry)
+            }
+        }
+        // Preferred defaults always lead their alias bucket while preserving secondary matches (e.g. yezi -> 🥥 & 🍃).
+        for ((py, sym) in preferredPinyinEmojis) {
+            symMap[sym]?.let { addEmojiAlias(py, it) }
+        }
         for (e in emojiEntries) {
             val primaryAlias = e.aliases.firstOrNull()
-            if (primaryAlias != null && (primaryAlias.length >= 3 || primaryAlias in setOf("ok", "ku", "nu", "tu", "yu"))) {
-                pyMap.putIfAbsent(primaryAlias, e)
+            if (primaryAlias != null &&
+                (primaryAlias.length >= 3 || primaryAlias in shortEmojiAliases) &&
+                primaryAlias.all { it in 'a'..'z' }
+            ) {
+                addEmojiAlias(primaryAlias, e)
             }
         }
         for (e in emojiEntries) {
             for (alias in e.aliases) {
-                if ((alias.length >= 3 || alias in setOf("ok", "ku", "nu", "tu", "yu")) && alias.all { it in 'a'..'z' }) {
-                    pyMap.putIfAbsent(alias, e)
+                if ((alias.length >= 3 || alias in shortEmojiAliases) && alias.all { it in 'a'..'z' }) {
+                    addEmojiAlias(alias, e)
                 }
             }
         }
-        for ((py, sym) in preferredPinyinEmojis) {
-            symMap[sym]?.let { pyMap[py] = it }
+        pinyinToEmojiMap = pyEmojiLists
+
+        val pyKaomojiLists = HashMap<String, MutableList<SymbolEntry>>(kaomojiEntries.size * 2)
+        fun addKaomojiAlias(alias: String, entry: SymbolEntry) {
+            val bucket = pyKaomojiLists.getOrPut(alias) { ArrayList(3) }
+            if (bucket.none { it.symbol == entry.symbol } && bucket.size < 4) {
+                bucket.add(entry)
+            }
         }
-        pinyinToEmojiMap = pyMap
+        for (k in kaomojiEntries) {
+            val primaryAlias = k.aliases.firstOrNull()
+            if (primaryAlias != null && primaryAlias.length >= 3 && primaryAlias.all { it in 'a'..'z' }) {
+                addKaomojiAlias(primaryAlias, k)
+            }
+        }
+        for (k in kaomojiEntries) {
+            for (alias in k.aliases) {
+                if (alias.length >= 3 && alias.all { it in 'a'..'z' }) {
+                    addKaomojiAlias(alias, k)
+                }
+            }
+        }
+        pinyinToKaomojiMap = pyKaomojiLists
     }
 
     private fun unescapeValue(raw: String): String {
@@ -230,12 +269,51 @@ object SymbolAssetsIndex {
         return bySymbolMap[symbol]
     }
 
-    fun matchEmojiForPinyin(cleanPinyin: String): SymbolEntry? {
-        if (cleanPinyin.length < 2) return null
+    fun matchEmojiForPinyin(cleanPinyin: String): SymbolEntry? =
+        matchEmojisForPinyin(cleanPinyin, limit = 1).firstOrNull()
+
+    fun matchEmojisForPinyin(cleanPinyin: String, limit: Int = 3): List<SymbolEntry> {
+        if (cleanPinyin.length < 2 || limit <= 0) return emptyList()
         val low = cleanPinyin.lowercase()
-        CustomLexiconStore.matchCustomEmojiForPinyin(low)?.let { return it }
-        val builtIn = pinyinToEmojiMap[low] ?: return null
-        return if (builtIn.symbol in CustomLexiconStore.hiddenEmojis.value) null else builtIn
+        val out = ArrayList<SymbolEntry>(limit)
+        val seen = HashSet<String>(limit * 2)
+        for (custom in CustomLexiconStore.matchCustomEmojisForPinyin(low, limit)) {
+            if (seen.add(custom.symbol)) {
+                out.add(custom)
+                if (out.size >= limit) return out
+            }
+        }
+        val hidden = CustomLexiconStore.hiddenEmojis.value
+        val builtIns = pinyinToEmojiMap[low].orEmpty()
+        for (entry in builtIns) {
+            if (entry.symbol !in hidden && seen.add(entry.symbol)) {
+                out.add(entry)
+                if (out.size >= limit) break
+            }
+        }
+        return out
+    }
+
+    fun matchKaomojisForPinyin(cleanPinyin: String, limit: Int = 2): List<SymbolEntry> {
+        if (cleanPinyin.length < 2 || limit <= 0) return emptyList()
+        val low = cleanPinyin.lowercase()
+        val out = ArrayList<SymbolEntry>(limit)
+        val seen = HashSet<String>(limit * 2)
+        for (custom in CustomLexiconStore.matchCustomKaomojisForPinyin(low, limit)) {
+            if (seen.add(custom.symbol)) {
+                out.add(custom)
+                if (out.size >= limit) return out
+            }
+        }
+        val hidden = CustomLexiconStore.hiddenKaomojis.value
+        val builtIns = pinyinToKaomojiMap[low].orEmpty()
+        for (entry in builtIns) {
+            if (entry.symbol !in hidden && seen.add(entry.symbol)) {
+                out.add(entry)
+                if (out.size >= limit) break
+            }
+        }
+        return out
     }
 
     fun searchEmoji(
@@ -324,6 +402,7 @@ object SymbolAssetsIndex {
             return 600.0
         }
         if (entry.name.contains(rawLower, ignoreCase = true) ||
+            entry.subGroup.contains(rawLower, ignoreCase = true) ||
             entry.aliases.any { it.contains(noSpaces, ignoreCase = true) }
         ) {
             return 250.0

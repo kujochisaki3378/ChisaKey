@@ -50,6 +50,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.padkeyext.data.prefs.AppPrefs
@@ -116,6 +117,7 @@ data class OverlayCallbacks(
     val onToggleQueueClip: (id: Long) -> Unit = {},
     val onPasteNextQueue: () -> Unit = {},
     val onSelectSymbolTab: (Int) -> Unit = {},
+    val onSelectSymbolGroup: (String) -> Unit = {},
     val onToggleSymbolLock: () -> Unit = {},
     val onSelectSymbol: (String) -> Unit = {},
     val onTogglePinSymbol: (String) -> Unit = {},
@@ -141,7 +143,8 @@ data class OverlayCallbacks(
 fun OverlayPanel(
     state: OverlayUiState,
     callbacks: OverlayCallbacks = OverlayCallbacks(),
-    isDockedSoftKeyboard: Boolean = false
+    isDockedSoftKeyboard: Boolean = false,
+    lockedDockedHeightDp: Dp? = null
 ) {
     if (state.mode == PanelMode.NONE) return
 
@@ -200,6 +203,7 @@ fun OverlayPanel(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (lockedDockedHeightDp != null) Modifier.height(lockedDockedHeightDp) else Modifier)
                 .background(palette.panelBg),
             shape = RoundedCornerShape(0.dp),
             color = palette.panelBg
@@ -207,6 +211,7 @@ fun OverlayPanel(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(if (lockedDockedHeightDp != null) Modifier.fillMaxSize() else Modifier)
                     .padding(top = 6.dp, bottom = safeBottom),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -228,7 +233,10 @@ fun OverlayPanel(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(gridAreaHeight)
+                        .then(
+                            if (lockedDockedHeightDp != null) Modifier.weight(1f)
+                            else Modifier.height(gridAreaHeight)
+                        )
                 ) {
                     when (state.mode) {
                         PanelMode.CLIPBOARD -> ClipboardSplitContent(
@@ -247,6 +255,9 @@ fun OverlayPanel(
                             overrideWidthDp = screenWidthDp,
                             isDockedSoft = true,
                             palette = palette,
+                            categoryOrder = settings.symbolCategoryOrder,
+                            symbolGroupOrder = settings.symbolGroupOrder,
+                            hiddenSymbolGroups = settings.hiddenSymbolGroups,
                             releaseToCommit = softProfile.symbolTrackpadReleaseToCommit,
                             trackpadOnLeft = softProfile.symbolTrackpadOnLeft,
                             trackpadSameSideAsTabs = settings.symbolTrackpadSameSideAsTabs,
@@ -302,6 +313,7 @@ fun OverlayPanel(
                             AppPrefs.CHIN_ACTION_EMOJI -> "表情" to {
                                 callbacks.onSwitchMode(PanelMode.SYMBOL)
                                 callbacks.onSelectSymbolTab(SymbolRepository.CAT_EMOJI)
+                                callbacks.onSelectSymbolGroup(com.padkeyext.data.symbol.SymbolGroupKey.builtIn(SymbolRepository.CAT_EMOJI))
                             }
                             AppPrefs.CHIN_ACTION_SYMBOL -> "符号" to { callbacks.onSwitchMode(PanelMode.SYMBOL) }
                             AppPrefs.CHIN_ACTION_EDIT -> "返回" to { callbacks.onClose() }
@@ -401,7 +413,10 @@ fun OverlayPanel(
                     )
                     PanelMode.SYMBOL -> SymbolGridContent(
                         state = state,
-                        callbacks = callbacks
+                        callbacks = callbacks,
+                        categoryOrder = settings.symbolCategoryOrder,
+                        symbolGroupOrder = settings.symbolGroupOrder,
+                        hiddenSymbolGroups = settings.hiddenSymbolGroups
                     )
                     PanelMode.NONE -> Unit
                 }

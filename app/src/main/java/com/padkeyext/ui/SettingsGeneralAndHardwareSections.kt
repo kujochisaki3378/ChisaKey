@@ -56,7 +56,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * CLIPBOARD tab: 剪贴板与隐私, 符号面板微触控, 智能标点与排版.
+ * CLIPBOARD tab: 剪贴板与隐私, 智能标点与排版.
  *
  * All settings values arrive through [settings] (never read a StateFlow in composition); every write
  * goes through the existing [AppPrefs] setters so the rest of the app stays in sync.
@@ -70,8 +70,6 @@ fun SettingsClipboardAndFormattingSection(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showClearClipboardDialog by remember { mutableStateOf(false) }
-    var editingLandscape by remember { mutableStateOf(false) }
-    val activeProfile = settings.softProfile(editingLandscape)
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         // ────────────────────────────── 剪贴板与隐私 ──────────────────────────────
@@ -120,116 +118,6 @@ fun SettingsClipboardAndFormattingSection(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            }
-        }
-
-        // ────────────────────────────── 符号面板微触控 ──────────────────────────────
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "符号面板微触控",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(
-                            selected = !editingLandscape,
-                            onClick = { editingLandscape = false },
-                            label = { Text("竖屏") }
-                        )
-                        FilterChip(
-                            selected = editingLandscape,
-                            onClick = { editingLandscape = true },
-                            label = { Text("横屏") }
-                        )
-                    }
-                }
-                Text(
-                    text = "符号分类栏与 2D 拇指触控区的布局；下方开关与滑杆作用于${if (editingLandscape) "横屏" else "竖屏"}配置",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                SettingSwitchRow(
-                    title = "符号触控区：松手即上屏（关闭则为滑停+轻点上屏）",
-                    subtitle = "开启：小框内滑选并松手直接输出（上拖到取消条可撤回）；关闭：滑停后轻点或点「上屏」输出",
-                    checked = activeProfile.symbolTrackpadReleaseToCommit,
-                    onCheckedChange = { AppPrefs.setSymbolTrackpadReleaseToCommit(editingLandscape, it) }
-                )
-                SettingSwitchRow(
-                    title = "符号面板：拇指触控区与分类栏同侧并排",
-                    subtitle = "开启：[分类 | 微触控 | 网格]（同侧单手操作）；关闭：分类与微触控分置两侧",
-                    checked = settings.symbolTrackpadSameSideAsTabs,
-                    onCheckedChange = { AppPrefs.setSymbolTrackpadSameSideAsTabs(it) }
-                )
-                SettingSwitchRow(
-                    title = "符号面板：拇指触控区靠左（同侧或对侧均生效）",
-                    subtitle = "控制触控区位于左侧或右侧；开启同侧模式时分类栏随触控区一起靠左/靠右",
-                    checked = activeProfile.symbolTrackpadOnLeft,
-                    onCheckedChange = { AppPrefs.setSymbolTrackpadOnLeft(editingLandscape, it) }
-                )
-                SettingSwitchRow(
-                    title = "手机窄屏显示符号微触控区",
-                    subtitle = "默认关闭以释放手机全宽大符号网格；如需在手机上使用微触控可手动开启",
-                    checked = settings.symbolShowTrackpadOnPhone,
-                    onCheckedChange = { AppPrefs.setSymbolShowTrackpadOnPhone(it) }
-                )
-
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "${if (editingLandscape) "横屏" else "竖屏"}符号分类选项卡宽度",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = "${activeProfile.symbolSidebarWidthDp} dp",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    Slider(
-                        value = activeProfile.symbolSidebarWidthDp.toFloat(),
-                        onValueChange = { AppPrefs.setSymbolSidebarWidthDp(editingLandscape, it.toInt()) },
-                        valueRange = AppPrefs.MIN_SYMBOL_SIDEBAR_WIDTH_DP.toFloat()..AppPrefs.MAX_SYMBOL_SIDEBAR_WIDTH_DP.toFloat()
-                    )
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "${if (editingLandscape) "横屏" else "竖屏"}符号拇指触控区宽度",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = "${activeProfile.symbolTrackpadWidthDp} dp",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    Slider(
-                        value = activeProfile.symbolTrackpadWidthDp.toFloat(),
-                        onValueChange = { AppPrefs.setSymbolTrackpadWidthDp(editingLandscape, it.toInt()) },
-                        valueRange = AppPrefs.MIN_SYMBOL_TRACKPAD_WIDTH_DP.toFloat()..AppPrefs.MAX_SYMBOL_TRACKPAD_WIDTH_DP.toFloat()
-                    )
-                }
             }
         }
 

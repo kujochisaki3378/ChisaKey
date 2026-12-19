@@ -30,4 +30,5 @@ Thumbs.db
 benchmark/raw_sources/
 benchmark/ext_dicts/
 benchmark/results/
+benchmark/competitors/
 .guh/

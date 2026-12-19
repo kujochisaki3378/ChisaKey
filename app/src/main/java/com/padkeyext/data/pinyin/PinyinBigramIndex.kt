@@ -290,6 +290,56 @@ object PinyinBigramIndex {
         }
     }
 
+    /** Records an ASCII English consecutive word transition (`prevWord` -> `nextWord`) into `user_bigrams`. */
+    fun recordUserEnglishBigram(
+        prevWord: String,
+        nextWord: String,
+        scope: CoroutineScope? = null,
+        database: AppDatabase? = null
+    ) {
+        val prev = prevWord.trim().lowercase()
+        val next = nextWord.trim()
+        if (prev.isEmpty() || next.isEmpty() || prev.length > 24 || next.length > 24) return
+        synchronized(userBigramLock) {
+            val set = userBigrams.getOrPut(prev) { LinkedHashSet(8) }
+            set.remove(next)
+            set.add(next)
+            if (set.size > 12) {
+                val it = set.iterator()
+                if (it.hasNext()) {
+                    it.next()
+                    it.remove()
+                }
+            }
+        }
+        if (scope != null && database != null) {
+            val now = System.currentTimeMillis()
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val dao = database.userBigramDao()
+                    val existing = dao.findExact(prev, next)
+                    if (existing != null) {
+                        dao.upsert(existing.copy(useCount = existing.useCount + 1, lastUsedAt = now))
+                    } else {
+                        dao.upsert(UserBigramEntity(prevWord = prev, nextWord = next, useCount = 1, lastUsedAt = now))
+                        dao.trimToLimit()
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    /** Returns user-learned next words (most recent first) for the given context key. */
+    fun lookupUserNextWords(prevWord: String, limit: Int = 10): List<Pair<String, Int>> {
+        if (prevWord.isEmpty()) return emptyList()
+        synchronized(userBigramLock) {
+            val set = userBigrams[prevWord] ?: return emptyList()
+            val list = set.toList().asReversed()
+            return list.take(limit).mapIndexed { idx, w -> w to (limit - idx) }
+        }
+    }
+
     /**
      * Extracts the most informative trailing Chinese context word from [textBeforeCursor].
      * Prefers the longest trailing CJK suffix (len 4..1) present in the Bigram vocabulary.
@@ -360,14 +410,23 @@ object PinyinBigramIndex {
                     return maxOf(bonus, staticBonus)
                 }
             }
-            // Soft backoff to last char of prevWord (e.g. "我们的" -> "的" -> "方案")
+            // Context-aware 1-char suffix backoff:
+            // - Trailing function char (e.g. "我们的" -> "的" -> "方案") uses moderate backoff (65%).
+            // - Trailing content char preserves verb-object collocations (e.g. "我要去" -> "北京" at 72%),
+            //   while blocking particle leaks ("好看" must NOT inherit lone verb "看 -> 得/地").
             if (prevWord.length >= 2) {
-                val lastCharId = m.findWordId(prevWord.substring(prevWord.length - 1))
-                if (lastCharId >= 0) {
-                    val qBackoff = m.lookupEdgeByte(lastCharId, nextId)
-                    if (qBackoff > 0) {
-                        val backoffBonus = (qBackoff / 255.0) * (MAX_BIGRAM_BONUS * 0.85)
-                        return maxOf(bonus, backoffBonus)
+                val lastChar = prevWord[prevWord.length - 1]
+                val isFuncTail = lastChar in FUNCTION_CONTEXT_CHARS
+                val skipParticleLeak = !isFuncTail && (nextWord == "得" || nextWord == "地")
+                if (!skipParticleLeak) {
+                    val lastCharId = m.findWordId(lastChar.toString())
+                    if (lastCharId >= 0) {
+                        val qBackoff = m.lookupEdgeByte(lastCharId, nextId)
+                        if (qBackoff > 0) {
+                            val scale = if (isFuncTail) 0.65 else 0.72
+                            val backoffBonus = (qBackoff / 255.0) * (MAX_BIGRAM_BONUS * scale)
+                            return maxOf(bonus, backoffBonus)
+                        }
                     }
                 }
             }

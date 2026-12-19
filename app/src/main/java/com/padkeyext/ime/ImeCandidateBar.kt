@@ -42,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,6 +57,7 @@ import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -268,7 +270,11 @@ data class ImeUiState(
     val isPasswordField: Boolean = false,
     val isIncognitoField: Boolean = false,
     val inputSessionId: Int = 0,
-    val inlineLexiconDraft: InlineLexiconDraft? = null
+    val inlineLexiconDraft: InlineLexiconDraft? = null,
+    val explicitVMode: Boolean = false,
+    val englishAutoCapRequested: Boolean = false,
+    val englishAutoCapCapsLock: Boolean = false,
+    val preEditCommittedText: String = ""
 ) {
     val isChineseMode: Boolean get() = inputLanguage == InputLanguage.CHINESE
 
@@ -348,6 +354,12 @@ fun ImeRootView(
     var floatOffsetY by remember { mutableFloatStateOf(0f) }
     var rootSizePx by remember { mutableStateOf(IntSize.Zero) }
     var cardSizePx by remember { mutableStateOf(IntSize.Zero) }
+    val density = LocalDensity.current
+    val orientation = LocalConfiguration.current.orientation
+    var measuredSoftHeightPx by remember(orientation, state.softKeyboardFloating) { mutableIntStateOf(0) }
+    val lockedDockedHeightDp = remember(measuredSoftHeightPx, density) {
+        if (measuredSoftHeightPx > 0) with(density) { measuredSoftHeightPx.toDp() } else null
+    }
 
     LaunchedEffect(state.softKeyboardFloating, state.softKeyboardFloatingAlign) {
         floatOffsetX = 0f
@@ -414,9 +426,16 @@ fun ImeRootView(
                     OverlayPanel(
                         state = state.overlayState,
                         callbacks = overlayCallbacks,
-                        isDockedSoftKeyboard = true
+                        isDockedSoftKeyboard = true,
+                        lockedDockedHeightDp = lockedDockedHeightDp
                     )
-                } else {                    ImeSoftKeyboard(
+                } else {
+                    Box(
+                        modifier = Modifier.onSizeChanged { sz ->
+                            if (sz.height > 0) measuredSoftHeightPx = sz.height
+                        }
+                    ) {
+                    ImeSoftKeyboard(
                         state = state,
                         candidateActions = candidateActions,
                         softInputActions = softInputActions,
@@ -443,6 +462,7 @@ fun ImeRootView(
                         ),
                         inlineLexiconActions = inlineLexiconActions
                     )
+                    }
                 }
             } else {
                 if (showOverlay) {
@@ -513,7 +533,7 @@ fun ComposingCandidateBar(
         label = "composingEnter"
     )
 
-    val themeSettings by AppPrefs.settings.collectAsState()
+    val themeSettings by AppPrefs.candidateBarSettings.collectAsState()
     val palette = KeyboardThemePresets.resolve(themeSettings, isSystemInDarkTheme())
     val scale = (themeSettings.hwCandidateBarScalePercent.coerceIn(
         AppPrefs.MIN_HW_BAR_SCALE_PERCENT,
@@ -647,6 +667,20 @@ fun ComposingCandidateBar(
                         }
                     }
                     var composingTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+                    if (state.preEditCommittedText.isNotEmpty()) {
+                        Text(
+                            text = state.preEditCommittedText,
+                            fontSize = (12f * scale).sp,
+                            fontWeight = FontWeight.Medium,
+                            style = TextStyle(
+                                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                lineHeight = (14f * scale).sp
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                            color = palette.keyText
+                        )
+                    }
                     Text(
                         text = annotatedComposing,
                         fontSize = (12f * scale).sp,
@@ -901,7 +935,7 @@ fun IdleFloatingPill(
         )
     }
 
-    val themeSettings by AppPrefs.settings.collectAsState()
+    val themeSettings by AppPrefs.candidateBarSettings.collectAsState()
     val palette = KeyboardThemePresets.resolve(themeSettings, isSystemInDarkTheme())
 
     Surface(
@@ -959,7 +993,7 @@ fun IdleDrawerContent(
     onSummonSoftKeyboard: () -> Unit = {},
     onSwitchIme: () -> Unit
 ) {
-    val themeSettings by AppPrefs.settings.collectAsState()
+    val themeSettings by AppPrefs.candidateBarSettings.collectAsState()
     val palette = KeyboardThemePresets.resolve(themeSettings, isSystemInDarkTheme())
     val dockedRight = state.isIdleDockedRight
     Box(
@@ -1023,7 +1057,7 @@ private fun IdleStatusBarInline(
     onTogglePositionMode: () -> Unit,
     onSummonSoftKeyboard: () -> Unit = {}
 ) {
-    val themeSettings by AppPrefs.settings.collectAsState()
+    val themeSettings by AppPrefs.candidateBarSettings.collectAsState()
     val palette = KeyboardThemePresets.resolve(themeSettings, isSystemInDarkTheme())
     Surface(
         modifier = Modifier.height(42.dp),

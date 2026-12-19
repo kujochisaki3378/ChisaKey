@@ -125,13 +125,13 @@ private fun SoftCustomBottomRow(
             when (keyId) {
                 SoftBottomKey.SYMBOL.id -> SoftKeyCap(
                     label = "符",
-                    subTop = if (inputLanguage == InputLanguage.CHINESE) "V" else "",
+                    subTop = if (inputLanguage == InputLanguage.CHINESE || inputLanguage == InputLanguage.ENGLISH) "V" else "",
                     height = keyHeight,
                     weight = 1.20f,
                     kind = SoftKeyKind.FN,
                     palette = palette,
                     onTap = onOpenSymbol,
-                    onLongPress = if (inputLanguage == InputLanguage.CHINESE) onEnterVMode else null,
+                    onLongPress = if (inputLanguage == InputLanguage.CHINESE || inputLanguage == InputLanguage.ENGLISH) onEnterVMode else null,
                     onLongPressStateChange = onLongPressStateChange
                 )
                 SoftBottomKey.NUM123.id -> SoftKeyCap(
@@ -208,7 +208,7 @@ internal fun FullWidthAbcRows(
     isNoLearningField: Boolean,
     enableDynamicHitTarget: Boolean,
     enableDynamicAutoLearn: Boolean,
-    learnedOffsets: Map<Char, LearnedKeyOffset>,
+    learnedOffsetsProvider: () -> Map<Char, LearnedKeyOffset>,
     isParentTrackpadActive: Boolean,
     langLabel: String,
     enterLabel: String,
@@ -314,7 +314,7 @@ internal fun FullWidthAbcRows(
     }
 
     val latestNextWeights by rememberUpdatedState(nextWeights)
-    val latestLearnedOffsets by rememberUpdatedState(learnedOffsets)
+    val latestLearnedOffsetsProvider by rememberUpdatedState(learnedOffsetsProvider)
     val latestEnableDynamic by rememberUpdatedState(enableDynamicHitTarget && !isNoLearningField)
     val latestEnableAutoLearn by rememberUpdatedState(enableDynamicAutoLearn && !isNoLearningField)
     val latestEnableFlick by rememberUpdatedState(enableFlick)
@@ -405,7 +405,7 @@ internal fun FullWidthAbcRows(
                                     y = rootY,
                                     keys = letterKeys,
                                     nextWeights = latestNextWeights,
-                                    learnedOffsets = latestLearnedOffsets,
+                                    learnedOffsets = latestLearnedOffsetsProvider(),
                                     enablePredictive = latestEnableDynamic,
                                     enableAutoLearn = latestEnableAutoLearn
                                 )

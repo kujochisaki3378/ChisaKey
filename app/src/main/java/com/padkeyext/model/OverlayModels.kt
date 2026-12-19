@@ -2,6 +2,7 @@ package com.padkeyext.model
 
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.symbol.SymbolEntry
+import com.padkeyext.data.symbol.SymbolGroupKey
 import com.padkeyext.data.symbol.SymbolRepository
 
 enum class PanelMode {
@@ -25,6 +26,7 @@ data class OverlayUiState(
     val selectedIndex: Int = 0,
     val clipboardTabIndex: Int = 0,
     val activeTabIndex: Int = 0,
+    val activeGroupKey: String = SymbolGroupKey.builtIn(SymbolRepository.CAT_FREQUENT),
     val clipboardItems: List<ClipPreviewItem> = emptyList(),
     val symbolCategories: List<String> = SymbolRepository.categories,
     val symbolItems: List<SymbolEntry> = emptyList(),

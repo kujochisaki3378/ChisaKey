@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -28,6 +29,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -131,9 +133,13 @@ internal fun InlineLexiconEditorBar(
             }
         }
 
+        val isMultilineBody = field == InlineLexiconField.BODY && (value.contains('\n') || value.length > 24)
         Row(
             modifier = modifier
-                .height(34.dp)
+                .then(
+                    if (isMultilineBody) Modifier.heightIn(min = 44.dp, max = 96.dp)
+                    else Modifier.height(34.dp)
+                )
                 .clip(shape)
                 .background(if (active) palette.accentBg else palette.keyBg)
                 .border(
@@ -142,8 +148,8 @@ internal fun InlineLexiconEditorBar(
                     shape = shape
                 )
                 .clickable { onSelectField(field, null) }
-                .padding(horizontal = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(horizontal = 7.dp, vertical = if (isMultilineBody) 4.dp else 0.dp),
+            verticalAlignment = if (isMultilineBody) Alignment.Top else Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Text(
@@ -164,13 +170,16 @@ internal fun InlineLexiconEditorBar(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .horizontalScroll(fieldScroll)
+                    .then(
+                        if (isMultilineBody) Modifier.verticalScroll(fieldScroll)
+                        else Modifier.horizontalScroll(fieldScroll)
+                    )
             ) {
                 Text(
                     text = displayAnnotated,
                     fontSize = 12.sp,
-                    maxLines = 1,
-                    softWrap = false,
+                    maxLines = if (isMultilineBody) 6 else 1,
+                    softWrap = isMultilineBody,
                     onTextLayout = { textLayout = it },
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                     modifier = Modifier.pointerInput(field, value, active, draft.cursor) {
@@ -842,22 +851,35 @@ internal fun SoftTopBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    BlinkingComposingText(
-                        rawDisplay = rawDisplay,
-                        composingRawLength = state.composingRaw.length,
-                        caretOffset = caretOffset,
-                        fontSize = if (isEditingPinyin) 22.sp else 15.sp,
-                        letterSpacing = if (isEditingPinyin) 2.2.sp else 0.4.sp,
-                        textColor = palette.keyText,
-                        caretColor = palette.enterBg,
-                        composingRaw = state.composingRaw,
-                        shuangpinScheme = effectiveSpScheme,
-                        shuangpinShowRawKeys = settings.shuangpinDisplayRawKeys,
-                        onSetComposingCursor = { pos ->
-                            pinyinTappedEditing = true
-                            onSetComposingCursor(pos)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (state.preEditCommittedText.isNotEmpty()) {
+                            Text(
+                                text = state.preEditCommittedText,
+                                fontSize = if (isEditingPinyin) 22.sp else 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.keyText,
+                                maxLines = 1,
+                                softWrap = false,
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                            )
                         }
-                    )
+                        BlinkingComposingText(
+                            rawDisplay = rawDisplay,
+                            composingRawLength = state.composingRaw.length,
+                            caretOffset = caretOffset,
+                            fontSize = if (isEditingPinyin) 22.sp else 15.sp,
+                            letterSpacing = if (isEditingPinyin) 2.2.sp else 0.4.sp,
+                            textColor = palette.keyText,
+                            caretColor = palette.enterBg,
+                            composingRaw = state.composingRaw,
+                            shuangpinScheme = effectiveSpScheme,
+                            shuangpinShowRawKeys = settings.shuangpinDisplayRawKeys,
+                            onSetComposingCursor = { pos ->
+                                pinyinTappedEditing = true
+                                onSetComposingCursor(pos)
+                            }
+                        )
+                    }
                     if (isGlidingCursor) {
                         Text(
                             text = "◀▶",
@@ -1269,20 +1291,8 @@ internal fun SoftTopBar(
                 shuangpinScheme = effectiveSpScheme,
                 shuangpinShowRawKeys = settings.shuangpinDisplayRawKeys
             ).coerceIn(0, rawDisplay.length)
-            BlinkingComposingText(
-                rawDisplay = rawDisplay,
-                composingRawLength = state.composingRaw.length,
-                caretOffset = caretOffset,
-                fontSize = if (isEditingTabletPinyin) 17.5.sp else 13.sp,
-                textColor = palette.accentText,
-                caretColor = palette.enterBg,
-                composingRaw = state.composingRaw,
-                shuangpinScheme = effectiveSpScheme,
-                shuangpinShowRawKeys = settings.shuangpinDisplayRawKeys,
-                onSetComposingCursor = { pos ->
-                    tabletPinyinTappedEditing = true
-                    onSetComposingCursor(pos)
-                },
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .clip(RoundedCornerShape(7.dp))
                     .background(palette.pillBg)
@@ -1295,9 +1305,36 @@ internal fun SoftTopBar(
                     )
                     .padding(
                         horizontal = if (isEditingTabletPinyin) 11.dp else 8.dp,
-                        vertical = if (isEditingTabletPinyin) 5.dp else 5.dp
+                        vertical = 5.dp
                     )
-            )
+            ) {
+                if (state.preEditCommittedText.isNotEmpty()) {
+                    Text(
+                        text = state.preEditCommittedText,
+                        fontSize = if (isEditingTabletPinyin) 17.5.sp else 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.keyText,
+                        maxLines = 1,
+                        softWrap = false,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                    )
+                }
+                BlinkingComposingText(
+                    rawDisplay = rawDisplay,
+                    composingRawLength = state.composingRaw.length,
+                    caretOffset = caretOffset,
+                    fontSize = if (isEditingTabletPinyin) 17.5.sp else 13.sp,
+                    textColor = palette.accentText,
+                    caretColor = palette.enterBg,
+                    composingRaw = state.composingRaw,
+                    shuangpinScheme = effectiveSpScheme,
+                    shuangpinShowRawKeys = settings.shuangpinDisplayRawKeys,
+                    onSetComposingCursor = { pos ->
+                        tabletPinyinTappedEditing = true
+                        onSetComposingCursor(pos)
+                    }
+                )
+            }
             if (isGlidingCursor) {
                 Text(
                     text = "◀▶",
@@ -1394,7 +1431,7 @@ internal fun SoftTopBar(
                 SoftToolbarPill("↶ 撤销", palette, accent = true, compact = isCompactPhone, onClick = onUndo)
             }
             if (state.canUndoClipboardPaste) {
-                SoftToolbarPill("↶ 撤回粘贴", palette, accent = true, compact = isCompactPhone, onClick = onUndoClipboardPaste)
+                SoftToolbarPill("↶ 撤回输出", palette, accent = true, compact = isCompactPhone, onClick = onUndoClipboardPaste)
             }
             val isCorrection = state.candidateStripMode == CandidateStripMode.DELETE_CORRECTION
             val predListState = rememberLazyListState()
@@ -1541,7 +1578,7 @@ internal fun SoftTopBar(
                     SoftToolbarPill("↶ 撤销", palette, accent = true, onClick = onUndo)
                 }
                 if (state.canUndoClipboardPaste) {
-                    SoftToolbarPill("↶ 撤回粘贴", palette, accent = true, onClick = onUndoClipboardPaste)
+                    SoftToolbarPill("↶ 撤回输出", palette, accent = true, onClick = onUndoClipboardPaste)
                 }
                 if (recentClip != null) {
                     val snippet = recentClip.replace('\n', ' ').trim().let {
@@ -1604,7 +1641,7 @@ internal fun SoftTopBar(
             }
 
             if (isSplit && settings.softToolbarAlign == 2) {
-                // Split both sides: half on left thumb side, half on right thumb side
+                // Split both sides: fixed left buttons stay anchored on left; transient undo/clip pills appear in center gap!
                 val splitPoint = (orderedVisible.size + 1) / 2
                 val leftItems = orderedVisible.take(splitPoint)
                 val rightItems = orderedVisible.drop(splitPoint)
@@ -1615,22 +1652,27 @@ internal fun SoftTopBar(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    leadBadges()
                     leftItems.forEach { renderToolbarItem(it) }
                 }
-                if (statusBanner.isNotEmpty()) {
-                    Text(
-                        text = statusBanner,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.accentText,
-                        maxLines = 1,
-                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(palette.accentBg)
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    leadBadges()
+                    if (statusBanner.isNotEmpty()) {
+                        Text(
+                            text = statusBanner,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.accentText,
+                            maxLines = 1,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.accentBg)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
                 }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -1639,8 +1681,14 @@ internal fun SoftTopBar(
                     rightItems.forEach { renderToolbarItem(it) }
                 }
             } else {
-                // BoxWithConstraints + widthIn(min = maxWidth) ensures Alignment.End ("靠右")
-                // and Alignment.CenterHorizontally ("居中") work properly even inside horizontalScroll!
+                // Place transient undo/clip pills on the opposite (empty) side of toolbar alignment
+                // so fixed toolbar buttons NEVER shift position and cause mistaps:
+                // - Right-aligned (1): leadBadges stay on the empty LEFT side.
+                // - Left-aligned (0) / Centered (3): fixed buttons stay anchored on the left; leadBadges appear on the empty RIGHT side.
+                val badgesOnRight = settings.softToolbarAlign != 1
+                if (!badgesOnRight) {
+                    leadBadges()
+                }
                 BoxWithConstraints(modifier = Modifier.weight(1f)) {
                     val minScrollW = maxWidth
                     val pillGap = if (isCompactPhone) 3.5.dp else 5.dp
@@ -1655,7 +1703,6 @@ internal fun SoftTopBar(
                         },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        leadBadges()
                         orderedVisible.forEach { renderToolbarItem(it) }
                         if (statusBanner.isNotEmpty()) {
                             Text(
@@ -1672,6 +1719,9 @@ internal fun SoftTopBar(
                             )
                         }
                     }
+                }
+                if (badgesOnRight) {
+                    leadBadges()
                 }
             }
 

@@ -126,7 +126,6 @@ fun ImeSoftKeyboard(
     val onSaveInlineLexiconDraft = inlineLexiconActions.onSaveDraft
     val onCancelInlineLexiconDraft = inlineLexiconActions.onCancelDraft
     val themeSettings by AppPrefs.softKeyboardSettings.collectAsState()
-    val keyTouchOffsetJson by AppPrefs.keyTouchOffsetJsonFlow.collectAsState()
     val palette = KeyboardThemePresets.resolve(themeSettings, isSystemInDarkTheme())
     val config = LocalConfiguration.current
     val density = LocalDensity.current
@@ -146,67 +145,17 @@ fun ImeSoftKeyboard(
     }
 
     // Auto-learning personal finger touch-offset state (strictly disabled on password/incognito fields!)
-    var learnedOffsets by remember(keyTouchOffsetJson) {
-        mutableStateOf(DynamicKeyHitModel.parseOffsets(keyTouchOffsetJson))
-    }
-    data class PendingTouchSample(val ch: Char, val x: Float, val y: Float, val bounds: KeyHitBounds, val timeMs: Long)
-    val pendingWordSamples = remember { ArrayList<PendingTouchSample>(16) }
-    var lastDeletedSample by remember { mutableStateOf<PendingTouchSample?>(null) }
-    var lastDeletedAtMs by remember { mutableStateOf(0L) }
-    var prevComposingLen by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(state.composingRaw, state.isNoLearningField, themeSettings.enableDynamicKeyHitAutoLearn) {
-        val curLen = state.composingRaw.length
-        if (prevComposingLen > 0 && curLen == 0) {
-            // Word committed -> apply positive EMA learning if allowed
-            if (!state.isNoLearningField && themeSettings.enableDynamicKeyHitAutoLearn && pendingWordSamples.isNotEmpty()) {
-                val updated = HashMap(learnedOffsets)
-                for (s in pendingWordSamples) {
-                    updated[s.ch] = DynamicKeyHitModel.updateLearnedOffset(
-                        current = updated[s.ch],
-                        touchX = s.x,
-                        touchY = s.y,
-                        bounds = s.bounds,
-                        isCorrection = false
-                    )
-                }
-                learnedOffsets = updated
-                AppPrefs.setKeyTouchOffsetJsonSilent(DynamicKeyHitModel.serializeOffsets(updated))
-            }
-            pendingWordSamples.clear()
-        }
-        prevComposingLen = curLen
-    }
-
+    // Isolated in SoftTouchAutoLearnHolder so silent offset writes never recompose the keyboard tree.
+    val touchAutoLearn = rememberSoftTouchAutoLearnHolder(
+        composingRaw = state.composingRaw,
+        isNoLearningField = state.isNoLearningField,
+        enableAutoLearn = themeSettings.enableDynamicKeyHitAutoLearn
+    )
     val recordLetterTouchSample: (Char, Float, Float, KeyHitBounds) -> Unit = { ch, tx, ty, b ->
-        if (!state.isNoLearningField && themeSettings.enableDynamicKeyHitAutoLearn) {
-            val now = System.currentTimeMillis()
-            val del = lastDeletedSample
-            if (del != null && (now - lastDeletedAtMs) <= 1300L && del.ch != ch) {
-                // User just deleted an adjacent mistaken key and tapped `ch`: strong corrective sample!
-                val updated = HashMap(learnedOffsets)
-                updated[ch] = DynamicKeyHitModel.updateLearnedOffset(
-                    current = updated[ch],
-                    touchX = del.x,
-                    touchY = del.y,
-                    bounds = b,
-                    isCorrection = true
-                )
-                learnedOffsets = updated
-                AppPrefs.setKeyTouchOffsetJsonSilent(DynamicKeyHitModel.serializeOffsets(updated))
-                lastDeletedSample = null
-            }
-            if (pendingWordSamples.size < 24) {
-                pendingWordSamples.add(PendingTouchSample(ch, tx, ty, b, now))
-            }
-        }
+        touchAutoLearn.recordLetterTouchSample(ch, tx, ty, b)
     }
-
     val onTrackedBackspace: () -> Unit = {
-        if (pendingWordSamples.isNotEmpty()) {
-            lastDeletedSample = pendingWordSamples.removeAt(pendingWordSamples.lastIndex)
-            lastDeletedAtMs = System.currentTimeMillis()
-        }
+        touchAutoLearn.onBackspacePressed()
         onBackspace()
     }
     var isEditPanelOpen by remember { mutableStateOf(false) }
@@ -216,7 +165,24 @@ fun ImeSoftKeyboard(
         if (state.composingRaw.isEmpty()) isCandidateGridExpanded = false
     }
     var shiftMode by remember { mutableStateOf(SoftShiftMode.OFF) }
+    var shiftSetByAutoCap by remember { mutableStateOf(false) }
     var lastShiftTapMs by remember { mutableStateOf(0L) }
+    LaunchedEffect(state.englishAutoCapRequested, state.englishAutoCapCapsLock, state.inputLanguage, state.inputSessionId) {
+        if (state.inputLanguage == InputLanguage.ENGLISH && state.englishAutoCapCapsLock) {
+            if (shiftMode != SoftShiftMode.LOCKED) {
+                shiftMode = SoftShiftMode.LOCKED
+                shiftSetByAutoCap = true
+            }
+        } else if (state.inputLanguage == InputLanguage.ENGLISH && state.englishAutoCapRequested) {
+            if (shiftMode == SoftShiftMode.OFF || (shiftSetByAutoCap && shiftMode == SoftShiftMode.LOCKED)) {
+                shiftMode = SoftShiftMode.SINGLE
+                shiftSetByAutoCap = true
+            }
+        } else if (shiftSetByAutoCap && (shiftMode == SoftShiftMode.SINGLE || shiftMode == SoftShiftMode.LOCKED)) {
+            shiftMode = SoftShiftMode.OFF
+            shiftSetByAutoCap = false
+        }
+    }
     var isGlidingCursor by remember { mutableStateOf(false) }
     var isSelecting2D by remember { mutableStateOf(false) }
     var isSelecting2DDelete by remember { mutableStateOf(false) }
@@ -322,6 +288,7 @@ fun ImeSoftKeyboard(
         onChar(out)
         if (shiftMode == SoftShiftMode.SINGLE) {
             shiftMode = SoftShiftMode.OFF
+            shiftSetByAutoCap = false
         }
     }
 
@@ -332,6 +299,7 @@ fun ImeSoftKeyboard(
 
     val onShiftTap: () -> Unit = {
         val nowMs = System.currentTimeMillis()
+        shiftSetByAutoCap = false
         if (shiftConsumedBySelect) {
             shiftConsumedBySelect = false
             shiftMode = SoftShiftMode.OFF
@@ -430,7 +398,8 @@ fun ImeSoftKeyboard(
         LocalSoftSpaceGraphic provides themeSettings.softSpacebarGraphic,
         LocalSoftShiftHeld provides isShiftHeld,
         LocalSoftSelecting2D provides isSelecting2D,
-        LocalSoftComposingActive provides state.composingRaw.isNotEmpty()
+        LocalSoftComposingActive provides state.composingRaw.isNotEmpty(),
+        LocalSoftLongPressDelayMs provides themeSettings.softLongPressDelayMs.toLong()
     ) {
     Column(
         modifier = outerModifier,
@@ -489,122 +458,19 @@ fun ImeSoftKeyboard(
             !isEditPanelOpen &&
             !isSelecting2D
         if (usePinnedPinyinRow) {
-            val rawDisplay = state.composingDisplay.ifEmpty { state.composingRaw }
             val effectiveSpScheme = if (state.inputLanguage == InputLanguage.CHINESE) {
                 themeSettings.shuangpinScheme
             } else {
                 ShuangpinScheme.OFF
             }
-            val caretOffset = SmartInputHelper.mapRawCursorToDisplayIndex(
-                display = rawDisplay,
-                rawCursor = state.composingCursor,
-                rawInput = state.composingRaw,
+            SoftPinnedPinyinRow(
+                state = state,
+                palette = palette,
                 shuangpinScheme = effectiveSpScheme,
-                shuangpinShowRawKeys = themeSettings.shuangpinDisplayRawKeys
-            ).coerceIn(0, rawDisplay.length)
-            val delStartRaw = (state.composingCursor - state.composingSwipeDeleteCount).coerceAtLeast(0)
-            val delStartDisp = if (state.composingSwipeDeleteCount > 0) {
-                SmartInputHelper.mapRawCursorToDisplayIndex(
-                    display = rawDisplay,
-                    rawCursor = delStartRaw,
-                    rawInput = state.composingRaw,
-                    shuangpinScheme = effectiveSpScheme,
-                    shuangpinShowRawKeys = themeSettings.shuangpinDisplayRawKeys
-                ).coerceIn(0, caretOffset)
-            } else -1
-            var pinnedPinyinEditing by remember(state.composingRaw.isEmpty()) { mutableStateOf(false) }
-            val isSwipeDelPinyin = state.composingSwipeDeleteCount > 0
-            val isEditingPinned = pinnedPinyinEditing || isGlidingCursor || isSwipeDelPinyin || state.composingCursor < state.composingRaw.length
-            val pinnedShape = RoundedCornerShape(8.dp)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(if (isEditingPinned) 44.dp else 34.dp)
-                    .clip(pinnedShape)
-                    .background(
-                        when {
-                            isSwipeDelPinyin -> palette.dangerBg.copy(alpha = 0.45f)
-                            isEditingPinned -> palette.accentBg.copy(alpha = 0.55f)
-                            else -> palette.fnBg.copy(alpha = 0.62f)
-                        }
-                    )
-                    .then(
-                        if (isEditingPinned) {
-                            Modifier.border(1.2.dp, if (isSwipeDelPinyin) palette.dangerText else palette.enterBg, pinnedShape)
-                        } else Modifier
-                    )
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                BlinkingComposingText(
-                    rawDisplay = rawDisplay,
-                    composingRawLength = state.composingRaw.length,
-                    caretOffset = caretOffset,
-                    fontSize = if (isEditingPinned) 25.sp else 19.sp,
-                    letterSpacing = if (isEditingPinned) 3.2.sp else 1.2.sp,
-                    textColor = palette.accentText,
-                    caretColor = palette.enterBg,
-                    deleteHighlightStartDisplay = delStartDisp,
-                    deleteHighlightEndDisplay = if (isSwipeDelPinyin) caretOffset else -1,
-                    dangerBg = palette.dangerBg,
-                    dangerText = palette.dangerText,
-                    touchPadHorizontal = 8.dp,
-                    composingRaw = state.composingRaw,
-                    shuangpinScheme = effectiveSpScheme,
-                    shuangpinShowRawKeys = themeSettings.shuangpinDisplayRawKeys,
-                    modifier = Modifier.fillMaxHeight(),
-                    onSetComposingCursor = { pos ->
-                        pinnedPinyinEditing = pos < state.composingRaw.length
-                        onSetComposingCursor(pos)
-                    }
-                )
-                // Full trailing blank area clickable to jump cursor straight back to end of pinyin
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clickable {
-                            pinnedPinyinEditing = false
-                            onSetComposingCursor(state.composingRaw.length)
-                        },
-                    contentAlignment = Alignment.CenterEnd
-                ) {
-                    when {
-                        isSwipeDelPinyin -> Text(
-                            text = "松手删 ${state.composingSwipeDeleteCount} 字 · 右滑微调",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = palette.dangerText,
-                            maxLines = 1,
-                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                        )
-                        isGlidingCursor -> Text(
-                            text = "◀▶ 滑移中",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = palette.accentText,
-                            maxLines = 1,
-                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                        )
-                        state.composingCursor < state.composingRaw.length -> Text(
-                            text = "点此回末尾 ⇥",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.accentText.copy(alpha = 0.88f),
-                            maxLines = 1,
-                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                        )
-                        state.composingHint.isNotEmpty() -> Text(
-                            text = "→${state.composingHint}",
-                            fontSize = 11.5.sp,
-                            color = palette.subText,
-                            maxLines = 1,
-                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                        )
-                    }
-                }
-            }
+                shuangpinDisplayRawKeys = themeSettings.shuangpinDisplayRawKeys,
+                isGlidingCursor = isGlidingCursor,
+                onSetComposingCursor = onSetComposingCursor
+            )
         }
 
         // Top Strip: Cursor 2D trackpad / 2D Selection / Swipe-delete / Candidates + Blue Micro-Trackpad / Recent Clip / Custom Toolbar
@@ -1071,807 +937,67 @@ fun ImeSoftKeyboard(
                 }
         ) {
             val enterVModeAction: () -> Unit = { onSetComposingRaw("v") }
+            val bodyConfig = SoftKeyboardBodyConfig(
+                state = state,
+                themeSettings = themeSettings,
+                palette = palette,
+                punctPack = punctPack,
+                activeCnLayout = activeCnLayoutNow,
+                showCompactRail = showCompactRailNow,
+                isLandscape = isLandscape,
+                isFloating = isFloating,
+                isCompactPhone = isCompactPhone,
+                is123Page = is123Page,
+                halfPct = halfPct,
+                halfWeight = halfWeight,
+                gapWeight = gapWeight,
+                shiftMode = shiftMode,
+                keyHeight = keyHeight,
+                keyGap = keyGap,
+                gridRowGap = gridRowGap,
+                enableFlick = enableFlick,
+                enableLongPressSub = enableLongPressSub,
+                longPressUppercase = longPressUppercase,
+                langLabel = langLabel,
+                enterLabel = enterLabel,
+                isParentTrackpadActive = isGlidingCursor || isSelecting2D
+            )
+            val bodyCallbacks = SoftKeyboardBodyCallbacks(
+                softInputActions = softInputActions,
+                layoutPanelActions = layoutPanelActions,
+                onLetterTap = onLetterTap,
+                onTrackedBackspace = onTrackedBackspace,
+                onSwipeDeleteStepsChange = { swipeDeleteSteps = it },
+                onBackspaceActiveChange = { active ->
+                    isBackspaceActive = active
+                    softInputActions.onBackspaceHoldChange(active)
+                },
+                onLetterLongPressUpper = onLetterLongPressUpper,
+                onRecordTouchSample = recordLetterTouchSample,
+                learnedOffsetsProvider = { touchAutoLearn.currentOffsets() },
+                onSubSymbolInput = onSubSymbolInput,
+                onShiftTap = onShiftTap,
+                onShiftLongPress = onShiftLongPress,
+                onShiftPressedChanged = onShiftPressedChanged,
+                onEnterVMode = enterVModeAction,
+                onSpaceLongPress = onSpaceLongPress,
+                onSpaceLongPressForSide = onSpaceLongPressForSide,
+                onSpacePressedChangedForSide = { side, held ->
+                    activeSpaceSide = if (held) side else if (activeSpaceSide == side) -1 else activeSpaceSide
+                },
+                onLangLongPress = onLangLongPress,
+                onLongPressStateChange = { isLongPressActive = it }
+            )
 
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 if (isSplit) {
-                val activeSplitCnLayout = activeCnLayoutNow
-                val splitIsCompactAlpha = !is123Page && state.inputLanguage == InputLanguage.CHINESE &&
-                    (activeSplitCnLayout == ChineseKeyLayout.COMPACT_14 || activeSplitCnLayout == ChineseKeyLayout.COMPACT_18)
-                val splitIsT9 = !is123Page && state.inputLanguage == InputLanguage.CHINESE &&
-                    activeSplitCnLayout == ChineseKeyLayout.T9_9
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    if (splitIsCompactAlpha && state.composingRaw.isNotEmpty() &&
-                        (state.t9LockedSyllables.isNotEmpty() || state.t9SyllableOptions.size > 1)
-                    ) {
-                        LazyRow(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(26.dp),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            itemsIndexed(state.t9LockedSyllables) { idx, syl ->
-                                Text(
-                                    text = "✓ $syl",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = palette.enterText,
-                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(palette.enterBg)
-                                        .clickable { onT9SelectSyllable("__unlock__:$idx") }
-                                        .padding(horizontal = 9.dp, vertical = 4.dp)
-                                )
-                            }
-                            items(state.t9SyllableOptions) { syl ->
-                                Text(
-                                    text = syl,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = palette.accentText,
-                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(palette.accentBg)
-                                        .clickable { onT9SelectSyllable(syl) }
-                                        .padding(horizontal = 9.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                    }
-                    val isSplitAbcEqualWidth = !splitIsT9 && !splitIsCompactAlpha && !is123Page
-                    if (isSplitAbcEqualWidth) {
-                        EqualWidthSplitAbcKeyboard(
-                            config = SoftAbcSplitConfig(
-                                halfPct = halfPct,
-                                showExtraMidlineKeys = themeSettings.splitRepeatExtraMidlineKeys,
-                                showNumberRow = themeSettings.effectiveShowNumberRow(isLandscape),
-                                enableSpatialGuard = themeSettings.enableSpatialTouchGuard,
-                                composingRaw = state.composingRaw,
-                                palette = palette,
-                                punct = punctPack,
-                                inputLanguage = state.inputLanguage,
-                                shiftMode = shiftMode,
-                                keyHeight = keyHeight,
-                                keyGap = keyGap,
-                                enableFlick = enableFlick,
-                                enableLongPress = enableLongPressSub,
-                                longPressUppercase = longPressUppercase,
-                                customFlickMap = themeSettings.softKeyFlickMap,
-                                leftSpaceIsSelectRole = themeSettings.enableSplitSpaceSelect && !themeSettings.splitSpaceSelectOnRight,
-                                rightSpaceIsSelectRole = themeSettings.enableSplitSpaceSelect && themeSettings.splitSpaceSelectOnRight,
-                                langLabel = langLabel,
-                                enterLabel = enterLabel
-                            ),
-                            softInputActions = softInputActions.copy(
-                                onChar = onLetterTap,
-                                onText = onText,
-                                onBackspace = onTrackedBackspace,
-                                onBackspaceSwipePreview = { steps ->
-                                    swipeDeleteSteps = steps
-                                    onBackspaceSwipePreview(steps)
-                                },
-                                onBackspaceSwipeCommit = { steps ->
-                                    swipeDeleteSteps = 0
-                                    onBackspaceSwipeCommit(steps)
-                                },
-                                onSpace = onSpace,
-                                onEnter = onEnter
-                            ),
-                            layoutPanelActions = layoutPanelActions.copy(
-                                onOpenSymbol = onOpenSymbol,
-                                onToggleChineseMode = onToggleChineseMode
-                            ),
-                            gestureActions = SoftAbcGestureActions(
-                                onLetterLongPressUpper = onLetterLongPressUpper,
-                                onSubSymbol = onSubSymbolInput,
-                                onShiftTap = onShiftTap,
-                                onShiftLongPress = onShiftLongPress,
-                                onShiftPressedChanged = onShiftPressedChanged,
-                                onBackspaceActiveChange = { active ->
-                        isBackspaceActive = active
-                        softInputActions.onBackspaceHoldChange(active)
-                    },
-                                onEnterVMode = enterVModeAction,
-                                onTo123 = { onSet123Page(true) },
-                                onLeftSpaceLongPress = { onSpaceLongPressForSide(0) },
-                                onRightSpaceLongPress = { onSpaceLongPressForSide(1) },
-                                onLeftSpacePressedChanged = { held ->
-                                    activeSpaceSide = if (held) 0 else if (activeSpaceSide == 0) -1 else activeSpaceSide
-                                },
-                                onRightSpacePressedChanged = { held ->
-                                    activeSpaceSide = if (held) 1 else if (activeSpaceSide == 1) -1 else activeSpaceSide
-                                },
-                                onLangLongPress = onLangLongPress,
-                                onLongPressStateChange = { isLongPressActive = it }
-                            )
-                        )
-                    } else Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(halfWeight)
-                                .systemGestureExclusion(),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (splitIsT9) {
-                                SplitT9LeftHalf(
-                                    config = T9LayoutConfig(
-                                        palette = palette,
-                                        punct = punctPack,
-                                        keyHeight = keyHeight,
-                                        keyGap = keyGap,
-                                        rowGap = 6.dp,
-                                        enableFlick = enableFlick,
-                                        enableLongPress = enableLongPressSub,
-                                        customFlickMap = themeSettings.softKeyFlickMap,
-                                        langLabel = langLabel,
-                                        enterLabel = enterLabel
-                                    ),
-                                    composingRaw = state.composingRaw,
-                                    syllableOptions = state.t9SyllableOptions,
-                                    lockedSyllables = state.t9LockedSyllables,
-                                    spaceIsSelectRole = themeSettings.enableSplitSpaceSelect && !themeSettings.splitSpaceSelectOnRight,
-                                    softInputActions = softInputActions.copy(
-                                        onT9Digit = onT9Digit,
-                                        onT9SelectSyllable = onT9SelectSyllable,
-                                        onText = onText,
-                                        onSpace = onSpace
-                                    ),
-                                    layoutPanelActions = layoutPanelActions.copy(
-                                        onOpenSymbol = onOpenSymbol,
-                                        onToggleChineseMode = onToggleChineseMode
-                                    ),
-                                    gestureActions = SoftAbcGestureActions(
-                                        onSubSymbol = onSubSymbolInput,
-                                        onEnterVMode = enterVModeAction,
-                                        onTo123 = { onSet123Page(true) },
-                                        onSpaceLongPress = { onSpaceLongPressForSide(0) },
-                                        onSpacePressedChanged = { held ->
-                                            activeSpaceSide = if (held) 0 else if (activeSpaceSide == 0) -1 else activeSpaceSide
-                                        },
-                                        onLangLongPress = onLangLongPress,
-                                        onLongPressStateChange = { isLongPressActive = it }
-                                    )
-                                )
-                            } else if (splitIsCompactAlpha) {
-                                SplitCompactAlphaLeftHalf(
-                                    config = CompactAlphaLayoutConfig(
-                                        layout = activeSplitCnLayout,
-                                        palette = palette,
-                                        punct = punctPack,
-                                        shiftMode = shiftMode,
-                                        keyHeight = keyHeight,
-                                        keyGap = keyGap,
-                                        showNumberRow = themeSettings.effectiveShowNumberRow(isLandscape),
-                                        showLeftSymbolRail = showCompactRailNow,
-                                        customFlickMap = themeSettings.softKeyFlickMap,
-                                        bottomRowOrder = themeSettings.effectiveBottomRowOrder(isLandscape),
-                                        bottomRowHidden = themeSettings.effectiveBottomRowHidden(isLandscape),
-                                        enableFlick = enableFlick,
-                                        enableLongPress = enableLongPressSub,
-                                        langLabel = langLabel,
-                                        enterLabel = enterLabel
-                                    ),
-                                    rowGap = 6.dp,
-                                    composingRaw = state.composingRaw,
-                                    spaceIsSelectRole = themeSettings.enableSplitSpaceSelect && !themeSettings.splitSpaceSelectOnRight,
-                                    softInputActions = softInputActions.copy(
-                                        onChar = { ch -> onChar(ch) },
-                                        onText = onText,
-                                        onPairSymbol = onPairSymbol,
-                                        onSpace = onSpace
-                                    ),
-                                    layoutPanelActions = layoutPanelActions.copy(
-                                        onOpenSymbol = onOpenSymbol
-                                    ),
-                                    gestureActions = SoftAbcGestureActions(
-                                        onShiftTap = onShiftTap,
-                                        onShiftLongPress = onShiftLongPress,
-                                        onShiftPressedChanged = onShiftPressedChanged,
-                                        onSubSymbol = onSubSymbolInput,
-                                        onEnterVMode = enterVModeAction,
-                                        onTo123 = { onSet123Page(true) },
-                                        onSpaceLongPress = { onSpaceLongPressForSide(0) },
-                                        onSpacePressedChanged = { held ->
-                                            activeSpaceSide = if (held) 0 else if (activeSpaceSide == 0) -1 else activeSpaceSide
-                                        },
-                                        onLongPressStateChange = { isLongPressActive = it }
-                                    )
-                                )
-                            } else if (!is123Page) {
-                                SplitAbcLeftHalf(
-                                    config = SoftAbcLayoutConfig(
-                                        palette = palette,
-                                        punct = punctPack,
-                                        shiftMode = shiftMode,
-                                        keyHeight = keyHeight,
-                                        keyGap = keyGap,
-                                        compact = halfPct <= 36,
-                                        isCompactPhone = isCompactPhone,
-                                        enableFlick = enableFlick,
-                                        enableLongPress = enableLongPressSub,
-                                        longPressUppercase = longPressUppercase,
-                                        showNumberRow = themeSettings.effectiveShowNumberRow(isLandscape),
-                                        customFlickMap = themeSettings.softKeyFlickMap,
-                                        bottomRowOrder = themeSettings.effectiveBottomRowOrder(isLandscape),
-                                        bottomRowHidden = themeSettings.effectiveBottomRowHidden(isLandscape)
-                                    ),
-                                    inputLanguage = state.inputLanguage,
-                                    spaceIsSelectRole = themeSettings.enableSplitSpaceSelect && !themeSettings.splitSpaceSelectOnRight,
-                                    softInputActions = softInputActions.copy(
-                                        onChar = onLetterTap,
-                                        onText = onText,
-                                        onSpace = onSpace
-                                    ),
-                                    layoutPanelActions = layoutPanelActions.copy(
-                                        onOpenSymbol = onOpenSymbol
-                                    ),
-                                    gestureActions = SoftAbcGestureActions(
-                                        onLetterLongPressUpper = onLetterLongPressUpper,
-                                        onSubSymbol = onSubSymbolInput,
-                                        onShiftTap = onShiftTap,
-                                        onShiftLongPress = onShiftLongPress,
-                                        onShiftPressedChanged = onShiftPressedChanged,
-                                        onEnterVMode = enterVModeAction,
-                                        onTo123 = { onSet123Page(true) },
-                                        onSpaceLongPress = { onSpaceLongPressForSide(0) },
-                                        onSpacePressedChanged = { held ->
-                                            activeSpaceSide = if (held) 0 else if (activeSpaceSide == 0) -1 else activeSpaceSide
-                                        },
-                                        onLongPressStateChange = { isLongPressActive = it }
-                                    )
-                                )
-                            } else if (state.softKeyboardNumpadLeft) {
-                                Split123NumpadHalf(
-                                    isLeft = true,
-                                    palette = palette,
-                                    keyHeight = keyHeight,
-                                    keyGap = keyGap,
-                                    langLabel = langLabel,
-                                    enterLabel = enterLabel,
-                                    onText = onText,
-                                    onBackspace = onBackspace,
-                                    onBackspaceActiveChange = { active ->
-                        isBackspaceActive = active
-                        softInputActions.onBackspaceHoldChange(active)
-                    },
-                                    onBackspaceSwipeSteps = { steps ->
-                                        swipeDeleteSteps = steps
-                                        onBackspaceSwipePreview(steps)
-                                    },
-                                    onBackspaceSwipeCommit = { steps ->
-                                        swipeDeleteSteps = 0
-                                        onBackspaceSwipeCommit(steps)
-                                    },
-                                    onOpenSymbol = onOpenSymbol,
-                                    onToAbc = { onSet123Page(false) },
-                                    onSpace = onSpace,
-                                    onSpaceLongPress = onSpaceLongPress,
-                                    onEnter = onEnter,
-                                    onToggleChineseMode = onToggleChineseMode,
-                                    onLangLongPress = onLangLongPress,
-                                    onLongPressStateChange = { isLongPressActive = it }
-                                )
-                            } else {
-                                Split123PunctHalf(
-                                    isLeft = true,
-                                    palette = palette,
-                                    punct = punctPack,
-                                    keyHeight = keyHeight,
-                                    keyGap = keyGap,
-                                    langLabel = langLabel,
-                                    enterLabel = enterLabel,
-                                    onText = onText,
-                                    onPairSymbol = onPairSymbol,
-                                    onOpenSymbol = onOpenSymbol,
-                                    onToAbc = { onSet123Page(false) },
-                                    onSpace = onSpace,
-                                    onSpaceLongPress = onSpaceLongPress,
-                                    onEnter = onEnter,
-                                    onToggleChineseMode = onToggleChineseMode,
-                                    onLangLongPress = onLangLongPress,
-                                    onLongPressStateChange = { isLongPressActive = it }
-                                )
-                            }
-                        }
-
-                        // Center gap remains inside the gesture container so 2D cursor trackpad never breaks
-                        Spacer(modifier = Modifier.weight(gapWeight))
-
-                        Column(
-                            modifier = Modifier
-                                .weight(halfWeight)
-                                .systemGestureExclusion(),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (splitIsT9) {
-                                SplitT9RightHalf(
-                                    config = T9LayoutConfig(
-                                        palette = palette,
-                                        punct = punctPack,
-                                        keyHeight = keyHeight,
-                                        keyGap = keyGap,
-                                        rowGap = 6.dp,
-                                        enableFlick = enableFlick,
-                                        enableLongPress = enableLongPressSub,
-                                        customFlickMap = themeSettings.softKeyFlickMap,
-                                        langLabel = langLabel,
-                                        enterLabel = enterLabel
-                                    ),
-                                    composingRaw = state.composingRaw,
-                                    spaceIsSelectRole = themeSettings.enableSplitSpaceSelect && themeSettings.splitSpaceSelectOnRight,
-                                    softInputActions = softInputActions.copy(
-                                        onT9Digit = onT9Digit,
-                                        onT9Clear = onT9Clear,
-                                        onText = onText,
-                                        onBackspace = onBackspace,
-                                        onBackspaceSwipePreview = { steps ->
-                                            swipeDeleteSteps = steps
-                                            onBackspaceSwipePreview(steps)
-                                        },
-                                        onBackspaceSwipeCommit = { steps ->
-                                            swipeDeleteSteps = 0
-                                            onBackspaceSwipeCommit(steps)
-                                        },
-                                        onSpace = onSpace,
-                                        onEnter = onEnter
-                                    ),
-                                    layoutPanelActions = layoutPanelActions.copy(
-                                        onToggleChineseMode = onToggleChineseMode
-                                    ),
-                                    gestureActions = SoftAbcGestureActions(
-                                        onSubSymbol = onSubSymbolInput,
-                                        onBackspaceActiveChange = { active ->
-                        isBackspaceActive = active
-                        softInputActions.onBackspaceHoldChange(active)
-                    },
-                                        onTo123 = { onSet123Page(true) },
-                                        onSpaceLongPress = { onSpaceLongPressForSide(1) },
-                                        onSpacePressedChanged = { held ->
-                                            activeSpaceSide = if (held) 1 else if (activeSpaceSide == 1) -1 else activeSpaceSide
-                                        },
-                                        onLangLongPress = onLangLongPress,
-                                        onLongPressStateChange = { isLongPressActive = it }
-                                    )
-                                )
-                            } else if (splitIsCompactAlpha) {
-                                SplitCompactAlphaRightHalf(
-                                    config = CompactAlphaLayoutConfig(
-                                        layout = activeSplitCnLayout,
-                                        palette = palette,
-                                        punct = punctPack,
-                                        shiftMode = shiftMode,
-                                        keyHeight = keyHeight,
-                                        keyGap = keyGap,
-                                        showNumberRow = themeSettings.effectiveShowNumberRow(isLandscape),
-                                        showLeftSymbolRail = showCompactRailNow,
-                                        customFlickMap = themeSettings.softKeyFlickMap,
-                                        bottomRowOrder = themeSettings.effectiveBottomRowOrder(isLandscape),
-                                        bottomRowHidden = themeSettings.effectiveBottomRowHidden(isLandscape),
-                                        enableFlick = enableFlick,
-                                        enableLongPress = enableLongPressSub,
-                                        langLabel = langLabel,
-                                        enterLabel = enterLabel
-                                    ),
-                                    spaceIsSelectRole = themeSettings.enableSplitSpaceSelect && themeSettings.splitSpaceSelectOnRight,
-                                    softInputActions = softInputActions.copy(
-                                        onChar = { ch -> onChar(ch) },
-                                        onText = onText,
-                                        onBackspace = onBackspace,
-                                        onBackspaceSwipePreview = { steps ->
-                                            swipeDeleteSteps = steps
-                                            onBackspaceSwipePreview(steps)
-                                        },
-                                        onBackspaceSwipeCommit = { steps ->
-                                            swipeDeleteSteps = 0
-                                            onBackspaceSwipeCommit(steps)
-                                        },
-                                        onSpace = onSpace,
-                                        onEnter = onEnter
-                                    ),
-                                    layoutPanelActions = layoutPanelActions.copy(
-                                        onToggleChineseMode = onToggleChineseMode
-                                    ),
-                                    gestureActions = SoftAbcGestureActions(
-                                        onSubSymbol = onSubSymbolInput,
-                                        onBackspaceActiveChange = { active ->
-                        isBackspaceActive = active
-                        softInputActions.onBackspaceHoldChange(active)
-                    },
-                                        onTo123 = { onSet123Page(true) },
-                                        onSpaceLongPress = { onSpaceLongPressForSide(1) },
-                                        onSpacePressedChanged = { held ->
-                                            activeSpaceSide = if (held) 1 else if (activeSpaceSide == 1) -1 else activeSpaceSide
-                                        },
-                                        onLangLongPress = onLangLongPress,
-                                        onLongPressStateChange = { isLongPressActive = it }
-                                    )
-                                )
-                            } else if (!is123Page) {
-                                SplitAbcRightHalf(
-                                    inputLanguage = state.inputLanguage,
-                                    config = SoftAbcLayoutConfig(
-                                        palette = palette,
-                                        punct = punctPack,
-                                        shiftMode = shiftMode,
-                                        keyHeight = keyHeight,
-                                        keyGap = keyGap,
-                                        compact = halfPct <= 36,
-                                        isCompactPhone = isCompactPhone,
-                                        enableFlick = enableFlick,
-                                        enableLongPress = enableLongPressSub,
-                                        longPressUppercase = longPressUppercase,
-                                        showNumberRow = themeSettings.effectiveShowNumberRow(isLandscape),
-                                        customFlickMap = themeSettings.softKeyFlickMap,
-                                        bottomRowOrder = themeSettings.effectiveBottomRowOrder(isLandscape),
-                                        bottomRowHidden = themeSettings.effectiveBottomRowHidden(isLandscape)
-                                    ),
-                                    spaceIsSelectRole = themeSettings.enableSplitSpaceSelect && themeSettings.splitSpaceSelectOnRight,
-                                    langLabel = langLabel,
-                                    enterLabel = enterLabel,
-                                    softInputActions = softInputActions.copy(
-                                        onChar = onLetterTap,
-                                        onText = onText,
-                                        onBackspace = onBackspace,
-                                        onBackspaceSwipePreview = { steps ->
-                                            swipeDeleteSteps = steps
-                                            onBackspaceSwipePreview(steps)
-                                        },
-                                        onBackspaceSwipeCommit = { steps ->
-                                            swipeDeleteSteps = 0
-                                            onBackspaceSwipeCommit(steps)
-                                        },
-                                        onSpace = onSpace,
-                                        onEnter = onEnter
-                                    ),
-                                    layoutPanelActions = layoutPanelActions.copy(
-                                        onToggleChineseMode = onToggleChineseMode
-                                    ),
-                                    gestureActions = SoftAbcGestureActions(
-                                        onLetterLongPressUpper = onLetterLongPressUpper,
-                                        onSubSymbol = onSubSymbolInput,
-                                        onShiftTap = onShiftTap,
-                                        onShiftLongPress = onShiftLongPress,
-                                        onShiftPressedChanged = onShiftPressedChanged,
-                                        onBackspaceActiveChange = { active ->
-                        isBackspaceActive = active
-                        softInputActions.onBackspaceHoldChange(active)
-                    },
-                                        onSpaceLongPress = { onSpaceLongPressForSide(1) },
-                                        onSpacePressedChanged = { held ->
-                                            activeSpaceSide = if (held) 1 else if (activeSpaceSide == 1) -1 else activeSpaceSide
-                                        },
-                                        onLangLongPress = onLangLongPress,
-                                        onLongPressStateChange = { isLongPressActive = it }
-                                    )
-                                )
-                            } else if (state.softKeyboardNumpadLeft) {
-                                Split123PunctHalf(
-                                    isLeft = false,
-                                    palette = palette,
-                                    punct = punctPack,
-                                    keyHeight = keyHeight,
-                                    keyGap = keyGap,
-                                    langLabel = langLabel,
-                                    enterLabel = enterLabel,
-                                    onText = onText,
-                                    onPairSymbol = onPairSymbol,
-                                    onOpenSymbol = onOpenSymbol,
-                                    onToAbc = { onSet123Page(false) },
-                                    onSpace = onSpace,
-                                    onSpaceLongPress = onSpaceLongPress,
-                                    onEnter = onEnter,
-                                    onToggleChineseMode = onToggleChineseMode,
-                                    onLangLongPress = onLangLongPress,
-                                    onLongPressStateChange = { isLongPressActive = it }
-                                )
-                            } else {
-                                Split123NumpadHalf(
-                                    isLeft = false,
-                                    palette = palette,
-                                    keyHeight = keyHeight,
-                                    keyGap = keyGap,
-                                    langLabel = langLabel,
-                                    enterLabel = enterLabel,
-                                    onText = onText,
-                                    onBackspace = onBackspace,
-                                    onBackspaceActiveChange = { active ->
-                        isBackspaceActive = active
-                        softInputActions.onBackspaceHoldChange(active)
-                    },
-                                    onBackspaceSwipeSteps = { steps ->
-                                        swipeDeleteSteps = steps
-                                        onBackspaceSwipePreview(steps)
-                                    },
-                                    onBackspaceSwipeCommit = { steps ->
-                                        swipeDeleteSteps = 0
-                                        onBackspaceSwipeCommit(steps)
-                                    },
-                                    onOpenSymbol = onOpenSymbol,
-                                    onToAbc = { onSet123Page(false) },
-                                    onSpace = onSpace,
-                                    onSpaceLongPress = onSpaceLongPress,
-                                    onEnter = onEnter,
-                                    onToggleChineseMode = onToggleChineseMode,
-                                    onLangLongPress = onLangLongPress,
-                                    onLongPressStateChange = { isLongPressActive = it }
-                                )
-                            }
-                        }
-                    }
-                    if (themeSettings.splitVerticalRaiseDp > 0) {
-                        Spacer(modifier = Modifier.height(themeSettings.splitVerticalRaiseDp.dp))
-                    }
+                    SoftSplitKeyboardBody(cfg = bodyConfig, cb = bodyCallbacks)
+                } else {
+                    SoftFullWidthKeyboardBody(cfg = bodyConfig, cb = bodyCallbacks)
                 }
-            } else {
-                // Full-width layout (phone portrait, merged landscape, or floating one-handed mini)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .systemGestureExclusion(),
-                    verticalArrangement = Arrangement.spacedBy(if (isFloating) 4.dp else if (isCompactPhone) 5.dp else 6.dp)
-                ) {
-                    val activeCnLayout = activeCnLayoutNow
-                    if (!is123Page && state.inputLanguage == InputLanguage.CHINESE && activeCnLayout == ChineseKeyLayout.T9_9) {
-                        ChineseT9Rows(
-                            config = T9LayoutConfig(
-                                palette = palette,
-                                punct = punctPack,
-                                keyHeight = keyHeight,
-                                keyGap = keyGap,
-                                rowGap = gridRowGap,
-                                enableFlick = enableFlick,
-                                enableLongPress = enableLongPressSub,
-                                customFlickMap = themeSettings.softKeyFlickMap,
-                                langLabel = langLabel,
-                                enterLabel = enterLabel
-                            ),
-                            composingRaw = state.composingRaw,
-                            syllableOptions = state.t9SyllableOptions,
-                            lockedSyllables = state.t9LockedSyllables,
-                            softInputActions = softInputActions.copy(
-                                onT9Digit = onT9Digit,
-                                onT9SelectSyllable = onT9SelectSyllable,
-                                onT9Clear = onT9Clear,
-                                onText = onText,
-                                onBackspace = onTrackedBackspace,
-                                onBackspaceSwipePreview = { steps ->
-                                    swipeDeleteSteps = steps
-                                    onBackspaceSwipePreview(steps)
-                                },
-                                onBackspaceSwipeCommit = { steps ->
-                                    swipeDeleteSteps = 0
-                                    onBackspaceSwipeCommit(steps)
-                                },
-                                onSpace = onSpace,
-                                onEnter = onEnter
-                            ),
-                            layoutPanelActions = layoutPanelActions.copy(
-                                onOpenSymbol = onOpenSymbol,
-                                onToggleChineseMode = onToggleChineseMode
-                            ),
-                            gestureActions = SoftAbcGestureActions(
-                                onSubSymbol = onSubSymbolInput,
-                                onBackspaceActiveChange = { active ->
-                        isBackspaceActive = active
-                        softInputActions.onBackspaceHoldChange(active)
-                    },
-                                onEnterVMode = enterVModeAction,
-                                onTo123 = { onSet123Page(true) },
-                                onSpaceLongPress = onSpaceLongPress,
-                                onSpacePressedChanged = { held ->
-                                    activeSpaceSide = if (held) 0 else if (activeSpaceSide == 0) -1 else activeSpaceSide
-                                },
-                                onLangLongPress = onLangLongPress,
-                                onLongPressStateChange = { isLongPressActive = it }
-                            )
-                        )
-                    } else if (!is123Page && state.inputLanguage == InputLanguage.CHINESE &&
-                        (activeCnLayout == ChineseKeyLayout.COMPACT_14 || activeCnLayout == ChineseKeyLayout.COMPACT_18)
-                    ) {
-                        ChineseCompactAlphaRows(
-                            config = CompactAlphaLayoutConfig(
-                                layout = activeCnLayout,
-                                palette = palette,
-                                punct = punctPack,
-                                shiftMode = shiftMode,
-                                keyHeight = keyHeight,
-                                keyGap = keyGap,
-                                showNumberRow = themeSettings.effectiveShowNumberRow(isLandscape),
-                                showLeftSymbolRail = showCompactRailNow,
-                                customFlickMap = themeSettings.softKeyFlickMap,
-                                bottomRowOrder = themeSettings.effectiveBottomRowOrder(isLandscape),
-                                bottomRowHidden = themeSettings.effectiveBottomRowHidden(isLandscape),
-                                enableFlick = enableFlick,
-                                enableLongPress = enableLongPressSub,
-                                langLabel = langLabel,
-                                enterLabel = enterLabel
-                            ),
-                            composingRaw = state.composingRaw,
-                            syllableOptions = state.t9SyllableOptions,
-                            lockedSyllables = state.t9LockedSyllables,
-                            softInputActions = softInputActions.copy(
-                                onChar = { ch -> onChar(ch) },
-                                onT9SelectSyllable = onT9SelectSyllable,
-                                onText = onText,
-                                onPairSymbol = onPairSymbol,
-                                onBackspace = onTrackedBackspace,
-                                onBackspaceSwipePreview = { steps ->
-                                    swipeDeleteSteps = steps
-                                    onBackspaceSwipePreview(steps)
-                                },
-                                onBackspaceSwipeCommit = { steps ->
-                                    swipeDeleteSteps = 0
-                                    onBackspaceSwipeCommit(steps)
-                                },
-                                onSpace = onSpace,
-                                onEnter = onEnter
-                            ),
-                            layoutPanelActions = layoutPanelActions.copy(
-                                onOpenSymbol = onOpenSymbol,
-                                onToggleChineseMode = onToggleChineseMode
-                            ),
-                            gestureActions = SoftAbcGestureActions(
-                                onShiftTap = onShiftTap,
-                                onShiftLongPress = onShiftLongPress,
-                                onShiftPressedChanged = onShiftPressedChanged,
-                                onSubSymbol = onSubSymbolInput,
-                                onBackspaceActiveChange = { active ->
-                        isBackspaceActive = active
-                        softInputActions.onBackspaceHoldChange(active)
-                    },
-                                onEnterVMode = enterVModeAction,
-                                onTo123 = { onSet123Page(true) },
-                                onSpaceLongPress = onSpaceLongPress,
-                                onSpacePressedChanged = { held ->
-                                    activeSpaceSide = if (held) 0 else if (activeSpaceSide == 0) -1 else activeSpaceSide
-                                },
-                                onLangLongPress = onLangLongPress,
-                                onLongPressStateChange = { isLongPressActive = it }
-                            )
-                        )
-                    } else if (!is123Page) {
-                        FullWidthAbcRows(
-                            config = SoftAbcLayoutConfig(
-                                palette = palette,
-                                punct = punctPack,
-                                shiftMode = shiftMode,
-                                keyHeight = keyHeight,
-                                keyGap = keyGap,
-                                compact = isFloating || isCompactPhone,
-                                isCompactPhone = isCompactPhone,
-                                enableFlick = enableFlick,
-                                enableLongPress = enableLongPressSub,
-                                longPressUppercase = longPressUppercase,
-                                showNumberRow = themeSettings.effectiveShowNumberRow(isLandscape),
-                                customFlickMap = themeSettings.softKeyFlickMap,
-                                bottomRowOrder = themeSettings.effectiveBottomRowOrder(isLandscape),
-                                bottomRowHidden = themeSettings.effectiveBottomRowHidden(isLandscape)
-                            ),
-                            composingRaw = state.composingRaw,
-                            inputLanguage = state.inputLanguage,
-                            isNoLearningField = state.isNoLearningField,
-                            enableDynamicHitTarget = themeSettings.enableDynamicKeyHitTarget,
-                            enableDynamicAutoLearn = themeSettings.enableDynamicKeyHitAutoLearn && !state.isNoLearningField,
-                            learnedOffsets = learnedOffsets,
-                            isParentTrackpadActive = isGlidingCursor || isSelecting2D,
-                            langLabel = langLabel,
-                            enterLabel = enterLabel,
-                            softInputActions = softInputActions.copy(
-                                onChar = onLetterTap,
-                                onText = onText,
-                                onBackspace = onTrackedBackspace,
-                                onBackspaceSwipePreview = { steps ->
-                                    swipeDeleteSteps = steps
-                                    onBackspaceSwipePreview(steps)
-                                },
-                                onBackspaceSwipeCommit = { steps ->
-                                    swipeDeleteSteps = 0
-                                    onBackspaceSwipeCommit(steps)
-                                },
-                                onSpace = onSpace,
-                                onEnter = onEnter
-                            ),
-                            layoutPanelActions = layoutPanelActions.copy(
-                                onOpenSymbol = onOpenSymbol,
-                                onToggleChineseMode = onToggleChineseMode
-                            ),
-                            gestureActions = SoftAbcGestureActions(
-                                onLetterLongPressUpper = onLetterLongPressUpper,
-                                onRecordTouchSample = recordLetterTouchSample,
-                                onSubSymbol = onSubSymbolInput,
-                                onShiftTap = onShiftTap,
-                                onShiftLongPress = onShiftLongPress,
-                                onShiftPressedChanged = onShiftPressedChanged,
-                                onBackspaceActiveChange = { active ->
-                        isBackspaceActive = active
-                        softInputActions.onBackspaceHoldChange(active)
-                    },
-                                onEnterVMode = enterVModeAction,
-                                onTo123 = { onSet123Page(true) },
-                                onSpaceLongPress = onSpaceLongPress,
-                                onSpacePressedChanged = { held ->
-                                    activeSpaceSide = if (held) 0 else if (activeSpaceSide == 0) -1 else activeSpaceSide
-                                },
-                                onLangLongPress = onLangLongPress,
-                                onLongPressStateChange = { isLongPressActive = it }
-                            )
-                        )
-                    } else if (isCompactPhone) {
-                        PhoneCompact123Rows(
-                            palette = palette,
-                            keyHeight = keyHeight,
-                            keyGap = keyGap,
-                            enterLabel = enterLabel,
-                            enableFlick = enableFlick,
-                            onText = onText,
-                            onSubSymbol = onSubSymbolInput,
-                            onBackspace = onTrackedBackspace,
-                            onBackspaceActiveChange = { active ->
-                        isBackspaceActive = active
-                        softInputActions.onBackspaceHoldChange(active)
-                    },
-                            onBackspaceSwipeSteps = { steps ->
-                                swipeDeleteSteps = steps
-                                onBackspaceSwipePreview(steps)
-                            },
-                            onBackspaceSwipeCommit = { steps ->
-                                swipeDeleteSteps = 0
-                                onBackspaceSwipeCommit(steps)
-                            },
-                            onOpenSymbol = onOpenSymbol,
-                            onToAbc = { onSet123Page(false) },
-                            onSpace = onSpace,
-                            onSpaceLongPress = onSpaceLongPress,
-                            onEnter = onEnter,
-                            onLongPressStateChange = { isLongPressActive = it }
-                        )
-                    } else {
-                        FullWidth123Rows(
-                            palette = palette,
-                            punct = punctPack,
-                            numpadLeft = state.softKeyboardNumpadLeft,
-                            keyHeight = keyHeight,
-                            keyGap = keyGap,
-                            langLabel = langLabel,
-                            enterLabel = enterLabel,
-                            onText = onText,
-                            onPairSymbol = onPairSymbol,
-                            onBackspace = onTrackedBackspace,
-                            onBackspaceActiveChange = { active ->
-                        isBackspaceActive = active
-                        softInputActions.onBackspaceHoldChange(active)
-                    },
-                            onBackspaceSwipeSteps = { steps ->
-                                swipeDeleteSteps = steps
-                                onBackspaceSwipePreview(steps)
-                            },
-                            onBackspaceSwipeCommit = { steps ->
-                                swipeDeleteSteps = 0
-                                onBackspaceSwipeCommit(steps)
-                            },
-                            onOpenSymbol = onOpenSymbol,
-                            onToAbc = { onSet123Page(false) },
-                            onSpace = onSpace,
-                            onSpaceLongPress = onSpaceLongPress,
-                            onToggleChineseMode = onToggleChineseMode,
-                            onLangLongPress = onLangLongPress,
-                            onEnter = onEnter,
-                            onLongPressStateChange = { isLongPressActive = it }
-                        )
-                    }
-                }
-            }
             }
         }
         }

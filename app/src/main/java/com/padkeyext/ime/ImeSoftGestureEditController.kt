@@ -45,6 +45,17 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
     internal var quoteOpenSingle = true
 
     internal var quoteOpenDouble = true
+
+    internal var lastEnglishAutoSpaceAtMs = 0L
+
+    internal var lastEnglishSpaceTapAtMs = 0L
+
+    internal var lastEnglishAutoCorrectRaw = ""
+
+    internal var lastEnglishAutoCorrectCommitted = ""
+
+    internal var lastEnglishAutoCorrectAtMs = 0L
+
     fun clearCrossSessionTransientState() : Unit = service.run {
         swipeDeleteAnchorEnd = -1
         swipeClearedComposingLock = false
@@ -52,6 +63,11 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
         backspaceHoldStartedComposing = false
         backspaceHoldPausedAfterClear = false
         editSelectionAnchor = -1
+        lastEnglishAutoSpaceAtMs = 0L
+        lastEnglishSpaceTapAtMs = 0L
+        lastEnglishAutoCorrectRaw = ""
+        lastEnglishAutoCorrectCommitted = ""
+        lastEnglishAutoCorrectAtMs = 0L
         service.clipboard.clearClipboardPasteUndo()
         lastCommittedPinyinCode = ""
         lastCommittedWord = ""
@@ -216,15 +232,32 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
             }
         } else {
             val settings = AppPrefs.settings.value
+            val isEmail = isEmailField(currentInputEditorInfo)
+            if (state.explicitVMode && state.composingRaw.startsWith("v", ignoreCase = true) &&
+                (ch in 'a'..'z' || ch in 'A'..'Z' || VModeEngine.shouldAcceptDigitOrMathKey(state.composingRaw, ch))
+            ) {
+                insertComposingChar(ch)
+                return
+            }
             if (ChemFormulaEngine.isChemModeRaw(state.composingRaw) &&
                 ChemFormulaEngine.shouldAcceptChemChar(state.composingRaw, ch)
             ) {
                 insertComposingChar(ch)
                 return
             }
+            if (!state.isPasswordField &&
+                ((state.composingRaw.contains('@') && ch in PadKeyImeService.URL_EMAIL_CHARS) ||
+                    (ch == '@' && state.composingRaw.isNotEmpty()))
+            ) {
+                insertComposingChar(ch)
+                return
+            }
             if (settings.enableEnglishPrediction &&
-                !isEnglishPreferredField(currentInputEditorInfo) &&
-                (ch in 'a'..'z' || ch in 'A'..'Z' || (ch == '\'' && state.composingRaw.isNotEmpty()))
+                (!isEnglishPreferredField(currentInputEditorInfo) || isEmail) &&
+                !state.isPasswordField &&
+                (ch in 'a'..'z' || ch in 'A'..'Z' ||
+                    (ch == '\'' && state.composingRaw.isNotEmpty()) ||
+                    (isEmail && ch in PadKeyImeService.URL_EMAIL_CHARS))
             ) {
                 insertComposingChar(ch)
                 return
@@ -234,6 +267,8 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
                 commitRawComposing()
             }
             commitDirectText(ch.toString())
+            if (ch == '@') showEmailDomainSuggestionsIfApplicable()
+            refreshEnglishAutoCap()
             return
         }
 
@@ -266,6 +301,9 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
         val state = _uiState.value
         if (state.composingRaw.isNotEmpty()) {
             val cursor = state.composingCursor.coerceIn(0, state.composingRaw.length)
+            if (handleBackspaceInPreEdit(cursor, state.composingRaw)) {
+                return
+            }
             if (cursor > 0) {
                 val next = state.composingRaw.removeRange(cursor - 1, cursor)
                 if (next.isEmpty()) {
@@ -302,20 +340,75 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
             ic.commitText("", 1)
             clearIdleSuggestions()
             _uiState.update { it.copy(hasActiveSoftSelection = false) }
+            refreshEnglishAutoCap()
             return
         }
+        // Revert recent English auto-correction in one tap of Backspace (Gboard-style UX)
+        if (state.inputLanguage == InputLanguage.ENGLISH &&
+            lastEnglishAutoCorrectRaw.isNotEmpty() &&
+            lastEnglishAutoCorrectCommitted.isNotEmpty() &&
+            (SystemClock.uptimeMillis() - lastEnglishAutoCorrectAtMs) <= 5_000L &&
+            ic != null
+        ) {
+            val before = readContextBeforeCursor(lastEnglishAutoCorrectCommitted.length + 4)?.toString().orEmpty()
+            if (before.endsWith(lastEnglishAutoCorrectCommitted)) {
+                val origRaw = lastEnglishAutoCorrectRaw
+                ic.deleteSurroundingText(lastEnglishAutoCorrectCommitted.length, 0)
+                ic.commitText(origRaw, 1)
+                lastEnglishAutoCorrectRaw = ""
+                lastEnglishAutoCorrectCommitted = ""
+                lastEnglishAutoSpaceAtMs = 0L
+                clearIdleSuggestions()
+                refreshEnglishAutoCap()
+                return
+            }
+        }
+        lastEnglishAutoCorrectRaw = ""
+        lastEnglishAutoCorrectCommitted = ""
+        lastEnglishAutoSpaceAtMs = 0L
         prepareIdleBackspaceCorrection(sendSoftDel = true)
+        refreshEnglishAutoCap()
     }
 
     fun handleSoftSpace() : Unit = service.run {
         val state = _uiState.value
+        val now = SystemClock.uptimeMillis()
         if (state.composingRaw.isNotEmpty() && state.candidates.isNotEmpty()) {
+            lastEnglishSpaceTapAtMs = 0L
             commitCandidateAt(state.selectedCandidateIndex)
         } else if (state.composingRaw.isNotEmpty()) {
+            lastEnglishSpaceTapAtMs = 0L
             commitRawComposing()
+            if (state.inputLanguage == InputLanguage.ENGLISH && AppPrefs.settings.value.enableEnglishAutoSpace) {
+                commitDirectText(" ", applySmartRules = false)
+                lastEnglishAutoSpaceAtMs = now
+            }
+            refreshEnglishAutoCap()
         } else {
+            val settings = AppPrefs.settings.value
+            if (state.inputLanguage == InputLanguage.ENGLISH &&
+                settings.enableEnglishDoubleSpacePeriod &&
+                !state.isPasswordField &&
+                !isEnglishPreferredField(currentInputEditorInfo) &&
+                (now - lastEnglishSpaceTapAtMs) in 1L..480L
+            ) {
+                val before = readContextBeforeCursor(3)?.toString().orEmpty()
+                if (before.length >= 2 && before.endsWith(" ") &&
+                    (before[before.length - 2].isLetterOrDigit() || before[before.length - 2] == '\'' || before[before.length - 2] == ')')
+                ) {
+                    currentInputConnection?.deleteSurroundingText(1, 0)
+                    commitDirectText(". ", applySmartRules = false)
+                    lastEnglishSpaceTapAtMs = 0L
+                    lastEnglishAutoSpaceAtMs = now
+                    clearIdleSuggestions()
+                    refreshEnglishAutoCap()
+                    return
+                }
+            }
+            lastEnglishSpaceTapAtMs = now
             clearIdleSuggestions()
             commitDirectText(" ")
+            refreshEnglishAutoCap()
         }
     }
 
@@ -399,15 +492,49 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
             insertComposingText(text)
             return
         }
+        if (text == "@" && state.composingRaw.isNotEmpty() && !state.isPasswordField &&
+            !state.composingRaw.startsWith("u") && !state.composingRaw.startsWith("v", ignoreCase = true)
+        ) {
+            insertComposingChar('@')
+            return
+        }
+        if (text == "'" && state.inputLanguage == InputLanguage.ENGLISH && state.composingRaw.isNotEmpty() && !state.explicitVMode) {
+            insertComposingChar('\'')
+            return
+        }
         if (state.composingRaw.isNotEmpty() && state.candidates.isNotEmpty()) {
             commitCandidateAt(state.selectedCandidateIndex, trailingPunct = text)
+            if (state.inputLanguage == InputLanguage.ENGLISH && AppPrefs.settings.value.enableEnglishAutoSpace &&
+                text in setOf(",", ".", "!", "?", ":", ";")
+            ) {
+                commitDirectText(" ", applySmartRules = false)
+                lastEnglishAutoSpaceAtMs = SystemClock.uptimeMillis()
+            }
+            refreshEnglishAutoCap()
         } else {
             if (state.composingRaw.isNotEmpty()) {
                 commitRawComposing()
             } else {
                 clearIdleSuggestions()
             }
+            // Swallow preceding auto-inserted English space before punctuation (e.g. `hello ` + `,` -> `hello, `)
+            val settings = AppPrefs.settings.value
+            val swallowedAutoSpace = state.inputLanguage == InputLanguage.ENGLISH &&
+                settings.enableEnglishAutoSpace &&
+                (SystemClock.uptimeMillis() - lastEnglishAutoSpaceAtMs) <= 4_500L &&
+                text in setOf(",", ".", "!", "?", ":", ";", ")", "]") &&
+                readContextBeforeCursor(2)?.toString()?.endsWith(" ") == true
+            if (swallowedAutoSpace) {
+                currentInputConnection?.deleteSurroundingText(1, 0)
+            }
+            lastEnglishAutoSpaceAtMs = 0L
             commitDirectText(text)
+            if (swallowedAutoSpace && text in setOf(",", ".", "!", "?", ":", ";")) {
+                commitDirectText(" ", applySmartRules = false)
+                lastEnglishAutoSpaceAtMs = SystemClock.uptimeMillis()
+            }
+            if (text == "@") showEmailDomainSuggestionsIfApplicable()
+            refreshEnglishAutoCap()
         }
     }
 
@@ -451,6 +578,17 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
 
     fun handleSoftPairSymbol(symbol: String) : Unit = service.run {
         if (symbol.isEmpty()) return
+        val state = _uiState.value
+        if (symbol == "@" && state.composingRaw.isNotEmpty() && !state.isPasswordField &&
+            !state.composingRaw.startsWith("u") && !state.composingRaw.startsWith("v", ignoreCase = true)
+        ) {
+            insertComposingChar('@')
+            return
+        }
+        if (symbol == "'" && state.inputLanguage == InputLanguage.ENGLISH && state.composingRaw.isNotEmpty() && !state.explicitVMode) {
+            insertComposingChar('\'')
+            return
+        }
         val pair = SmartInputHelper.resolveAutoPair(
             symbol = symbol,
             enabled = AppPrefs.settings.value.enableAutoPairBrackets
@@ -459,7 +597,6 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
             handleSoftText(symbol)
             return
         }
-        val state = _uiState.value
         if (state.composingRaw.isNotEmpty() && state.candidates.isNotEmpty()) {
             commitCandidateAt(state.selectedCandidateIndex)
         } else if (state.composingRaw.isNotEmpty()) {

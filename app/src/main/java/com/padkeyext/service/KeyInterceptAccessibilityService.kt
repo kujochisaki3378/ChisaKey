@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -75,6 +76,9 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
     private var lastInternalClipWriteAtMs = 0L
 
     @Volatile
+    private var suppressedSystemClipTexts: Set<String> = emptySet()
+
+    @Volatile
     private var radicalDictLoading = false
 
     private val overlayCallbacks = OverlayCallbacks(
@@ -88,6 +92,7 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
         onToggleQueueClip = { id -> toggleQueueClipById(id) },
         onPasteNextQueue = { pasteNextFromQueue() },
         onSelectSymbolTab = { tabIdx -> updateSymbolFilter(_uiState.value.query, tabIdx) },
+        onSelectSymbolGroup = { groupKey -> updateSymbolGroupFilter(_uiState.value.query, groupKey) },
         onSelectSymbol = { symbol ->
             recordSymbolUsageAsync(symbol)
             commitText(symbol)
@@ -128,6 +133,7 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
         if (SystemClock.uptimeMillis() - lastInternalClipWriteAtMs < 600L) {
             return@OnPrimaryClipChangedListener
         }
+        suppressedSystemClipTexts = emptySet()
         captureLiveClipboardAsync()
     }
 
@@ -326,10 +332,18 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
 
         if (event.keyCode == KeyEvent.KEYCODE_TAB) {
             if (mode == PanelMode.SYMBOL) {
-                val catCount = SymbolRepository.categories.size
-                val delta = if (event.isShiftPressed) -1 else +1
-                val nextTab = ((state.activeTabIndex + delta) % catCount + catCount) % catCount
-                updateSymbolFilter(query = state.query, activeTabIndex = nextTab)
+                val visible = com.padkeyext.data.symbol.SymbolGroupModel.resolveVisibleDescriptors(
+                    orderKeys = settings.symbolGroupOrder,
+                    legacyIntOrder = settings.symbolCategoryOrder,
+                    hiddenGroupKeys = settings.hiddenSymbolGroups,
+                    customGroups = com.padkeyext.data.symbol.CustomLexiconStore.customVGroups.value
+                )
+                if (visible.isNotEmpty()) {
+                    val curIdx = visible.indexOfFirst { it.key == state.activeGroupKey }.let { if (it >= 0) it else 0 }
+                    val delta = if (event.isShiftPressed) -1 else +1
+                    val nextKey = visible[((curIdx + delta) % visible.size + visible.size) % visible.size].key
+                    updateSymbolGroupFilter(query = state.query, activeGroupKey = nextKey)
+                }
             } else if (mode == PanelMode.CLIPBOARD) {
                 val nextTab = if (state.clipboardTabIndex == 0) 1 else 0
                 selectClipboardTab(nextTab)
@@ -462,7 +476,12 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
     }
 
     private fun updateSymbolFilter(query: String, activeTabIndex: Int) {
-        if ((activeTabIndex == SymbolRepository.CAT_RADICAL || query.isNotBlank()) &&
+        updateSymbolGroupFilter(query, com.padkeyext.data.symbol.SymbolGroupKey.builtIn(activeTabIndex))
+    }
+
+    private fun updateSymbolGroupFilter(query: String, activeGroupKey: String) {
+        val syncedTabIdx = com.padkeyext.data.symbol.SymbolGroupKey.builtInIdOf(activeGroupKey) ?: SymbolRepository.CAT_CUSTOM
+        if ((syncedTabIdx == SymbolRepository.CAT_RADICAL || query.isNotBlank()) &&
             RadicalDictIndex.loadedCount.value == 0
         ) {
             ensureRadicalDictLoadedAsync()
@@ -470,9 +489,10 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
         _uiState.update {
             it.copy(
                 query = query,
-                activeTabIndex = activeTabIndex,
+                activeTabIndex = syncedTabIdx,
+                activeGroupKey = activeGroupKey,
                 selectedIndex = 0,
-                symbolItems = SymbolRepository.search(query, activeTabIndex, cachedSymbolUsage)
+                symbolItems = SymbolRepository.searchByGroupKey(query, activeGroupKey, cachedSymbolUsage)
             )
         }
     }
@@ -506,8 +526,17 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
     }
 
     private fun deleteClipById(id: Long) {
+        val deletedText = cachedClips.firstOrNull { it.id == id }?.text
         cachedClips = cachedClips.filterNot { it.id == id }
         synchronized(pasteQueueLock) { pasteQueue.removeAll { it.id == id } }
+        if (!deletedText.isNullOrBlank()) {
+            suppressedSystemClipTexts = (suppressedSystemClipTexts + deletedText).toList().takeLast(16).toSet()
+            val live = extractSafeClipboardText()
+            if (live == deletedText && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                lastInternalClipWriteAtMs = SystemClock.uptimeMillis()
+                runCatching { clipboardManager.clearPrimaryClip() }
+            }
+        }
         refreshClipboardUi()
 
         serviceScope.launch {
@@ -608,6 +637,7 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
 
     private fun captureLiveClipboardAsync(refreshUiIfClipboardOpen: Boolean = false) {
         val liveText = extractSafeClipboardText() ?: return
+        if (liveText in suppressedSystemClipTexts) return
 
         serviceScope.launch {
             saveClipboardText(liveText)
@@ -624,6 +654,7 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
 
     private suspend fun captureLiveClipboardInternal() {
         val liveText = extractSafeClipboardText() ?: return
+        if (liveText in suppressedSystemClipTexts) return
         saveClipboardText(liveText)
         refreshCachesFromDb()
     }

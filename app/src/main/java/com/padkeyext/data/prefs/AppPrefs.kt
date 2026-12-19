@@ -54,6 +54,58 @@ object AppPrefs {
     const val CHIN_ACTION_EDIT = "edit"
     const val CHIN_ACTION_NONE = "none"
     val VALID_CHIN_ACTIONS = setOf(CHIN_ACTION_CLIPBOARD, CHIN_ACTION_EMOJI, CHIN_ACTION_SYMBOL, CHIN_ACTION_EDIT, CHIN_ACTION_NONE)
+    val DEFAULT_SYMBOL_CATEGORY_ORDER: List<Int> = (0..11).toList()
+
+    fun normalizeSymbolCategoryOrder(raw: List<Int>?): List<Int> {
+        if (raw.isNullOrEmpty()) return DEFAULT_SYMBOL_CATEGORY_ORDER
+        val valid = raw.filter { it in DEFAULT_SYMBOL_CATEGORY_ORDER }.distinct()
+        val missing = DEFAULT_SYMBOL_CATEGORY_ORDER.filterNot { it in valid }
+        return valid + missing
+    }
+
+    fun normalizeSymbolGroupOrder(
+        rawOrder: List<String>?,
+        legacyIntOrder: List<Int> = DEFAULT_SYMBOL_CATEGORY_ORDER,
+        customPrefixes: List<String> = emptyList()
+    ): List<String> {
+        val defaultBuiltIns = DEFAULT_SYMBOL_CATEGORY_ORDER.map { com.padkeyext.data.symbol.SymbolGroupKey.builtIn(it) }
+        val activeCustomKeys = customPrefixes
+            .map { com.padkeyext.data.symbol.SymbolGroupKey.custom(it) }
+            .filter { com.padkeyext.data.symbol.SymbolGroupKey.customPrefixOf(it) != null }
+            .distinct()
+        val activeCustomSet = activeCustomKeys.toHashSet()
+        val builtInSet = defaultBuiltIns.toHashSet()
+
+        val seeded = if (!rawOrder.isNullOrEmpty()) {
+            rawOrder.map { it.trim() }.filter { it.isNotEmpty() }
+        } else {
+            normalizeSymbolCategoryOrder(legacyIntOrder).map { com.padkeyext.data.symbol.SymbolGroupKey.builtIn(it) }
+        }
+
+        val result = ArrayList<String>(defaultBuiltIns.size + activeCustomKeys.size)
+        val seen = HashSet<String>()
+        for (key in seeded) {
+            if ((key in builtInSet || key in activeCustomSet) && seen.add(key)) {
+                result.add(key)
+            }
+        }
+        for (key in defaultBuiltIns) {
+            if (seen.add(key)) result.add(key)
+        }
+        val missingCustoms = activeCustomKeys.filter { it !in seen }
+        if (missingCustoms.isNotEmpty()) {
+            val legacyCustomTabKey = com.padkeyext.data.symbol.SymbolGroupKey.builtIn(
+                com.padkeyext.data.symbol.SymbolRepository.CAT_CUSTOM
+            )
+            val insertIdx = result.indexOf(legacyCustomTabKey)
+            if (insertIdx >= 0) {
+                result.addAll(insertIdx, missingCustoms)
+            } else {
+                result.addAll(missingCustoms)
+            }
+        }
+        return result
+    }
 
     /** Pair-id groups sharing one master fuzzy toggle (settings-s1 fine-grained fuzzy gating). */
     private val FUZZY_RETROFLEX_PAIR_IDS = setOf("z_zh", "c_ch", "s_sh")
@@ -139,6 +191,11 @@ object AppPrefs {
     /** Overlay-panel-only settings slice. */
     val overlayPanelSettings: StateFlow<OverlayPanelSettingsSlice> = _overlayPanelSettings.asStateFlow()
 
+    private val _candidateBarSettings = MutableStateFlow(_settings.value.toCandidateBarSlice())
+
+    /** Candidate-bar / idle-pill / idle-drawer settings slice. */
+    val candidateBarSettings: StateFlow<CandidateBarSettingsSlice> = _candidateBarSettings.asStateFlow()
+
     private val _keyTouchOffsetJson = MutableStateFlow(_settings.value.keyTouchOffsetJson)
 
     /** Learned touch-offset JSON only, so offset auto-learning stays out of the main settings flow. */
@@ -151,6 +208,7 @@ object AppPrefs {
     private fun syncDerivedSlices(next: PadKeySettings) {
         _softKeyboardSettings.value = next.toSoftKeyboardSlice()
         _overlayPanelSettings.value = next.toOverlayPanelSlice()
+        _candidateBarSettings.value = next.toCandidateBarSlice()
         _keyTouchOffsetJson.value = next.keyTouchOffsetJson
     }
 
@@ -260,6 +318,94 @@ object AppPrefs {
     fun setEnableEnglishPrediction(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_ENGLISH_PREDICTION, enabled)?.apply()
         updateSettings { it.copy(enableEnglishPrediction = enabled) }
+    }
+
+    fun setEnableEnglishAutoSpace(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_ENGLISH_AUTO_SPACE, enabled)?.apply()
+        updateSettings { it.copy(enableEnglishAutoSpace = enabled) }
+    }
+
+    fun setEnableEnglishAutoCorrect(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_ENGLISH_AUTO_CORRECT, enabled)?.apply()
+        updateSettings { it.copy(enableEnglishAutoCorrect = enabled) }
+    }
+
+    fun setEnableEnglishAutoCap(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_ENGLISH_AUTO_CAP, enabled)?.apply()
+        updateSettings { it.copy(enableEnglishAutoCap = enabled) }
+    }
+
+    fun setEnableEnglishDoubleSpacePeriod(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_ENGLISH_DOUBLE_SPACE_PERIOD, enabled)?.apply()
+        updateSettings { it.copy(enableEnglishDoubleSpacePeriod = enabled) }
+    }
+
+    fun setSymbolCategoryOrder(order: List<Int>) {
+        val norm = normalizeSymbolCategoryOrder(order)
+        prefs?.edit()?.putString(KEY_SYMBOL_CATEGORY_ORDER, norm.joinToString(","))?.apply()
+        updateSettings { it.copy(symbolCategoryOrder = norm) }
+    }
+
+    fun moveSymbolCategory(catId: Int, delta: Int) {
+        val list = _settings.value.symbolCategoryOrder.toMutableList()
+        val idx = list.indexOf(catId)
+        if (idx < 0) return
+        val target = (idx + delta).coerceIn(0, list.lastIndex)
+        if (target == idx) return
+        val item = list.removeAt(idx)
+        list.add(target, item)
+        setSymbolCategoryOrder(list)
+    }
+
+    fun resetSymbolCategoryOrder() {
+        setSymbolCategoryOrder(DEFAULT_SYMBOL_CATEGORY_ORDER)
+    }
+
+    fun setSymbolGroupOrder(order: List<String>) {
+        val cleaned = order.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val builtInInts = normalizeSymbolCategoryOrder(
+            cleaned.mapNotNull { com.padkeyext.data.symbol.SymbolGroupKey.builtInIdOf(it) }
+        )
+        prefs?.edit()
+            ?.putString(KEY_SYMBOL_GROUP_ORDER, cleaned.joinToString(","))
+            ?.putString(KEY_SYMBOL_CATEGORY_ORDER, builtInInts.joinToString(","))
+            ?.apply()
+        updateSettings {
+            it.copy(
+                symbolGroupOrder = cleaned,
+                symbolCategoryOrder = builtInInts
+            )
+        }
+    }
+
+    fun resetSymbolGroupOrder() {
+        prefs?.edit()
+            ?.remove(KEY_SYMBOL_GROUP_ORDER)
+            ?.putString(KEY_SYMBOL_CATEGORY_ORDER, DEFAULT_SYMBOL_CATEGORY_ORDER.joinToString(","))
+            ?.apply()
+        updateSettings {
+            it.copy(
+                symbolGroupOrder = emptyList(),
+                symbolCategoryOrder = DEFAULT_SYMBOL_CATEGORY_ORDER
+            )
+        }
+    }
+
+    fun setSymbolGroupVisible(groupKey: String, visible: Boolean) {
+        val freqKey = com.padkeyext.data.symbol.SymbolGroupKey.builtIn(
+            com.padkeyext.data.symbol.SymbolRepository.CAT_FREQUENT
+        )
+        if (groupKey == freqKey && !visible) return
+        val cur = _settings.value.hiddenSymbolGroups
+        val next = if (visible) cur - groupKey else cur + groupKey
+        if (next == cur) return
+        prefs?.edit()?.putStringSet(KEY_HIDDEN_SYMBOL_GROUPS, next)?.apply()
+        updateSettings { it.copy(hiddenSymbolGroups = next) }
+    }
+
+    fun toggleSymbolGroupVisible(groupKey: String) {
+        val isHidden = groupKey in _settings.value.hiddenSymbolGroups
+        setSymbolGroupVisible(groupKey, visible = isHidden)
     }
 
     fun setEnablePinyinEmoji(enabled: Boolean) {
@@ -771,16 +917,43 @@ object AppPrefs {
             obj.put("enablePinyinTypoCorrection", s.enablePinyinTypoCorrection)
             obj.put("enableSingleCharLearning", s.enableSingleCharLearning)
             obj.put("disabledSoftHapticKinds", JSONArray(s.disabledSoftHapticKinds.sorted()))
+            obj.put("enableEnglishAutoSpace", s.enableEnglishAutoSpace)
+            obj.put("enableEnglishAutoCorrect", s.enableEnglishAutoCorrect)
+            obj.put("enableEnglishAutoCap", s.enableEnglishAutoCap)
+            obj.put("enableEnglishDoubleSpacePeriod", s.enableEnglishDoubleSpacePeriod)
         }
         if (selection.includeSoftLayout) {
             obj.put("softLongPressDelayMs", s.softLongPressDelayMs)
+        }
+        if (selection.includeKaomojiAndSymbols) {
+            obj.put("symbolCategoryOrder", JSONArray(s.symbolCategoryOrder))
+            obj.put("symbolGroupOrder", JSONArray(s.symbolGroupOrder))
+            obj.put("hiddenSymbolGroups", JSONArray(s.hiddenSymbolGroups.sorted()))
         }
         return obj
     }
 
     fun importSettingsJson(obj: JSONObject) {
         val imported = AppPrefsSerialization.importSettingsJson(obj, _settings.value, prefs)
-        // settings-s1 fields are optional for backward compatibility: absent => keep current value.
+        val importedCatOrder = obj.optJSONArray("symbolCategoryOrder")?.let { arr ->
+            buildList {
+                for (i in 0 until arr.length()) add(arr.optInt(i, -1))
+            }.let { normalizeSymbolCategoryOrder(it) }
+        } ?: imported.symbolCategoryOrder
+        val importedGroupOrder = obj.optJSONArray("symbolGroupOrder")?.let { arr ->
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i).trim()
+                    if (v.isNotEmpty()) add(v)
+                }
+            }.distinct()
+        } ?: imported.symbolGroupOrder
+        val freqKey = com.padkeyext.data.symbol.SymbolGroupKey.builtIn(
+            com.padkeyext.data.symbol.SymbolRepository.CAT_FREQUENT
+        )
+        val importedHiddenGroups = obj.optJSONArray("hiddenSymbolGroups")
+            ?.let { stringSetFromJsonArray(it) - freqKey } ?: imported.hiddenSymbolGroups
+        // settings-s1 & v1.7.3 fields are optional for backward compatibility: absent => keep current value.
         val merged = imported.copy(
             fuzzyDisabledPairs = obj.optJSONArray("fuzzyDisabledPairs")
                 ?.let { stringSetFromJsonArray(it) } ?: imported.fuzzyDisabledPairs,
@@ -801,7 +974,30 @@ object AppPrefs {
                 imported.softLongPressDelayMs
             },
             disabledSoftHapticKinds = obj.optJSONArray("disabledSoftHapticKinds")
-                ?.let { stringSetFromJsonArray(it) } ?: imported.disabledSoftHapticKinds
+                ?.let { stringSetFromJsonArray(it) } ?: imported.disabledSoftHapticKinds,
+            enableEnglishAutoSpace = if (obj.has("enableEnglishAutoSpace")) {
+                obj.optBoolean("enableEnglishAutoSpace", imported.enableEnglishAutoSpace)
+            } else {
+                imported.enableEnglishAutoSpace
+            },
+            enableEnglishAutoCorrect = if (obj.has("enableEnglishAutoCorrect")) {
+                obj.optBoolean("enableEnglishAutoCorrect", imported.enableEnglishAutoCorrect)
+            } else {
+                imported.enableEnglishAutoCorrect
+            },
+            enableEnglishAutoCap = if (obj.has("enableEnglishAutoCap")) {
+                obj.optBoolean("enableEnglishAutoCap", imported.enableEnglishAutoCap)
+            } else {
+                imported.enableEnglishAutoCap
+            },
+            enableEnglishDoubleSpacePeriod = if (obj.has("enableEnglishDoubleSpacePeriod")) {
+                obj.optBoolean("enableEnglishDoubleSpacePeriod", imported.enableEnglishDoubleSpacePeriod)
+            } else {
+                imported.enableEnglishDoubleSpacePeriod
+            },
+            symbolCategoryOrder = importedCatOrder,
+            symbolGroupOrder = importedGroupOrder,
+            hiddenSymbolGroups = importedHiddenGroups
         )
         prefs?.edit()
             ?.putStringSet(KEY_FUZZY_DISABLED_PAIRS, merged.fuzzyDisabledPairs)
@@ -809,6 +1005,13 @@ object AppPrefs {
             ?.putBoolean(KEY_ENABLE_SINGLE_CHAR_LEARNING, merged.enableSingleCharLearning)
             ?.putInt(KEY_SOFT_LONG_PRESS_DELAY_MS, merged.softLongPressDelayMs)
             ?.putStringSet(KEY_DISABLED_SOFT_HAPTIC_KINDS, merged.disabledSoftHapticKinds)
+            ?.putBoolean(KEY_ENGLISH_AUTO_SPACE, merged.enableEnglishAutoSpace)
+            ?.putBoolean(KEY_ENGLISH_AUTO_CORRECT, merged.enableEnglishAutoCorrect)
+            ?.putBoolean(KEY_ENGLISH_AUTO_CAP, merged.enableEnglishAutoCap)
+            ?.putBoolean(KEY_ENGLISH_DOUBLE_SPACE_PERIOD, merged.enableEnglishDoubleSpacePeriod)
+            ?.putString(KEY_SYMBOL_CATEGORY_ORDER, merged.symbolCategoryOrder.joinToString(","))
+            ?.putString(KEY_SYMBOL_GROUP_ORDER, merged.symbolGroupOrder.joinToString(","))
+            ?.putStringSet(KEY_HIDDEN_SYMBOL_GROUPS, merged.hiddenSymbolGroups)
             ?.apply()
         updateSettings { merged }
     }

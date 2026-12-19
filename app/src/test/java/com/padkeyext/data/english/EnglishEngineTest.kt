@@ -56,9 +56,13 @@ class EnglishEngineTest {
         val upper = EnglishEngine.queryAll("HELO")
         assertTrue(upper.candidates.any { it.text == "HELLO" })
 
-        val pronoun = EnglishEngine.queryAll("i")
-        assertEquals("i", pronoun.candidates[0].text)
-        assertEquals("I", pronoun.candidates[1].text)
+        val pronounAuto = EnglishEngine.queryAll("i", enableAutoCorrect = true)
+        assertEquals("I", pronounAuto.candidates[0].text)
+        assertEquals("i", pronounAuto.candidates[1].text)
+
+        val pronounRaw = EnglishEngine.queryAll("i", enableAutoCorrect = false)
+        assertEquals("i", pronounRaw.candidates[0].text)
+        assertEquals("I", pronounRaw.candidates[1].text)
     }
 
     @Test

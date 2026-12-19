@@ -22,19 +22,26 @@ data class WordParseSummary(
 data class CustomSymbolRecord(
     val symbol: String,
     val name: String,
-    val triggers: List<String>
+    val triggers: List<String>,
+    val subGroup: String = ""
 )
 
 data class CustomVGroupItem(
     val content: String,
     val label: String = "",
-    val key: String = ""
-)
+    val key: String = "",
+    val triggers: List<String> = emptyList(),
+    val subGroup: String = ""
+) {
+    fun effectiveTriggers(): List<String> =
+        (listOf(key) + triggers).map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
+}
 
 data class CustomVGroupRecord(
     val prefix: String,
     val title: String,
-    val items: List<CustomVGroupItem> = emptyList()
+    val items: List<CustomVGroupItem> = emptyList(),
+    val allowDirectSuggest: Boolean = true
 )
 
 data class CustomVSearchHit(
@@ -149,10 +156,15 @@ object CustomLexiconStore {
     }
 
     fun upsertCustomKaomoji(record: CustomSymbolRecord) {
-        val sym = record.symbol.trim()
+        val sym = if (record.symbol.contains('\n')) record.symbol.trimEnd() else record.symbol.trim()
         val triggers = record.triggers.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
-        if (sym.isEmpty() || triggers.isEmpty()) return
-        val clean = CustomSymbolRecord(sym, record.name.trim().ifEmpty { sym }, triggers)
+        if (sym.isBlank() || triggers.isEmpty()) return
+        val clean = CustomSymbolRecord(
+            symbol = sym,
+            name = record.name.trim().ifEmpty { sym.lineSequence().firstOrNull().orEmpty() },
+            triggers = triggers,
+            subGroup = record.subGroup.trim()
+        )
         val updated = listOf(clean) + _customKaomojis.value.filterNot { it.symbol == sym }
         _customKaomojis.value = updated
         if (sym in _hiddenKaomojis.value) {
@@ -195,7 +207,7 @@ object CustomLexiconStore {
         val sym = record.symbol.trim()
         val triggers = record.triggers.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
         if (sym.isEmpty() || triggers.isEmpty()) return
-        val clean = CustomSymbolRecord(sym, record.name.trim().ifEmpty { sym }, triggers)
+        val clean = CustomSymbolRecord(sym, record.name.trim().ifEmpty { sym }, triggers, record.subGroup.trim())
         val updated = listOf(clean) + _customEmojis.value.filterNot { it.symbol == sym }
         _customEmojis.value = updated
         if (sym in _hiddenEmojis.value) {
@@ -238,7 +250,7 @@ object CustomLexiconStore {
         val sym = record.symbol.trim()
         val triggers = record.triggers.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
         if (sym.isEmpty() || triggers.isEmpty()) return
-        val clean = CustomSymbolRecord(sym, record.name.trim().ifEmpty { sym }, triggers)
+        val clean = CustomSymbolRecord(sym, record.name.trim().ifEmpty { sym }, triggers, record.subGroup.trim())
         val updated = listOf(clean) + _customSymbols.value.filterNot { it.symbol == sym }
         _customSymbols.value = updated
         if (sym in _hiddenSymbols.value) {
@@ -318,24 +330,87 @@ object CustomLexiconStore {
                 name = it.name,
                 category = SymbolRepository.CAT_EMOJI,
                 aliases = it.triggers,
-                emojiGroup = builtInGroupMap[it.symbol].orEmpty().ifEmpty { "custom" }
+                emojiGroup = builtInGroupMap[it.symbol].orEmpty().ifEmpty { "custom" },
+                subGroup = it.subGroup
             )
         }
         val filteredBuiltIn = builtIn.filter { it.symbol !in customMap && it.symbol !in hidden }
         return customEntries + filteredBuiltIn
     }
 
-    fun matchCustomEmojiForPinyin(cleanLowerCode: String): SymbolEntry? {
+    fun matchCustomEmojiForPinyin(cleanLowerCode: String): SymbolEntry? =
+        matchCustomEmojisForPinyin(cleanLowerCode, limit = 1).firstOrNull()
+
+    fun matchCustomEmojisForPinyin(cleanLowerCode: String, limit: Int = 3): List<SymbolEntry> {
         val customs = _customEmojis.value
-        if (customs.isEmpty()) return null
-        val hit = customs.firstOrNull { rec -> rec.triggers.any { it == cleanLowerCode } } ?: return null
-        return SymbolEntry(
-            symbol = hit.symbol,
-            name = hit.name,
-            category = SymbolRepository.CAT_EMOJI,
-            aliases = hit.triggers,
-            emojiGroup = "custom"
-        )
+        if (customs.isEmpty() || limit <= 0) return emptyList()
+        return customs.filter { rec -> rec.triggers.any { it == cleanLowerCode } }
+            .take(limit)
+            .map { hit ->
+                SymbolEntry(
+                    symbol = hit.symbol,
+                    name = hit.name,
+                    category = SymbolRepository.CAT_EMOJI,
+                    aliases = hit.triggers,
+                    emojiGroup = "custom",
+                    subGroup = hit.subGroup
+                )
+            }
+    }
+
+    fun matchCustomKaomojisForPinyin(cleanLowerCode: String, limit: Int = 2): List<SymbolEntry> {
+        val customs = _customKaomojis.value
+        if (customs.isEmpty() || limit <= 0) return emptyList()
+        return customs.filter { rec -> rec.triggers.any { it == cleanLowerCode } }
+            .take(limit)
+            .map { hit ->
+                SymbolEntry(
+                    symbol = hit.symbol,
+                    name = hit.name,
+                    category = SymbolRepository.CAT_KAOMOJI,
+                    aliases = hit.triggers,
+                    subGroup = hit.subGroup
+                )
+            }
+    }
+
+    /**
+     * Resolve user-defined name/metadata for any custom symbol, kaomoji, emoji, or V-group item
+     * (including multiline ASCII art) so "常用" and "置顶" tabs display the custom name instead of
+     * falling back to "常用·N次" / "置顶".
+     */
+    fun lookupCustomEntryBySymbol(symbol: String): SymbolEntry? {
+        for (g in _customVGroups.value) {
+            val item = g.items.firstOrNull { it.content == symbol }
+            if (item != null) {
+                val aliases = buildList {
+                    add("v${g.prefix}")
+                    for (t in item.effectiveTriggers()) {
+                        add(t)
+                        add("v${g.prefix}$t")
+                    }
+                    if (item.label.isNotEmpty()) add(item.label)
+                }.distinct()
+                val displayName = item.label.ifEmpty { g.title }
+                return SymbolEntry(
+                    symbol = item.content,
+                    name = displayName,
+                    category = SymbolRepository.CAT_CUSTOM,
+                    aliases = aliases,
+                    subGroup = item.subGroup
+                )
+            }
+        }
+        _customKaomojis.value.firstOrNull { it.symbol == symbol }?.let {
+            return SymbolEntry(it.symbol, it.name, SymbolRepository.CAT_KAOMOJI, it.triggers, subGroup = it.subGroup)
+        }
+        _customEmojis.value.firstOrNull { it.symbol == symbol }?.let {
+            return SymbolEntry(it.symbol, it.name, SymbolRepository.CAT_EMOJI, it.triggers, emojiGroup = "custom", subGroup = it.subGroup)
+        }
+        _customSymbols.value.firstOrNull { it.symbol == symbol }?.let {
+            return SymbolEntry(it.symbol, it.name, SymbolRepository.CAT_MATH, it.triggers, subGroup = it.subGroup)
+        }
+        return null
     }
 
     /** Merged kaomoji entries for SymbolAssetsIndex (custom overrides first, hidden excluded). */
@@ -349,7 +424,8 @@ object CustomLexiconStore {
                 symbol = it.symbol,
                 name = it.name,
                 category = SymbolRepository.CAT_KAOMOJI,
-                aliases = it.triggers
+                aliases = it.triggers,
+                subGroup = it.subGroup
             )
         }
         val filteredBuiltIn = builtIn.filter { it.symbol !in customMap && it.symbol !in hidden }
@@ -366,7 +442,8 @@ object CustomLexiconStore {
                     symbol = rec.symbol,
                     name = rec.name,
                     category = SymbolRepository.CAT_MATH,
-                    aliases = rec.triggers
+                    aliases = rec.triggers,
+                    subGroup = rec.subGroup
                 )
             }
     }
@@ -382,7 +459,8 @@ object CustomLexiconStore {
                 symbol = it.symbol,
                 name = it.name,
                 category = SymbolRepository.CAT_MATH,
-                aliases = it.triggers
+                aliases = it.triggers,
+                subGroup = it.subGroup
             )
         }
         val filteredBuiltIn = builtIn.filter { it.symbol !in customMap && it.symbol !in hidden }
@@ -616,15 +694,26 @@ object CustomLexiconStore {
                 .distinct()
             val symbol = unescape(parts[1].trim())
             val name = if (parts.size >= 3) unescape(parts[2].trim()) else symbol
+            val subGroup = if (parts.size >= 4) unescape(parts[3].trim()) else ""
             if (triggers.isEmpty() || symbol.isEmpty()) continue
             if (seen.add(symbol)) {
-                out.add(CustomSymbolRecord(symbol = symbol, name = name.ifEmpty { symbol }, triggers = triggers))
+                out.add(
+                    CustomSymbolRecord(
+                        symbol = symbol,
+                        name = name.ifEmpty { symbol },
+                        triggers = triggers,
+                        subGroup = subGroup
+                    )
+                )
             }
         }
         return out
     }
 
-    fun formatSymbolsTsv(items: List<CustomSymbolRecord>, headerComment: String = "# 触发词(逗号分隔)<Tab>符号<Tab>名称"): String {
+    fun formatSymbolsTsv(
+        items: List<CustomSymbolRecord>,
+        headerComment: String = "# 触发词(逗号分隔)<Tab>符号<Tab>名称<Tab>二级分组(可选)"
+    ): String {
         val sb = StringBuilder()
         sb.appendLine(headerComment)
         for (it in items) {
@@ -633,7 +722,10 @@ object CustomLexiconStore {
                 .append(escape(it.symbol))
                 .append('\t')
                 .append(escape(it.name))
-                .append('\n')
+            if (it.subGroup.isNotEmpty()) {
+                sb.append('\t').append(escape(it.subGroup))
+            }
+            sb.append('\n')
         }
         return sb.toString()
     }
@@ -644,7 +736,11 @@ object CustomLexiconStore {
             val trigJson = it.triggers.joinToString(",") { t -> "\"${jsonEsc(t)}\"" }
             sb.append("  {\"triggers\":[").append(trigJson)
                 .append("],\"symbol\":\"").append(jsonEsc(it.symbol))
-                .append("\",\"name\":\"").append(jsonEsc(it.name)).append("\"}")
+                .append("\",\"name\":\"").append(jsonEsc(it.name)).append("\"")
+            if (it.subGroup.isNotEmpty()) {
+                sb.append(",\"subGroup\":\"").append(jsonEsc(it.subGroup)).append("\"")
+            }
+            sb.append("}")
             if (idx < items.lastIndex) sb.append(',')
             sb.append('\n')
         }
@@ -686,6 +782,7 @@ object CustomLexiconStore {
             val obj = elem as? Map<String, Any?> ?: continue
             val symbol = (obj["symbol"] as? String).orEmpty().trim()
             val name = (obj["name"] as? String).orEmpty().trim()
+            val subGroup = (obj["subGroup"] as? String).orEmpty().trim()
             val trigArr = obj["triggers"] as? List<*>
             val triggers = ArrayList<String>()
             if (trigArr != null) {
@@ -696,7 +793,14 @@ object CustomLexiconStore {
             }
             val uniq = triggers.distinct()
             if (symbol.isNotEmpty() && uniq.isNotEmpty()) {
-                out.add(CustomSymbolRecord(symbol = symbol, name = name.ifEmpty { symbol }, triggers = uniq))
+                out.add(
+                    CustomSymbolRecord(
+                        symbol = symbol,
+                        name = name.ifEmpty { symbol },
+                        triggers = uniq,
+                        subGroup = subGroup
+                    )
+                )
             }
         }
         return out.distinctBy { it.symbol }
@@ -772,20 +876,44 @@ object CustomLexiconStore {
     fun normalizeVPrefix(raw: String): String =
         raw.trim().lowercase().removePrefix("v").filter { it in 'a'..'z' || it in '0'..'9' }.take(8)
 
-    fun upsertVGroup(rawPrefix: String, title: String): Boolean {
+    fun upsertVGroup(
+        rawPrefix: String,
+        title: String,
+        allowDirectSuggest: Boolean? = null
+    ): Boolean {
         val prefix = normalizeVPrefix(rawPrefix)
         if (prefix.isEmpty()) return false
         val cleanTitle = title.trim().ifEmpty { "v$prefix 分组" }
         val cur = _customVGroups.value
         val existing = cur.firstOrNull { it.prefix == prefix }
         val next = if (existing != null) {
-            cur.map { if (it.prefix == prefix) it.copy(title = cleanTitle) else it }
+            cur.map {
+                if (it.prefix == prefix) {
+                    it.copy(
+                        title = cleanTitle,
+                        allowDirectSuggest = allowDirectSuggest ?: it.allowDirectSuggest
+                    )
+                } else it
+            }
         } else {
-            cur + CustomVGroupRecord(prefix = prefix, title = cleanTitle, items = emptyList())
+            cur + CustomVGroupRecord(
+                prefix = prefix,
+                title = cleanTitle,
+                items = emptyList(),
+                allowDirectSuggest = allowDirectSuggest ?: true
+            )
         }
         _customVGroups.value = next
         saveCustomVGroups()
         return true
+    }
+
+    fun setVGroupAllowDirectSuggest(rawPrefix: String, enabled: Boolean) {
+        val prefix = normalizeVPrefix(rawPrefix)
+        _customVGroups.value = _customVGroups.value.map { g ->
+            if (g.prefix == prefix) g.copy(allowDirectSuggest = enabled) else g
+        }
+        saveCustomVGroups()
     }
 
     fun deleteVGroup(rawPrefix: String) {
@@ -804,28 +932,41 @@ object CustomLexiconStore {
                 map[g.prefix] = g
             } else {
                 val mergedItems = (g.items + prev.items).distinctBy { it.content }
-                map[g.prefix] = prev.copy(title = g.title.ifEmpty { prev.title }, items = mergedItems)
+                map[g.prefix] = prev.copy(
+                    title = g.title.ifEmpty { prev.title },
+                    items = mergedItems,
+                    allowDirectSuggest = g.allowDirectSuggest
+                )
             }
         }
         _customVGroups.value = map.values.toList()
         saveCustomVGroups()
     }
 
-    fun addVGroupItem(rawPrefix: String, item: CustomVGroupItem): Boolean {
+    fun addVGroupItem(
+        rawPrefix: String,
+        item: CustomVGroupItem,
+        replaceOriginalContent: String? = null
+    ): Boolean {
         val prefix = normalizeVPrefix(rawPrefix)
-        val content = item.content.trim()
-        if (prefix.isEmpty() || content.isEmpty()) return false
+        val content = if (item.content.contains('\n')) item.content.trimEnd() else item.content.trim()
+        if (prefix.isEmpty() || content.isBlank()) return false
+        val normalizedTriggers = item.effectiveTriggers()
+        val primaryKey = normalizedTriggers.firstOrNull().orEmpty()
         val cleanItem = CustomVGroupItem(
             content = content,
             label = item.label.trim(),
-            key = item.key.trim().lowercase().filter { it in 'a'..'z' || it in '0'..'9' }.take(12)
+            key = primaryKey,
+            triggers = normalizedTriggers,
+            subGroup = item.subGroup.trim()
         )
+        val matchOld = replaceOriginalContent ?: content
         val cur = _customVGroups.value
         val hasGroup = cur.any { it.prefix == prefix }
         val next = if (hasGroup) {
             cur.map { g ->
                 if (g.prefix == prefix) {
-                    val deduped = listOf(cleanItem) + g.items.filterNot { it.content == content }
+                    val deduped = listOf(cleanItem) + g.items.filterNot { it.content == content || it.content == matchOld }
                     g.copy(items = deduped)
                 } else g
             }
@@ -835,6 +976,56 @@ object CustomLexiconStore {
         _customVGroups.value = next
         saveCustomVGroups()
         return true
+    }
+
+    fun importVGroupItems(rawPrefix: String, rawText: String): Int {
+        val prefix = normalizeVPrefix(rawPrefix)
+        if (prefix.isEmpty()) return 0
+        val parsed = parseSymbolText(rawText)
+        if (parsed.isEmpty()) return 0
+        val incoming = parsed.map { rec ->
+            CustomVGroupItem(
+                content = rec.symbol,
+                label = rec.name.takeUnless { it == rec.symbol }.orEmpty(),
+                key = rec.triggers.firstOrNull().orEmpty(),
+                triggers = rec.triggers,
+                subGroup = rec.subGroup
+            )
+        }
+        val cur = _customVGroups.value
+        val existing = cur.firstOrNull { it.prefix == prefix }
+        val next = if (existing != null) {
+            cur.map { g ->
+                if (g.prefix == prefix) {
+                    val merged = LinkedHashMap<String, CustomVGroupItem>()
+                    for (it in incoming) merged[it.content] = it
+                    for (it in g.items) merged.putIfAbsent(it.content, it)
+                    g.copy(items = merged.values.toList())
+                } else g
+            }
+        } else {
+            cur + CustomVGroupRecord(prefix = prefix, title = "v$prefix 分组", items = incoming)
+        }
+        _customVGroups.value = next
+        saveCustomVGroups()
+        return incoming.size
+    }
+
+    fun exportVGroupItemsTsv(rawPrefix: String): String {
+        val prefix = normalizeVPrefix(rawPrefix)
+        val group = _customVGroups.value.firstOrNull { it.prefix == prefix } ?: return ""
+        val records = group.items.map { item ->
+            CustomSymbolRecord(
+                symbol = item.content,
+                name = item.label.ifEmpty { item.content },
+                triggers = item.effectiveTriggers().ifEmpty { listOf("v$prefix") },
+                subGroup = item.subGroup
+            )
+        }
+        return formatSymbolsTsv(
+            records,
+            "# ChisaKey 自定义分组「${group.title}」(v$prefix) — 格式：触发词(逗号分隔)<Tab>本体<Tab>名称<Tab>二级分组(可选)"
+        )
     }
 
     fun removeVGroupItem(rawPrefix: String, content: String) {
@@ -900,17 +1091,76 @@ object CustomLexiconStore {
 
     private fun scoreCustomVItem(item: CustomVGroupItem, q: String, orderIdx: Int): Int {
         if (q.isEmpty()) return 1000 - orderIdx
-        val k = item.key.lowercase()
+        val triggers = item.effectiveTriggers()
         val l = item.label.lowercase()
+        val sg = item.subGroup.lowercase()
         val c = item.content.lowercase()
         return when {
-            k == q -> 2000 - orderIdx
-            k.isNotEmpty() && k.startsWith(q) -> 1600 - orderIdx
+            triggers.any { it == q } -> 2000 - orderIdx
+            triggers.any { it.startsWith(q) } -> 1600 - orderIdx
             l == q -> 1500 - orderIdx
+            sg == q -> 1400 - orderIdx
             l.startsWith(q) -> 1200 - orderIdx
+            sg.startsWith(q) -> 1100 - orderIdx
             c.startsWith(q) -> 1000 - orderIdx
-            k.contains(q) || l.contains(q) || c.contains(q) -> 700 - orderIdx
+            triggers.any { it.contains(q) } || l.contains(q) || sg.contains(q) || c.contains(q) -> 700 - orderIdx
             else -> 0
+        }
+    }
+
+    fun matchCustomVGroupDirectSymbols(
+        cleanLowerCode: String,
+        blockedSymbols: Set<String> = emptySet(),
+        limit: Int = 2
+    ): List<SymbolEntry> {
+        if (cleanLowerCode.length < 2 || limit <= 0) return emptyList()
+        val groups = _customVGroups.value
+        if (groups.isEmpty()) return emptyList()
+        val out = ArrayList<SymbolEntry>(limit)
+        val seen = HashSet<String>(limit * 2)
+        for (g in groups) {
+            if (!g.allowDirectSuggest) continue
+            for (item in g.items) {
+                if (item.content in blockedSymbols) continue
+                val triggers = item.effectiveTriggers()
+                if (triggers.any { it == cleanLowerCode } && seen.add(item.content)) {
+                    out.add(
+                        SymbolEntry(
+                            symbol = item.content,
+                            name = item.label.ifEmpty { g.title },
+                            category = SymbolRepository.CAT_CUSTOM,
+                            aliases = triggers,
+                            subGroup = item.subGroup
+                        )
+                    )
+                    if (out.size >= limit) return out
+                }
+            }
+        }
+        return out
+    }
+
+    fun buildCustomGroupPanelEntries(rawPrefix: String): List<SymbolEntry> {
+        val prefix = normalizeVPrefix(rawPrefix)
+        val g = _customVGroups.value.firstOrNull { it.prefix == prefix } ?: return emptyList()
+        return g.items.map { item ->
+            val triggers = item.effectiveTriggers()
+            val aliases = buildList {
+                add("v${g.prefix}")
+                for (t in triggers) {
+                    add(t)
+                    add("v${g.prefix}$t")
+                }
+                if (item.label.isNotEmpty()) add(item.label)
+                if (item.subGroup.isNotEmpty()) add(item.subGroup)
+            }.distinct()
+            SymbolEntry(
+                symbol = item.content,
+                name = item.label.ifEmpty { item.content.lineSequence().firstOrNull().orEmpty() },
+                category = SymbolRepository.CAT_CUSTOM,
+                aliases = aliases,
+                subGroup = item.subGroup
+            )
         }
     }
 
@@ -922,19 +1172,21 @@ object CustomLexiconStore {
                 if (seen.add(item.content)) {
                     val aliases = buildList {
                         add("v${g.prefix}")
-                        if (item.key.isNotEmpty()) {
-                            add(item.key)
-                            add("v${g.prefix}${item.key}")
+                        for (t in item.effectiveTriggers()) {
+                            add(t)
+                            add("v${g.prefix}$t")
                         }
                         if (item.label.isNotEmpty()) add(item.label)
-                    }
+                        if (item.subGroup.isNotEmpty()) add(item.subGroup)
+                    }.distinct()
                     val displayName = if (item.label.isNotEmpty()) "${g.title}·${item.label}" else g.title
                     out.add(
                         SymbolEntry(
                             symbol = item.content,
                             name = displayName,
                             category = SymbolRepository.CAT_CUSTOM,
-                            aliases = aliases
+                            aliases = aliases,
+                            subGroup = item.subGroup
                         )
                     )
                 }
@@ -948,7 +1200,8 @@ object CustomLexiconStore {
                         name = em.name,
                         category = SymbolRepository.CAT_CUSTOM,
                         aliases = em.triggers,
-                        emojiGroup = "custom"
+                        emojiGroup = "custom",
+                        subGroup = em.subGroup
                     )
                 )
             }
@@ -960,7 +1213,8 @@ object CustomLexiconStore {
                         symbol = sym.symbol,
                         name = sym.name,
                         category = SymbolRepository.CAT_CUSTOM,
-                        aliases = sym.triggers
+                        aliases = sym.triggers,
+                        subGroup = sym.subGroup
                     )
                 )
             }
@@ -971,16 +1225,20 @@ object CustomLexiconStore {
     fun formatCustomVGroupsTsv(groups: List<CustomVGroupRecord>): String {
         val sb = StringBuilder()
         for (g in groups) {
+            val allowFlag = if (g.allowDirectSuggest) "1" else "0"
             if (g.items.isEmpty()) {
                 sb.append(escape(g.prefix)).append('\t')
-                    .append(escape(g.title)).append("\t\t\t\n")
+                    .append(escape(g.title)).append("\t\t\t\t\t")
+                    .append(allowFlag).append('\n')
             } else {
                 for (item in g.items) {
                     sb.append(escape(g.prefix)).append('\t')
                         .append(escape(g.title)).append('\t')
-                        .append(escape(item.key)).append('\t')
+                        .append(escape(item.effectiveTriggers().joinToString(","))).append('\t')
                         .append(escape(item.label)).append('\t')
-                        .append(escape(item.content)).append('\n')
+                        .append(escape(item.content)).append('\t')
+                        .append(escape(item.subGroup)).append('\t')
+                        .append(allowFlag).append('\n')
                 }
             }
         }
@@ -988,7 +1246,7 @@ object CustomLexiconStore {
     }
 
     fun parseCustomVGroupsTsv(raw: String): List<CustomVGroupRecord> {
-        val map = LinkedHashMap<String, Pair<String, MutableList<CustomVGroupItem>>>()
+        val map = LinkedHashMap<String, Triple<String, Boolean, MutableList<CustomVGroupItem>>>()
         for (line in raw.lineSequence()) {
             if (line.isBlank()) continue
             val parts = line.split('\t')
@@ -996,17 +1254,38 @@ object CustomLexiconStore {
             val prefix = normalizeVPrefix(unescape(parts[0]))
             if (prefix.isEmpty()) continue
             val title = unescape(parts[1]).ifEmpty { "v$prefix 分组" }
-            val entry = map.getOrPut(prefix) { title to ArrayList() }
+            val allowSuggest = parts.getOrNull(6)?.trim()?.let { it != "0" && !it.equals("false", ignoreCase = true) } ?: true
+            val entry = map.getOrPut(prefix) { Triple(title, allowSuggest, ArrayList()) }
             val content = parts.getOrNull(4)?.let { unescape(it) }.orEmpty()
             if (content.isNotEmpty()) {
-                val key = parts.getOrNull(2)?.let { unescape(it) }.orEmpty()
+                val rawTriggers = parts.getOrNull(2)?.let { unescape(it) }.orEmpty()
+                val triggers = rawTriggers.split(',', '，', ';', '；')
+                    .map { it.trim().lowercase() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
                 val label = parts.getOrNull(3)?.let { unescape(it) }.orEmpty()
-                if (entry.second.none { it.content == content }) {
-                    entry.second.add(CustomVGroupItem(content = content, label = label, key = key))
+                val subGroup = parts.getOrNull(5)?.let { unescape(it) }.orEmpty().trim()
+                if (entry.third.none { it.content == content }) {
+                    entry.third.add(
+                        CustomVGroupItem(
+                            content = content,
+                            label = label,
+                            key = triggers.firstOrNull().orEmpty(),
+                            triggers = triggers,
+                            subGroup = subGroup
+                        )
+                    )
                 }
             }
         }
-        return map.entries.map { (p, pair) -> CustomVGroupRecord(prefix = p, title = pair.first, items = pair.second) }
+        return map.entries.map { (p, triple) ->
+            CustomVGroupRecord(
+                prefix = p,
+                title = triple.first,
+                items = triple.third,
+                allowDirectSuggest = triple.second
+            )
+        }
     }
 
     internal fun clearInMemoryForTest() {

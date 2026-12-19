@@ -75,6 +75,8 @@ import androidx.compose.ui.unit.sp
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.symbol.CustomLexiconStore
 import com.padkeyext.data.symbol.SymbolEntry
+import com.padkeyext.data.symbol.SymbolGroupKey
+import com.padkeyext.data.symbol.SymbolGroupModel
 import com.padkeyext.data.symbol.SymbolRepository
 import com.padkeyext.ime.ResolvedKeyboardPalette
 import com.padkeyext.model.ClipPreviewItem
@@ -214,6 +216,9 @@ internal fun SymbolGridContent(
     overrideWidthDp: Int? = null,
     isDockedSoft: Boolean = false,
     palette: ResolvedKeyboardPalette? = null,
+    categoryOrder: List<Int> = AppPrefs.DEFAULT_SYMBOL_CATEGORY_ORDER,
+    symbolGroupOrder: List<String> = emptyList(),
+    hiddenSymbolGroups: Set<String> = emptySet(),
     releaseToCommit: Boolean = true,
     trackpadOnLeft: Boolean = false,
     trackpadSameSideAsTabs: Boolean = false,
@@ -230,10 +235,26 @@ internal fun SymbolGridContent(
     onUnlockEditTarget: () -> Unit = {},
     onExitEditMode: () -> Unit = {}
 ) {
-    val isKaomojiTab = state.query.isEmpty() && state.activeTabIndex == SymbolRepository.CAT_KAOMOJI
-    val isEmojiTab = state.query.isEmpty() && state.activeTabIndex == SymbolRepository.CAT_EMOJI
-    val kaomojiSubTabs = remember { listOf("全部", "常用", "开心", "卖萌", "委屈", "无语", "动作", "自定义") }
-    val emojiSubTabs = remember {
+    val isCustomGroupTab = state.query.isEmpty() && SymbolGroupKey.customPrefixOf(state.activeGroupKey) != null
+    val isKaomojiTab = state.query.isEmpty() && !isCustomGroupTab && state.activeGroupKey == SymbolGroupKey.builtIn(SymbolRepository.CAT_KAOMOJI)
+    val isEmojiTab = state.query.isEmpty() && !isCustomGroupTab && state.activeGroupKey == SymbolGroupKey.builtIn(SymbolRepository.CAT_EMOJI)
+    val customKaomojis by CustomLexiconStore.customKaomojis.collectAsState()
+    val customKaomojiSet = remember(customKaomojis) { customKaomojis.map { it.symbol }.toHashSet() }
+    val customEmojis by CustomLexiconStore.customEmojis.collectAsState()
+    val customEmojiSet = remember(customEmojis) { customEmojis.map { it.symbol }.toHashSet() }
+    val customGroups by CustomLexiconStore.customVGroups.collectAsState()
+
+    val baseKaomojiSubTabs = remember { listOf("全部", "常用", "开心", "卖萌", "委屈", "无语", "动作", "自定义") }
+    val kaomojiSubTabs = remember(state.symbolItems, isKaomojiTab) {
+        if (!isKaomojiTab) baseKaomojiSubTabs
+        else {
+            val extra = state.symbolItems.map { it.subGroup.trim() }
+                .filter { it.isNotEmpty() && it !in baseKaomojiSubTabs }
+                .distinct()
+            baseKaomojiSubTabs + extra
+        }
+    }
+    val baseEmojiSubTabs = remember {
         listOf(
             "全部" to "",
             "常用" to "__pinned__",
@@ -248,19 +269,38 @@ internal fun SymbolGridContent(
             "自定义" to "__custom__"
         )
     }
-    var kaomojiSubIdx by remember(state.activeTabIndex, state.query) { mutableIntStateOf(0) }
-    var emojiSubIdx by remember(state.activeTabIndex, state.query) { mutableIntStateOf(0) }
-    val customKaomojis by CustomLexiconStore.customKaomojis.collectAsState()
-    val customKaomojiSet = remember(customKaomojis) { customKaomojis.map { it.symbol }.toHashSet() }
-    val customEmojis by CustomLexiconStore.customEmojis.collectAsState()
-    val customEmojiSet = remember(customEmojis) { customEmojis.map { it.symbol }.toHashSet() }
+    val emojiSubTabs = remember(state.symbolItems, isEmojiTab) {
+        if (!isEmojiTab) baseEmojiSubTabs
+        else {
+            val existingLabels = baseEmojiSubTabs.map { it.first }.toHashSet()
+            val extra = state.symbolItems.map { it.subGroup.trim() }
+                .filter { it.isNotEmpty() && it !in existingLabels }
+                .distinct()
+                .map { it to "sub:$it" }
+            baseEmojiSubTabs + extra
+        }
+    }
+    val genericSubTabs = remember(state.symbolItems, isKaomojiTab, isEmojiTab, state.query) {
+        if (state.query.isNotEmpty() || isKaomojiTab || isEmojiTab) emptyList()
+        else {
+            val distinct = state.symbolItems.map { it.subGroup.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (distinct.isEmpty()) emptyList() else listOf("全部") + distinct
+        }
+    }
+    var kaomojiSubIdx by remember(state.activeGroupKey, state.query) { mutableIntStateOf(0) }
+    var emojiSubIdx by remember(state.activeGroupKey, state.query) { mutableIntStateOf(0) }
+    var genericSubIdx by remember(state.activeGroupKey, state.query) { mutableIntStateOf(0) }
 
     val items = remember(
         state.symbolItems,
         isKaomojiTab,
         kaomojiSubIdx,
+        kaomojiSubTabs,
         isEmojiTab,
         emojiSubIdx,
+        emojiSubTabs,
+        genericSubTabs,
+        genericSubIdx,
         state.pinnedSymbols,
         customKaomojiSet,
         customEmojiSet
@@ -270,26 +310,46 @@ internal fun SymbolGridContent(
             when (val key = emojiSubTabs.getOrNull(emojiSubIdx)?.second.orEmpty()) {
                 "__pinned__" -> all.filter { it.symbol in state.pinnedSymbols }.ifEmpty { all.take(40) }
                 "__custom__" -> all.filter { it.symbol in customEmojiSet }
-                else -> all.filter { it.emojiGroup == key }
+                else -> if (key.startsWith("sub:")) {
+                    val sg = key.removePrefix("sub:")
+                    all.filter { it.subGroup.trim() == sg }
+                } else {
+                    val label = emojiSubTabs.getOrNull(emojiSubIdx)?.first.orEmpty()
+                    all.filter { it.emojiGroup == key || (label.isNotEmpty() && it.subGroup.trim() == label) }
+                }
             }
-        } else if (!isKaomojiTab || kaomojiSubIdx == 0) {
-            state.symbolItems
-        } else {
+        } else if (isKaomojiTab && kaomojiSubIdx > 0) {
             val all = state.symbolItems
+            val selectedLabel = kaomojiSubTabs.getOrNull(kaomojiSubIdx).orEmpty()
             when (kaomojiSubIdx) {
                 1 -> all.filter { it.symbol in state.pinnedSymbols }.ifEmpty { all.take(28) }
-                2 -> all.filter { e -> matchesKaomojiGroup(e, listOf("开心", "笑", "喜", "乐", "欢", "赞", "棒", "耶", "嘿", "哈", "happy", "smile", "joy", "yay", "haha", "kaixin", "xiao")) }
-                3 -> all.filter { e -> matchesKaomojiGroup(e, listOf("萌", "猫", "兔", "熊", "爱", "亲", "抱", "害羞", "星星", "乖", "cute", "love", "cat", "kiss", "hug", "shy", "meng", "mao", "ai")) }
-                4 -> all.filter { e -> matchesKaomojiGroup(e, listOf("哭", "委屈", "难过", "伤心", "泪", "痛", "怕", "呜", "悲", "cry", "sad", "tear", "ku", "wei")) }
-                5 -> all.filter { e -> matchesKaomojiGroup(e, listOf("无语", "汗", "晕", "呆", "惊", "怒", "气", "翻桌", "鄙视", "冷", "尴尬", "wtf", "angry", "sweat", "shock", "wuyu", "han", "nu")) }
-                6 -> all.filter { e -> matchesKaomojiGroup(e, listOf("跑", "走", "挥手", "拜", "加油", "干杯", "睡", "吃", "拍", "扔", "逃", "伸手", "dance", "run", "wave", "sleep", "eat", "fight", "pa", "shen")) }
+                2 -> all.filter { e -> e.subGroup.trim() == "开心" || matchesKaomojiGroup(e, listOf("开心", "笑", "喜", "乐", "欢", "赞", "棒", "耶", "嘿", "哈", "happy", "smile", "joy", "yay", "haha", "kaixin", "xiao")) }
+                3 -> all.filter { e -> e.subGroup.trim() == "卖萌" || matchesKaomojiGroup(e, listOf("萌", "猫", "兔", "熊", "爱", "亲", "抱", "害羞", "星星", "乖", "cute", "love", "cat", "kiss", "hug", "shy", "meng", "mao", "ai")) }
+                4 -> all.filter { e -> e.subGroup.trim() == "委屈" || matchesKaomojiGroup(e, listOf("哭", "委屈", "难过", "伤心", "泪", "痛", "怕", "呜", "悲", "cry", "sad", "tear", "ku", "wei")) }
+                5 -> all.filter { e -> e.subGroup.trim() == "无语" || matchesKaomojiGroup(e, listOf("无语", "汗", "晕", "呆", "惊", "怒", "气", "翻桌", "鄙视", "冷", "尴尬", "wtf", "angry", "sweat", "shock", "wuyu", "han", "nu")) }
+                6 -> all.filter { e -> e.subGroup.trim() == "动作" || matchesKaomojiGroup(e, listOf("跑", "走", "挥手", "拜", "加油", "干杯", "睡", "吃", "拍", "扔", "逃", "伸手", "dance", "run", "wave", "sleep", "eat", "fight", "pa", "shen")) }
                 7 -> all.filter { it.symbol in customKaomojiSet }
-                else -> all
+                else -> all.filter { it.subGroup.trim() == selectedLabel }
             }
+        } else if (genericSubTabs.isNotEmpty() && genericSubIdx > 0) {
+            val selectedLabel = genericSubTabs.getOrNull(genericSubIdx).orEmpty()
+            state.symbolItems.filter { it.subGroup.trim() == selectedLabel }
+        } else {
+            state.symbolItems
         }
     }
 
-    val categories = SymbolRepository.categories
+    val visibleGroups = remember(symbolGroupOrder, categoryOrder, hiddenSymbolGroups, customGroups) {
+        SymbolGroupModel.resolveVisibleDescriptors(
+            orderKeys = symbolGroupOrder,
+            legacyIntOrder = categoryOrder,
+            hiddenGroupKeys = hiddenSymbolGroups,
+            customGroups = customGroups
+        )
+    }
+    val hasWideCustomItems = remember(isCustomGroupTab, items) {
+        isCustomGroupTab && items.any { it.symbol.length > 5 || it.symbol.contains('\n') }
+    }
     val totalW = overrideWidthDp ?: 800
     val isPhoneCompact = isDockedSoft && overrideWidthDp != null && overrideWidthDp < 600
     val showTrackpad = isDockedSoft && (!isPhoneCompact || showTrackpadOnPhone)
@@ -304,7 +364,7 @@ internal fun SymbolGridContent(
 
     val columns = if (overrideWidthDp != null) {
         val gridW = (overrideWidthDp - sidebarWidthDp - trackpadWidthDp - 16).coerceAtLeast(180)
-        if (isKaomojiTab) {
+        if (isKaomojiTab || hasWideCustomItems) {
             if (isPhoneCompact) 2 else (gridW / 112).coerceIn(3, 6)
         } else if (isPhoneCompact) {
             4
@@ -327,18 +387,19 @@ internal fun SymbolGridContent(
         onHighlightedEntryChanged(items.getOrNull(effectiveSelectedIdx))
     }
 
-    LaunchedEffect(state.activeTabIndex, state.query.isEmpty()) {
-        if (state.query.isEmpty() && state.activeTabIndex in categories.indices) {
+    LaunchedEffect(state.activeGroupKey, state.query.isEmpty(), visibleGroups) {
+        val displayIdx = visibleGroups.indexOfFirst { it.key == state.activeGroupKey }
+        if (state.query.isEmpty() && displayIdx >= 0) {
             val visibleInfo = sidebarState.layoutInfo.visibleItemsInfo
-            val targetItem = visibleInfo.firstOrNull { it.index == state.activeTabIndex }
+            val targetItem = visibleInfo.firstOrNull { it.index == displayIdx }
             val viewportEnd = sidebarState.layoutInfo.viewportEndOffset
             if (targetItem == null || targetItem.offset < 0 || targetItem.offset + targetItem.size > viewportEnd) {
-                sidebarState.animateScrollToItem(state.activeTabIndex)
+                sidebarState.animateScrollToItem(displayIdx)
             }
         }
     }
 
-    LaunchedEffect(state.activeTabIndex, state.query, kaomojiSubIdx, emojiSubIdx) {
+    LaunchedEffect(state.activeGroupKey, state.query, kaomojiSubIdx, emojiSubIdx, genericSubIdx) {
         if (!isDockedSoft && state.selectedIndex in items.indices) {
             gridState.scrollToItem(state.selectedIndex)
         } else if (isDockedSoft) {
@@ -368,8 +429,8 @@ internal fun SymbolGridContent(
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(if (isDockedSoft) 4.dp else 3.dp)
             ) {
-                itemsIndexed(categories) { idx, label ->
-                    val isActive = state.query.isEmpty() && state.activeTabIndex == idx
+                items(visibleGroups, key = { it.key }) { group ->
+                    val isActive = state.query.isEmpty() && state.activeGroupKey == group.key
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -378,7 +439,9 @@ internal fun SymbolGridContent(
                                 if (isActive) (palette?.accentBg ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
                                 else Color.Transparent
                             )
-                            .clickable { callbacks.onSelectSymbolTab(idx) }
+                            .clickable {
+                                callbacks.onSelectSymbolGroup(group.key)
+                            }
                             .padding(
                                 vertical = if (isDockedSoft) 9.dp else 5.dp,
                                 horizontal = if (isDockedSoft) 4.dp else 2.dp
@@ -386,7 +449,7 @@ internal fun SymbolGridContent(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = label,
+                            text = group.panelLabel,
                             fontSize = if (isDockedSoft) 13.5.sp else 10.sp,
                             fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
                             style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
@@ -567,6 +630,38 @@ internal fun SymbolGridContent(
                         )
                     }
                 }
+            } else if (genericSubTabs.isNotEmpty()) {
+                val activeBg = palette?.enterBg ?: MaterialTheme.colorScheme.primary
+                val activeText = palette?.enterText ?: MaterialTheme.colorScheme.onPrimary
+                val idleBg = palette?.fnBg?.copy(alpha = 0.7f) ?: MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                val idleText = palette?.subText ?: MaterialTheme.colorScheme.onSurfaceVariant
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(28.dp)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    itemsIndexed(genericSubTabs) { sIdx, label ->
+                        val active = genericSubIdx == sIdx
+                        Text(
+                            text = label,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                            color = if (active) activeText else idleText,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (active) activeBg else idleBg)
+                                .clickable {
+                                    genericSubIdx = sIdx
+                                    onHighlightIndexChanged(0)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.5.dp)
+                        )
+                    }
+                }
             }
 
             Box(
@@ -682,7 +777,7 @@ internal fun SymbolGridContent(
                                         color = palette?.accentText ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
                                     )
                                 }
-                                entry.category == SymbolRepository.CAT_KAOMOJI -> {
+                                entry.category == SymbolRepository.CAT_KAOMOJI || hasWideCustomItems -> {
                                     Text(
                                         text = entry.symbol,
                                         fontSize = if (isPhoneCompact) 14.sp else 11.5.sp,

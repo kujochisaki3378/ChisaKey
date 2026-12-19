@@ -72,7 +72,11 @@ object VModeEngine {
         val customPrefixHits = if (sub.isNotEmpty()) CustomLexiconStore.searchCustomVByPrefix(sub, limit = 24) else emptyList()
         if (customPrefixHits.isNotEmpty()) {
             for (hit in customPrefixHits) {
-                val ann = if (hit.item.label.isNotEmpty()) "${hit.groupTitle}·${hit.item.label}" else hit.groupTitle
+                val ann = buildString {
+                    append(hit.groupTitle)
+                    if (hit.item.subGroup.isNotEmpty()) append("·").append(hit.item.subGroup)
+                    if (hit.item.label.isNotEmpty()) append("·").append(hit.item.label)
+                }
                 val displayText = if (hit.item.content.length > 18 && hit.item.label.isNotEmpty()) hit.item.label else hit.item.content
                 out.add(
                     ImeCandidate(
@@ -211,20 +215,37 @@ object VModeEngine {
             }
         }
 
-        // Cross-group fast retrieval fallback when built-in V-mode had no hits (e.g. typing `v<key>` directly)
-        if (out.isEmpty() && sub.isNotEmpty()) {
-            for (hit in CustomLexiconStore.searchAllCustomVItems(sub, limit = 20)) {
-                val ann = if (hit.item.label.isNotEmpty()) "${hit.groupTitle}·${hit.item.label}" else hit.groupTitle
-                val displayText = if (hit.item.content.length > 18 && hit.item.label.isNotEmpty()) hit.item.label else hit.item.content
-                out.add(
-                    ImeCandidate(
-                        text = displayText,
-                        commitText = hit.item.content,
-                        annotation = ann,
-                        consumedLength = len,
-                        isSymbol = true
-                    )
-                )
+        // Cross-group fast retrieval: exact custom V-group item keys (e.g. `vyx` -> email) lead ahead of
+        // built-in `vy`/`vb`/`vf` prefix buckets; partial cross-group matches still act as fallback when empty.
+        if (sub.isNotEmpty()) {
+            val crossHits = CustomLexiconStore.searchAllCustomVItems(sub, limit = 20)
+            val exactCross = crossHits.filter { hit -> hit.item.effectiveTriggers().any { it.equals(low, ignoreCase = true) } }
+            val toInsert = if (out.isEmpty()) crossHits else exactCross
+            if (toInsert.isNotEmpty()) {
+                val existingCommits = out.mapTo(HashSet()) { it.commitText }
+                val prepended = ArrayList<ImeCandidate>(toInsert.size)
+                for (hit in toInsert) {
+                    if (existingCommits.add(hit.item.content)) {
+                        val ann = buildString {
+                            append(hit.groupTitle)
+                            if (hit.item.subGroup.isNotEmpty()) append("·").append(hit.item.subGroup)
+                            if (hit.item.label.isNotEmpty()) append("·").append(hit.item.label)
+                        }
+                        val displayText = if (hit.item.content.length > 18 && hit.item.label.isNotEmpty()) hit.item.label else hit.item.content
+                        prepended.add(
+                            ImeCandidate(
+                                text = displayText,
+                                commitText = hit.item.content,
+                                annotation = ann,
+                                consumedLength = len,
+                                isSymbol = true
+                            )
+                        )
+                    }
+                }
+                if (prepended.isNotEmpty()) {
+                    out.addAll(0, prepended)
+                }
             }
         }
 

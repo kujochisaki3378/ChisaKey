@@ -21,6 +21,8 @@ import com.padkeyext.data.symbol.CustomSymbolRecord
 import com.padkeyext.data.symbol.RadicalDictIndex
 import com.padkeyext.data.symbol.SymbolAssetsIndex
 import com.padkeyext.data.symbol.SymbolEntry
+import com.padkeyext.data.symbol.SymbolGroupKey
+import com.padkeyext.data.symbol.SymbolGroupModel
 import com.padkeyext.data.symbol.SymbolRepository
 import com.padkeyext.ui.MainActivity
 import com.padkeyext.model.OverlayUiState
@@ -77,6 +79,7 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
         onBatchDeleteClips = { ids -> service.clipboard.handleBatchDeleteClips(ids) },
         onEditClip = { item -> service.clipboard.launchClipboardEditDialog(item) },
         onSelectSymbolTab = { tabIdx -> updateSymbolFilter(_uiState.value.overlayState.query, tabIdx) },
+        onSelectSymbolGroup = { groupKey -> updateSymbolGroupFilter(_uiState.value.overlayState.query, groupKey) },
         onToggleSymbolLock = {
             _uiState.update { st ->
                 st.copy(overlayState = st.overlayState.copy(symbolPanelLocked = !st.overlayState.symbolPanelLocked))
@@ -91,6 +94,9 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
                 insertComposingText(chemNorm)
             } else {
                 recordSymbolUsageAsync(symbol)
+                if (symbol.contains('\n') || symbol.length >= 4) {
+                    service.clipboard.markClipboardPasteUndoable(symbol)
+                }
                 service.softGesture.commitDirectSymbolOrPair(symbol)
             }
             if (!_uiState.value.overlayState.symbolPanelLocked) {
@@ -101,7 +107,7 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
             val nowPinned = AppPrefs.togglePinnedSymbol(symbol)
             val ov = _uiState.value.overlayState
             if (ov.mode == PanelMode.SYMBOL) {
-                updateSymbolFilter(ov.query, ov.activeTabIndex)
+                updateSymbolGroupFilter(ov.query, ov.activeGroupKey)
             }
             val label = symbol.replace('\n', ' ').take(10)
             Toast.makeText(this, if (nowPinned) "已置顶「$label」" else "已取消置顶「$label」", Toast.LENGTH_SHORT).show()
@@ -137,7 +143,7 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
             try {
                 val intent = Intent(this, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    putExtra(MainActivity.EXTRA_START_PAGE, "lexicon")
+                    putExtra(MainActivity.EXTRA_START_PAGE, "symbols")
                 }
                 startActivity(intent)
             } catch (_: Exception) {
@@ -362,10 +368,18 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
 
         if (keyCode == KeyEvent.KEYCODE_TAB) {
             if (mode == PanelMode.SYMBOL) {
-                val catCount = SymbolRepository.categories.size
-                val delta = if (event.isShiftPressed) -1 else +1
-                val nextTab = ((overlay.activeTabIndex + delta) % catCount + catCount) % catCount
-                updateSymbolFilter(overlay.query, nextTab)
+                val visible = SymbolGroupModel.resolveVisibleDescriptors(
+                    orderKeys = settings.symbolGroupOrder,
+                    legacyIntOrder = settings.symbolCategoryOrder,
+                    hiddenGroupKeys = settings.hiddenSymbolGroups,
+                    customGroups = CustomLexiconStore.customVGroups.value
+                )
+                if (visible.isNotEmpty()) {
+                    val curIdx = visible.indexOfFirst { it.key == overlay.activeGroupKey }.let { if (it >= 0) it else 0 }
+                    val delta = if (event.isShiftPressed) -1 else +1
+                    val nextKey = visible[((curIdx + delta) % visible.size + visible.size) % visible.size].key
+                    updateSymbolGroupFilter(overlay.query, nextKey)
+                }
             } else if (mode == PanelMode.CLIPBOARD) {
                 service.clipboard.selectClipboardTab(if (overlay.clipboardTabIndex == 0) 1 else 0)
             }
@@ -379,6 +393,9 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
                 val sym = overlay.symbolItems.getOrNull(overlay.selectedIndex)?.symbol
                 if (sym != null) {
                     recordSymbolUsageAsync(sym)
+                    if (sym.contains('\n') || sym.length >= 4) {
+                        service.clipboard.markClipboardPasteUndoable(sym)
+                    }
                     service.softGesture.commitDirectText(sym)
                 }
                 if (!overlay.symbolPanelLocked) {
@@ -439,7 +456,21 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
                 )
             }
             PanelMode.SYMBOL -> {
-                val safeTab = initialSymbolTab.coerceIn(0, (SymbolRepository.categories.size - 1).coerceAtLeast(0))
+                val visible = SymbolGroupModel.resolveVisibleDescriptors(
+                    orderKeys = settings.symbolGroupOrder,
+                    legacyIntOrder = settings.symbolCategoryOrder,
+                    hiddenGroupKeys = settings.hiddenSymbolGroups,
+                    customGroups = CustomLexiconStore.customVGroups.value
+                )
+                val requestedKey = SymbolGroupKey.builtIn(
+                    initialSymbolTab.coerceIn(0, (SymbolRepository.categories.size - 1).coerceAtLeast(0))
+                )
+                val safeGroupKey = if (visible.any { it.key == requestedKey } || visible.isEmpty()) {
+                    requestedKey
+                } else {
+                    visible.first().key
+                }
+                val safeTab = SymbolGroupKey.builtInIdOf(safeGroupKey) ?: SymbolRepository.CAT_CUSTOM
                 if (safeTab == SymbolRepository.CAT_RADICAL && RadicalDictIndex.loadedCount.value == 0) {
                     ensureRadicalDictLoadedAsync(refreshComposing = false, refreshSymbols = true)
                 }
@@ -448,7 +479,8 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
                     query = "",
                     selectedIndex = 0,
                     activeTabIndex = safeTab,
-                    symbolItems = SymbolRepository.search("", safeTab, cachedSymbolUsage),
+                    activeGroupKey = safeGroupKey,
+                    symbolItems = SymbolRepository.searchByGroupKey("", safeGroupKey, cachedSymbolUsage),
                     clipboardHotkeyLabel = settings.clipboardHotkey.label,
                     symbolHotkeyLabel = settings.symbolHotkey.label,
                     overlayWidthDp = settings.overlayWidthDp,
@@ -514,13 +546,17 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
                     )
                 }
             }
-            PanelMode.SYMBOL -> updateSymbolFilter(query, activeTabIndex)
+            PanelMode.SYMBOL -> updateSymbolGroupFilter(query, _uiState.value.overlayState.activeGroupKey)
             PanelMode.NONE -> Unit
         }
     }
 
-    fun updateSymbolFilter(query: String, activeTabIndex: Int) : Unit = service.run {
-        if ((activeTabIndex == SymbolRepository.CAT_RADICAL || query.isNotBlank()) &&
+    fun updateSymbolFilter(query: String, activeTabIndex: Int) : Unit =
+        updateSymbolGroupFilter(query, SymbolGroupKey.builtIn(activeTabIndex))
+
+    fun updateSymbolGroupFilter(query: String, activeGroupKey: String) : Unit = service.run {
+        val syncedTabIdx = SymbolGroupKey.builtInIdOf(activeGroupKey) ?: SymbolRepository.CAT_CUSTOM
+        if ((syncedTabIdx == SymbolRepository.CAT_RADICAL || query.isNotBlank()) &&
             RadicalDictIndex.loadedCount.value == 0
         ) {
             ensureRadicalDictLoadedAsync(refreshComposing = false, refreshSymbols = true)
@@ -529,9 +565,10 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
             state.copy(
                 overlayState = state.overlayState.copy(
                     query = query,
-                    activeTabIndex = activeTabIndex,
+                    activeTabIndex = syncedTabIdx,
+                    activeGroupKey = activeGroupKey,
                     selectedIndex = 0,
-                    symbolItems = SymbolRepository.search(query, activeTabIndex, cachedSymbolUsage),
+                    symbolItems = SymbolRepository.searchByGroupKey(query, activeGroupKey, cachedSymbolUsage),
                     pinnedSymbols = AppPrefs.settings.value.pinnedSymbols.toSet()
                 )
             )
@@ -657,7 +694,7 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
         }
         val ov = _uiState.value.overlayState
         if (ov.mode == PanelMode.SYMBOL) {
-            updateSymbolFilter(ov.query, ov.activeTabIndex)
+            updateSymbolGroupFilter(ov.query, ov.activeGroupKey)
         }
         Toast.makeText(this, "已移除「${entry.symbol.replace('\n', ' ').take(10)}」并同步", Toast.LENGTH_SHORT).show()
     }

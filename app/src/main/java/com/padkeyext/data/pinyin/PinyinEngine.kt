@@ -3,11 +3,8 @@ package com.padkeyext.data.pinyin
 import com.padkeyext.data.db.AppDatabase
 import com.padkeyext.data.db.SymbolUsageEntity
 import com.padkeyext.data.db.UserWordEntity
-import com.padkeyext.data.english.EnglishDictIndex
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.PadKeySettings
-import com.padkeyext.data.symbol.RadicalDictIndex
-import com.padkeyext.data.symbol.SymbolAssetsIndex
 import com.padkeyext.data.symbol.SymbolRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,21 +44,6 @@ object PinyinEngine {
 
     internal const val LOG_CORPUS_TOTAL = 20.65
     internal const val CHUNK_BOUNDARY_COST = 1.25
-    private const val LATTICE_BEAM_WIDTH = 35
-    private const val LATTICE_MAX_SPAN_CANDS = 6
-    private const val LATTICE_MAX_SENTENCE_RESULTS = 8
-
-    private data class SpanWordCand(
-        val end: Int,
-        val word: String,
-        val score: Double
-    )
-
-    private data class BeamState(
-        val text: String,
-        val lastWord: String,
-        val score: Double
-    )
 
     private const val DEMOTION_TTL_MS = 12_000L
     private const val DEMOTION_PENALTY = -3.8
@@ -167,164 +149,7 @@ object PinyinEngine {
     fun formatComposingDisplay(
         rawInput: String,
         settings: PadKeySettings = AppPrefs.settings.value
-    ): ComposingDisplayInfo {
-        if (rawInput.isEmpty()) return ComposingDisplayInfo("")
-        if (rawInput.startsWith("u") && rawInput.length >= 2) {
-            return formatRadicalComposingDisplay(rawInput)
-        }
-        val clean = rawInput.lowercase().replace("'", "")
-        if (clean.isEmpty() || PinyinFuzzyCorrector.hasTripleRepeat(clean)) {
-            return ComposingDisplayInfo(rawInput)
-        }
-        val typoVariants = if (settings.enablePinyinTypoCorrection) {
-            PinyinFuzzyCorrector.correctRawInput(clean)
-        } else {
-            listOf(clean to 0.0)
-        }
-        return formatComposingDisplayInternal(rawInput, clean, typoVariants)
-    }
-
-    private fun formatComposingDisplayInternal(
-        rawInput: String,
-        clean: String,
-        typoVariants: List<Pair<String, Double>>,
-        precomputedRawSeg: List<String>? = null,
-        precomputedRawInvalid: Int = -1
-    ): ComposingDisplayInfo {
-        if (rawInput.isEmpty()) return ComposingDisplayInfo("")
-        if (rawInput.startsWith("u") && rawInput.length >= 2) {
-            return formatRadicalComposingDisplay(rawInput)
-        }
-        if (clean.isEmpty() || PinyinFuzzyCorrector.hasTripleRepeat(clean)) {
-            return ComposingDisplayInfo(displayText = rawInput, correctedHint = "")
-        }
-        val rawSeg = precomputedRawSeg ?: PinyinSegmenter.segment(rawInput)
-        val rawInvalid = if (precomputedRawInvalid >= 0) {
-            precomputedRawInvalid
-        } else {
-            PinyinSegmenter.countInvalidFragments(rawSeg)
-        }
-        if (rawInvalid > 3) {
-            return ComposingDisplayInfo(displayText = rawInput, correctedHint = "")
-        }
-        val display = rawSeg.joinToString("'")
-        val trailingIncomplete = isTrailingIncompletePrefix(rawSeg)
-        val isValidMixed = PinyinSegmenter.isValidMixedSegmentation(rawSeg)
-        var correctedHint = ""
-        // A genuinely valid mixed (initial/full pinyin) segmentation with NO invalid fragments is
-        // intentional user input: never emit a typo-correction hint for a mutated variant there.
-        // When the mixed segmentation still contains invalid fragments (e.g. a typo like `zhneg`),
-        // the hint is useful and must be shown.
-        val intentionalMixed = isValidMixed && rawInvalid == 0
-        if (rawInvalid > 0 && !intentionalMixed) {
-            for ((variant, _) in typoVariants) {
-                if (variant == clean) continue
-                if (trailingIncomplete && PinyinDictIndex.lookupFull(variant).isEmpty()) continue
-                val vSeg = PinyinSegmenter.segment(variant)
-                val vInv = PinyinSegmenter.countInvalidFragments(vSeg)
-                if (isValidMixed && vInv > 0) continue
-                if (vInv < rawInvalid) {
-                    correctedHint = vSeg.joinToString("'")
-                    break
-                }
-            }
-        }
-        return ComposingDisplayInfo(displayText = display, correctedHint = correctedHint)
-    }
-
-    private fun isTrailingIncompletePrefix(rawSeg: List<String>): Boolean {
-        return rawSeg.size >= 2 &&
-            PinyinSegmenter.countInvalidFragments(rawSeg) == 1 &&
-            !PinyinSegmenter.isValidSyllable(rawSeg.last()) &&
-            PinyinSegmenter.isValidPrefix(rawSeg.last())
-    }
-
-    private fun expandFuzzyAbbrs(
-        spanSyllables: List<String>,
-        settings: PadKeySettings,
-        maxKeys: Int = 4
-    ): List<String> {
-        val base = buildString(spanSyllables.size) { spanSyllables.forEach { append(it[0]) } }
-        if (!settings.fuzzyInitialNLFR) return listOf(base)
-        val nLEnabled = settings.isFuzzyPairEnabled("n_l")
-        val rLEnabled = settings.isFuzzyPairEnabled("r_l")
-        val fhEnabled = settings.isFuzzyPairEnabled("f_h")
-        var acc = listOf("")
-        for (syl in spanSyllables) {
-            val c = syl[0]
-            val alts: String = when (c) {
-                'n' -> if (nLEnabled) "nl" else "n"
-                'l' -> buildString {
-                    append('l')
-                    if (nLEnabled) append('n')
-                    if (rLEnabled) append('r')
-                }
-                'r' -> if (rLEnabled) "rl" else "r"
-                'f' -> if (fhEnabled) "fh" else "f"
-                'h' -> if (fhEnabled) "hf" else "h"
-                else -> c.toString()
-            }
-            val next = ArrayList<String>(minOf(maxKeys, acc.size * alts.length))
-            for (prefix in acc) {
-                for (a in alts) {
-                    next.add(prefix + a)
-                    if (next.size >= maxKeys) break
-                }
-                if (next.size >= maxKeys) break
-            }
-            acc = next
-        }
-        return acc
-    }
-
-    private fun matchMixedSyllables(
-        pyField: String,
-        spanSyllables: List<String>,
-        settings: PadKeySettings
-    ): Double? {
-        if (pyField.isEmpty()) return null
-        val wordSyls = pyField.split(' ')
-        if (wordSyls.size != spanSyllables.size) return null
-        var penalty = 0.0
-        for (k in spanSyllables.indices) {
-            val input = spanSyllables[k]
-            val target = wordSyls[k]
-            if (input == target) continue
-            if (PinyinSegmenter.isValidSyllable(input)) {
-                val fuzzyMatch = PinyinFuzzyCorrector.expandSyllable(input, settings)
-                    .firstOrNull { it.first == target } ?: return null
-                penalty += fuzzyMatch.second
-            } else if (PinyinSegmenter.isValidInitial(input)) {
-                val exactInitial = target.startsWith(input)
-                if (exactInitial) {
-                    penalty += if (input.length == 2) -0.75 else -0.85
-                } else {
-                    val retroflexFuzzy = settings.fuzzyRetroflex && (
-                        (input == "zh" && target.startsWith("z") && settings.isFuzzyPairEnabled("z_zh")) ||
-                            (input == "ch" && target.startsWith("c") && settings.isFuzzyPairEnabled("c_ch")) ||
-                            (input == "sh" && target.startsWith("s") && settings.isFuzzyPairEnabled("s_sh")) ||
-                            (input == "z" && target.startsWith("zh") && settings.isFuzzyPairEnabled("z_zh")) ||
-                            (input == "c" && target.startsWith("ch") && settings.isFuzzyPairEnabled("c_ch")) ||
-                            (input == "s" && target.startsWith("sh") && settings.isFuzzyPairEnabled("s_sh"))
-                        )
-                    val southernFuzzy = settings.fuzzyInitialNLFR && (
-                        (input == "n" && target.startsWith("l") && settings.isFuzzyPairEnabled("n_l")) ||
-                            (input == "l" && target.startsWith("n") && settings.isFuzzyPairEnabled("n_l")) ||
-                            (input == "l" && target.startsWith("r") && settings.isFuzzyPairEnabled("r_l")) ||
-                            (input == "r" && target.startsWith("l") && settings.isFuzzyPairEnabled("r_l")) ||
-                            (input == "f" && target.startsWith("h") && settings.isFuzzyPairEnabled("f_h")) ||
-                            (input == "h" && target.startsWith("f") && settings.isFuzzyPairEnabled("f_h"))
-                        )
-                    if (!retroflexFuzzy && !southernFuzzy) return null
-                    // Strong acoustic-channel cost for fuzzy initial substitution so exact initials always win
-                    penalty += (if (input.length == 2) -0.75 else -0.85) - 6.60
-                }
-            } else {
-                return null
-            }
-        }
-        return penalty
-    }
+    ): ComposingDisplayInfo = PinyinDisplayFormatter.formatComposingDisplay(rawInput, settings)
 
     fun splitDisplayAtCursor(
         raw: String,
@@ -332,64 +157,9 @@ object PinyinEngine {
         cursorPos: Int,
         shuangpinScheme: ShuangpinScheme = ShuangpinScheme.OFF,
         shuangpinShowRawKeys: Boolean = false
-    ): Pair<String, String> {
-        val c = cursorPos.coerceIn(0, raw.length)
-        if (displayText.isEmpty()) return "" to ""
-
-        val dispIdx = when {
-            c <= 0 -> 0
-            c >= raw.length -> displayText.length
-            displayText == raw -> c.coerceIn(0, displayText.length)
-            shuangpinScheme != ShuangpinScheme.OFF -> {
-                val expected = ShuangpinEngine.decode(raw, shuangpinScheme)
-                val targetDisplay = if (shuangpinShowRawKeys) expected.rawKeyDisplay else expected.displayPinyin
-                if (displayText == targetDisplay) {
-                    ShuangpinEngine.mapRawCursorToDisplay(
-                        rawInput = raw,
-                        rawCursor = c,
-                        scheme = shuangpinScheme,
-                        showRawKeys = shuangpinShowRawKeys
-                    ).coerceIn(0, displayText.length)
-                } else {
-                    c.coerceIn(0, displayText.length)
-                }
-            }
-            else -> {
-                var rawIdx = 0
-                var dIdx = 0
-                while (rawIdx < c && dIdx < displayText.length) {
-                    val rc = raw[rawIdx].lowercaseChar()
-                    val dc = displayText[dIdx].lowercaseChar()
-                    if (rc == dc) {
-                        rawIdx++
-                        dIdx++
-                    } else if (dc == '\'' && rc != '\'') {
-                        dIdx++
-                    } else if (rc == '\'' && dc != '\'') {
-                        rawIdx++
-                    } else {
-                        rawIdx++
-                        dIdx++
-                    }
-                }
-                dIdx
-            }
-        }
-
-        val maxLen = 26
-        if (displayText.length <= maxLen) {
-            return displayText.substring(0, dispIdx) to displayText.substring(dispIdx)
-        }
-
-        val half = maxLen / 2
-        val winStart = (dispIdx - half).coerceIn(0, displayText.length - maxLen)
-        val winEnd = winStart + maxLen
-        val prefixEllipsis = if (winStart > 0) "…" else ""
-        val suffixEllipsis = if (winEnd < displayText.length) "…" else ""
-        val before = prefixEllipsis + displayText.substring(winStart, dispIdx)
-        val after = displayText.substring(dispIdx, winEnd) + suffixEllipsis
-        return before to after
-    }
+    ): Pair<String, String> = PinyinDisplayFormatter.splitDisplayAtCursor(
+        raw, displayText, cursorPos, shuangpinScheme, shuangpinShowRawKeys
+    )
 
     fun updateUserWords(words: List<UserWordEntity>) {
         val grouped = HashMap<String, MutableList<UserWordEntity>>()
@@ -446,64 +216,16 @@ object PinyinEngine {
         return bestVariant
     }
 
-    private val urlTriggerPrefixes = setOf(
-        "www", "http", "https", "ftp", "mail", "api", "docs", "github", "localhost", "m"
-    )
+    fun isUrlOrEmailRaw(raw: String): Boolean = PinyinExtraRecall.isUrlOrEmailRaw(raw)
 
-    fun isUrlOrEmailRaw(raw: String): Boolean {
-        return raw.contains('@') || raw.contains('.') || raw.contains("://")
-    }
-
-    fun isUrlTriggerPrefix(raw: String): Boolean {
-        if (raw.isEmpty()) return false
-        if (isUrlOrEmailRaw(raw) || raw.any { it.isDigit() }) return true
-        return raw.lowercase() in urlTriggerPrefixes
-    }
+    fun isUrlTriggerPrefix(raw: String): Boolean = PinyinExtraRecall.isUrlTriggerPrefix(raw)
 
     fun nextSyllableCursor(
         raw: String,
         cursor: Int,
         forward: Boolean,
         shuangpinScheme: ShuangpinScheme = ShuangpinScheme.OFF
-    ): Int {
-        if (raw.isEmpty()) return 0
-        val c = cursor.coerceIn(0, raw.length)
-        val boundaries = ArrayList<Int>()
-        boundaries.add(0)
-        if (shuangpinScheme != ShuangpinScheme.OFF) {
-            val sp = ShuangpinEngine.decode(raw, shuangpinScheme)
-            for (span in sp.spans) {
-                var rawPos = span.rawEnd
-                while (rawPos < raw.length && raw[rawPos] == '\'') rawPos++
-                if (boundaries.last() != rawPos) boundaries.add(rawPos)
-            }
-        } else {
-            val clean = raw.lowercase().replace("'", "")
-            val segments = PinyinSegmenter.segment(clean)
-            var targetClean = 0
-            for (seg in segments) {
-                targetClean += seg.length
-                var cleanSeen = 0
-                var rawPos = raw.length
-                for (i in raw.indices) {
-                    if (raw[i] != '\'') cleanSeen++
-                    if (cleanSeen >= targetClean) {
-                        rawPos = i + 1
-                        while (rawPos < raw.length && raw[rawPos] == '\'') rawPos++
-                        break
-                    }
-                }
-                if (boundaries.last() != rawPos) boundaries.add(rawPos)
-            }
-        }
-        if (boundaries.last() != raw.length) boundaries.add(raw.length)
-
-        return if (forward) {
-            boundaries.firstOrNull { it > c } ?: 0
-        } else {
-            boundaries.lastOrNull { it < c } ?: 0
-        }
-    }
+    ): Int = PinyinDisplayFormatter.nextSyllableCursor(raw, cursor, forward, shuangpinScheme)
 
     fun forgetLearnedWordAsync(
         rawCode: String,
@@ -546,12 +268,21 @@ object PinyinEngine {
             return VModeEngine.query(rawInput, symbolUsage, now, compactLayout = settings.effectiveChineseKeyLayout())
         }
         if (isUrlOrEmailRaw(rawInput)) {
-            val cand = ImeCandidate(text = rawInput, annotation = "直出", consumedLength = rawInput.length)
-            return PinyinQueryResult(listOf(cand), ComposingDisplayInfo(rawInput), "")
+            val emailCands = if ('@' in rawInput) {
+                com.padkeyext.data.english.EnglishEngine.queryEmailCompletions(rawInput)
+            } else {
+                emptyList()
+            }
+            val list = if (emailCands.isNotEmpty()) {
+                emailCands
+            } else {
+                listOf(ImeCandidate(text = rawInput, annotation = "直出", consumedLength = rawInput.length))
+            }
+            return PinyinQueryResult(list, ComposingDisplayInfo(rawInput), "")
         }
         if (!isShuangpin && rawInput.startsWith("u") && rawInput.length >= 2) {
-            val candidates = queryRadicalCandidates(rawInput, symbolUsage, now, settings)
-            return PinyinQueryResult(candidates, formatRadicalComposingDisplay(rawInput), "")
+            val candidates = PinyinExtraRecall.queryRadicalCandidates(rawInput, symbolUsage, now, settings)
+            return PinyinQueryResult(candidates, PinyinExtraRecall.formatRadicalComposingDisplay(rawInput), "")
         }
         // Double Pinyin (双拼) transparent expansion into canonical full pinyin
         if (isShuangpin) {
@@ -628,7 +359,7 @@ object PinyinEngine {
         val candidates = queryCandidatesInternal(
             normRaw, clean, typoVariants, settings, now, contextWord, secondaryContextWord, rawSeg, rawInvalid
         )
-        val displayInfo = formatComposingDisplayInternal(
+        val displayInfo = PinyinDisplayFormatter.formatComposingDisplayInternal(
             normRaw, clean, typoVariants, rawSeg, rawInvalid
         )
         val cloudQuery = bestCloudQueryInternal(clean, typoVariants, settings, cleanSeg)
@@ -651,10 +382,19 @@ object PinyinEngine {
             return VModeEngine.query(rawInput, symbolUsage, now).candidates
         }
         if (isUrlOrEmailRaw(rawInput)) {
-            return listOf(ImeCandidate(text = rawInput, annotation = "直出", consumedLength = rawInput.length))
+            val emailCands = if ('@' in rawInput) {
+                com.padkeyext.data.english.EnglishEngine.queryEmailCompletions(rawInput)
+            } else {
+                emptyList()
+            }
+            return if (emailCands.isNotEmpty()) {
+                emailCands
+            } else {
+                listOf(ImeCandidate(text = rawInput, annotation = "直出", consumedLength = rawInput.length))
+            }
         }
         if (rawInput.startsWith("u") && rawInput.length >= 2) {
-            return queryRadicalCandidates(rawInput, symbolUsage, now, settings)
+            return PinyinExtraRecall.queryRadicalCandidates(rawInput, symbolUsage, now, settings)
         }
         val normRaw = PinyinSegmenter.normalizeJqxyV(rawInput)
         val clean = normRaw.lowercase().replace("'", "")
@@ -687,183 +427,14 @@ object PinyinEngine {
         recentWord: String = "",
         recentPinyinCode: String = "",
         settings: PadKeySettings = AppPrefs.settings.value
-    ): List<ImeCandidate> {
-        val out = ArrayList<ImeCandidate>(limit)
-        val seen = HashSet<String>(limit * 2)
-        val ctx = PinyinBigramIndex.extractContextWord(textBeforeCursor)
+    ): List<ImeCandidate> = PinyinContextPredictor.queryPostDeleteCorrections(
+        deletedChar, textBeforeCursor, limit, recentWord, recentPinyinCode, settings
+    )
 
-        // 1. Multi-char phrase & segmented replacement candidates (replaceBeforeCount = remaining chars of recentWord)
-        if (recentWord.length >= 2 && recentPinyinCode.isNotEmpty() && recentWord.last() == deletedChar) {
-            val remainingPrefix = recentWord.dropLast(1)
-            val remainingLen = remainingPrefix.length
-            val prefixStillPresent = textBeforeCursor != null && textBeforeCursor.endsWith(remainingPrefix)
-            if (prefixStillPresent) {
-                val cleanCode = recentPinyinCode.lowercase().replace("'", "")
-                val multiCands = queryAll(
-                    rawInput = cleanCode,
-                    symbolUsage = emptyMap(),
-                    settings = settings,
-                    contextBeforeCursor = textBeforeCursor.subSequence(0, (textBeforeCursor.length - remainingLen).coerceAtLeast(0))
-                ).candidates
-
-                // Whole-word replacements with the same pinyin (excluding the word user just started deleting)
-                for (cand in multiCands) {
-                    if (out.size >= (limit * 2) / 3) break
-                    if (cand.commitText.length >= 2 && cand.commitText != recentWord && seen.add(cand.commitText)) {
-                        out.add(
-                            ImeCandidate(
-                                text = cand.commitText,
-                                commitText = cand.commitText,
-                                consumedLength = 0,
-                                replaceBeforeCount = remainingLen
-                            )
-                        )
-                    }
-                }
-
-                // Segmented prefix alternatives for 3+ char words (e.g., last 2 chars or first 2 chars)
-                if (recentWord.length >= 3) {
-                    val segs = PinyinSegmenter.segment(cleanCode)
-                    if (segs.size == recentWord.length) {
-                        val tailCode = segs.takeLast(2).joinToString("")
-                        val tailWord = recentWord.takeLast(2)
-                        for (dw in PinyinDictIndex.lookupFull(tailCode).take(6)) {
-                            if (out.size >= limit - 4) break
-                            if (dw.word != tailWord && dw.word.length == 2 && seen.add(dw.word)) {
-                                out.add(
-                                    ImeCandidate(
-                                        text = dw.word,
-                                        commitText = dw.word,
-                                        consumedLength = 0,
-                                        replaceBeforeCount = 1
-                                    )
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 1b. Incomplete-spelling single-char replacement (e.g. typed `d` -> picked `的`, deleted under CANDIDATES_ONLY)
-        if (recentWord.length == 1 && recentPinyinCode.isNotEmpty() && recentWord[0] == deletedChar) {
-            val cleanCode = recentPinyinCode.lowercase().replace("'", "")
-            val initPool = when {
-                cleanCode.length == 1 && cleanCode[0] in 'a'..'z' ->
-                    PinyinDictIndex.lookupInitialSingleChars(cleanCode[0], limit = limit * 2)
-                cleanCode.length in 2..5 && !PinyinSegmenter.isValidSyllable(cleanCode) ->
-                    PinyinDictIndex.lookupPrefix(cleanCode, limit = limit * 2).filter { it.word.length == 1 }
-                else -> emptyList()
-            }
-            if (initPool.isNotEmpty()) {
-                val rankedInit = initPool
-                    .filter { it.word != deletedChar.toString() }
-                    .map { dw ->
-                        val base = ln(dw.weight.toDouble() + 1.0)
-                        val bg = if (ctx.isNotEmpty()) PinyinBigramIndex.bigramBonus(ctx, dw.word) * 1.45 else 0.0
-                        dw to (base + bg)
-                    }
-                    .sortedByDescending { it.second }
-                for ((dw, _) in rankedInit) {
-                    if (out.size >= (limit * 2) / 3) break
-                    if (seen.add(dw.word)) {
-                        out.add(
-                            ImeCandidate(
-                                text = dw.word,
-                                commitText = dw.word,
-                                consumedLength = 0,
-                                replaceBeforeCount = 0
-                            )
-                        )
-                    }
-                }
-            }
-        }
-
-        // 2. Single-char homophone replacements (appended directly at cursor, replaceBeforeCount = 0)
-        val homophones = PinyinDictIndex.lookupHomophonesForChar(deletedChar, excludeSelf = true, limit = limit * 2)
-        if (homophones.isNotEmpty()) {
-            val ranked = homophones.map { dw ->
-                val base = ln(dw.weight.toDouble() + 1.0)
-                val bg = if (ctx.isNotEmpty()) PinyinBigramIndex.bigramBonus(ctx, dw.word) * 1.45 else 0.0
-                dw to (base + bg)
-            }.sortedByDescending { it.second }
-            for ((dw, _) in ranked) {
-                if (out.size >= limit) break
-                if (seen.add(dw.word)) {
-                    out.add(
-                        ImeCandidate(
-                            text = dw.word,
-                            commitText = dw.word,
-                            consumedLength = 0,
-                            replaceBeforeCount = 0
-                        )
-                    )
-                }
-            }
-        }
-        return out
-    }
-
-    /**
-     * Generates offline next-word predictions from the mmap Bigram table & live user transitions
-     * right after committing a word or when idle with Chinese context before the cursor.
-     */
     fun queryNextWordPredictions(
         contextText: CharSequence?,
         limit: Int = 14
-    ): List<ImeCandidate> {
-        val ctx = PinyinBigramIndex.extractContextWord(contextText)
-        if (ctx.isEmpty()) return emptyList()
-        val words = PinyinBigramIndex.predictNextWords(ctx, limit = limit)
-        return words.map { w ->
-            ImeCandidate(
-                text = w,
-                commitText = w,
-                consumedLength = 0
-            )
-        }
-    }
-
-    private fun formatRadicalComposingDisplay(rawInput: String): ComposingDisplayInfo {
-        val q = rawInput.substring(1)
-        val combined = RadicalDictIndex.parseCombinedQuery(q)
-        val hint = if (combined != null) {
-            if (combined.pinyinPart.isNotEmpty()) {
-                "部件 ${combined.radicalPart} · 音 ${combined.pinyinPart}"
-            } else {
-                "部件 ${combined.radicalPart} · 输读音"
-            }
-        } else {
-            ""
-        }
-        return ComposingDisplayInfo(displayText = rawInput, correctedHint = hint)
-    }
-
-    private fun queryRadicalCandidates(
-        rawInput: String,
-        symbolUsage: Map<String, SymbolUsageEntity>,
-        now: Long,
-        settings: PadKeySettings = AppPrefs.settings.value
-    ): List<ImeCandidate> {
-        val radicalQuery = rawInput.substring(1)
-        val entries = RadicalDictIndex.search(
-            query = radicalQuery,
-            usageMap = symbolUsage,
-            now = now,
-            maxResults = 36,
-            settings = settings
-        )
-        return entries.map { entry ->
-            val ann = if (entry.pinyin.isNotEmpty()) "${entry.pinyin}·${entry.name}" else entry.name
-            ImeCandidate(
-                text = entry.symbol,
-                annotation = ann,
-                consumedLength = rawInput.length,
-                isRadical = true
-            )
-        }
-    }
+    ): List<ImeCandidate> = PinyinContextPredictor.queryNextWordPredictions(contextText, limit)
 
     /**
      * Mutable accumulator + immutable request inputs shared by the staged recall passes of
@@ -898,7 +469,7 @@ object PinyinEngine {
         } else {
             PinyinSegmenter.countInvalidFragments(rawSeg)
         }
-        val trailingIncomplete: Boolean = isTrailingIncompletePrefix(rawSeg)
+        val trailingIncomplete: Boolean = PinyinDisplayFormatter.isTrailingIncompletePrefix(rawSeg)
         val isValidMixed: Boolean = PinyinSegmenter.isValidMixedSegmentation(rawSeg)
         val segmentedVariants: List<Pair<Pair<String, Double>, Pair<List<String>, Int>>> =
             typoVariants.map { (variantCode, typoPenalty) ->
@@ -1068,7 +639,7 @@ object PinyinEngine {
             val predWords = PinyinBigramIndex.predictNextWords(q.contextWord, limit = 24)
             for ((rankIdx, pw) in predWords.withIndex()) {
                 if (pw.length !in 1..4) continue
-                val matchKind = matchWordToInputPrefix(pw, q.clean)
+                val matchKind = PinyinContextPredictor.matchWordToInputPrefix(pw, q.clean)
                 if (matchKind > 0) {
                     val bgBoost = PinyinBigramIndex.bigramBonus(q.contextWord, pw)
                     // Estimate realistic dictionary prior weight so score lives on the exact same log-prob ruler
@@ -1340,10 +911,10 @@ object PinyinEngine {
             }
 
             if (syllables.size in 2..4 && syllables.any { !PinyinSegmenter.isValidSyllable(it) && PinyinSegmenter.isValidInitial(it) }) {
-                for (spanAbbr in expandFuzzyAbbrs(syllables, q.settings)) {
+                for (spanAbbr in PinyinDisplayFormatter.expandFuzzyAbbrs(syllables, q.settings)) {
                     PinyinDictIndex.lookupAbbr(spanAbbr).forEach { dw ->
                         if (q.isFilteredPersonName(dw.word, dw.weight)) return@forEach
-                        val mixPenalty = matchMixedSyllables(dw.pyField, syllables, q.settings)
+                        val mixPenalty = PinyinDisplayFormatter.matchMixedSyllables(dw.pyField, syllables, q.settings)
                         if (mixPenalty != null) {
                             val isFuzzyInit = mixPenalty < -2.0
                             val ctxBg = if (!isFuzzyInit && q.contextWord.isNotEmpty()) {
@@ -1428,8 +999,8 @@ object PinyinEngine {
                     rawInput = latticeInput,
                     settings = q.settings,
                     now = q.now,
-                    beamWidth = LATTICE_BEAM_WIDTH,
-                    maxResults = if (!isMutated) LATTICE_MAX_SENTENCE_RESULTS else 3,
+                    beamWidth = PinyinLatticeDecoder.LATTICE_BEAM_WIDTH,
+                    maxResults = if (!isMutated) PinyinLatticeDecoder.LATTICE_MAX_SENTENCE_RESULTS else 3,
                     allowPhraseCalibration = !isMutated,
                     contextWord = q.contextWord,
                     secondaryContextWord = q.secondaryContextWord,
@@ -1507,7 +1078,7 @@ object PinyinEngine {
         // 4. Leading syllable prefix chunks (with fuzzy + alternate lattice leading splits so partial selection always works)
         if (primarySyllables.size >= 2) {
             for (takeCount in minOf(4, primarySyllables.size - 1) downTo 1) {
-                val subRawLen = lengthForFirstSyllables(q.rawInput, primarySyllables, takeCount)
+                val subRawLen = PinyinDisplayFormatter.lengthForFirstSyllables(q.rawInput, primarySyllables, takeCount)
                 val leadSyllables = primarySyllables.take(takeCount)
                 val leadCombos = PinyinFuzzyCorrector.expandChunkCodes(leadSyllables, q.settings, maxCombos = 8)
                 for ((subCode, _) in leadCombos) {
@@ -1599,7 +1170,7 @@ object PinyinEngine {
             val primaryFirstSyl = primarySyllables.firstOrNull().orEmpty()
             for (edge in primaryLattice.edgesFrom[0]) {
                 if (edge.isFullSyllable && edge.end < primaryLattice.length && edge.text != primaryFirstSyl) {
-                    val subRawLen = lengthForFirstSyllables(q.rawInput, listOf(edge.text), 1)
+                    val subRawLen = PinyinDisplayFormatter.lengthForFirstSyllables(q.rawInput, listOf(edge.text), 1)
                     PinyinDictIndex.lookupFull(edge.text).take(12).forEach { dw ->
                         q.addUnique(ImeCandidate(text = dw.word, consumedLength = subRawLen))
                     }
@@ -1625,395 +1196,39 @@ object PinyinEngine {
             }
         }
 
-        // 7. Bilingual bonus: valid English word typed in Chinese mode as secondary candidate
-        if (q.clean.length >= 3 && EnglishDictIndex.isExactWord(q.clean)) {
-            q.addUnique(ImeCandidate(text = q.clean, consumedLength = q.rawInput.length))
-        }
-
-        // 8. Direct non-v math / physics / Greek / unit symbol association (respects master switch, category filter, block & demote)
-        val directSymbols = SymbolRepository.matchDirectSymbols(q.clean, englishMode = false, settings = q.settings)
-        if (directSymbols.isNotEmpty()) {
-            val demotedSet = q.settings.demotedSuggestSymbols
-            // Never insert a direct symbol at slot 0 when Chinese candidates already exist. A raw
-            // input with invalid syllables is not a Chinese pinyin stream (e.g. `delta`), so symbol
-            // matches may lead there.
-            val isNonChineseToken = q.rawInvalid > 0
-            var normalIdx = if (q.out.isEmpty() || isNonChineseToken) 0 else minOf(3, q.out.size)
-            for (sym in directSymbols.take(2)) {
-                if (q.seen.add(sym.symbol)) {
-                    val isDemoted = sym.symbol in demotedSet
-                    val targetIdx = if (isDemoted) minOf(8, q.out.size) else minOf(normalIdx, q.out.size)
-                    q.out.add(
-                        targetIdx,
-                        ImeCandidate(
-                            text = sym.symbol,
-                            commitText = sym.symbol,
-                            annotation = sym.name,
-                            consumedLength = q.rawInput.length,
-                            isSymbol = true
-                        )
-                    )
-                    if (!isDemoted) normalIdx++
-                }
-            }
-            if (q.out.size > 160) {
-                q.out.subList(160, q.out.size).clear()
-            }
-        }
-
-        // 8b. Optional chemical compound pinyin-to-formula assist (e.g. `liusuan` -> `H₂SO₄`)
-        if (q.settings.enableChemPinyinSuggest && q.clean.length >= 3) {
-            val chemHits = ChemFormulaEngine.lookupPinyinCompounds(q.clean, q.rawInput.length)
-            if (chemHits.isNotEmpty()) {
-                var insertIdx = minOf(1, q.out.size)
-                for (chem in chemHits.take(2)) {
-                    if (q.seen.add(chem.text)) {
-                        q.out.add(insertIdx, chem)
-                        insertIdx++
-                    }
-                }
-            }
-        }
-
-        // 9. Optional Pinyin -> Emoji secondary association (respects category filter, block & demote)
-        if (q.settings.enablePinyinEmoji &&
-            SymbolRepository.CAT_EMOJI !in q.settings.disabledSymbolSuggestCategories &&
-            q.clean.length >= 2
-        ) {
-            SymbolAssetsIndex.matchEmojiForPinyin(q.clean)?.let { emojiEntry ->
-                if (emojiEntry.symbol !in q.settings.blockedSuggestSymbols && q.seen.add(emojiEntry.symbol)) {
-                    val isDemoted = emojiEntry.symbol in q.settings.demotedSuggestSymbols
-                    val insertIdx = if (isDemoted) minOf(10, q.out.size) else minOf(4, q.out.size)
-                    q.out.add(
-                        insertIdx,
-                        ImeCandidate(
-                            text = emojiEntry.symbol,
-                            commitText = emojiEntry.symbol,
-                            annotation = emojiEntry.name,
-                            consumedLength = q.rawInput.length,
-                            isSymbol = true
-                        )
-                    )
-                }
-            }
-        }
+        PinyinExtraRecall.appendAuxiliaryCandidates(
+            rawInput = q.rawInput,
+            clean = q.clean,
+            rawInvalid = q.rawInvalid,
+            settings = q.settings,
+            out = q.out,
+            seen = q.seen
+        )
 
         return q.out
     }
 
-    /**
-     * Full-coverage Syllable Lattice DAG + Top-35 Beam Search sentence decoder over raw input
-     * character indices `0..n`.
-     *
-     * Key upgrades over single-path DP:
-     * - Builds all valid syllable & mixed-initial edges simultaneously on `0..n` (solving `xian` vs `xi'an`
-     *   and `fangan` (`fang'an` vs `fan'gan`) ambiguities without committing prematurely to one split)
-     * - Emits up to [LATTICE_MAX_SPAN_CANDS] word candidates per `(start, end)` span instead of Top-1 only
-     * - Keeps Top-[beamWidth] partial hypotheses per character position to produce multiple diverse sentences
-     */
     internal fun composeLatticeSentences(
         rawInput: String,
         settings: PadKeySettings,
         now: Long = System.currentTimeMillis(),
-        beamWidth: Int = LATTICE_BEAM_WIDTH,
-        maxResults: Int = LATTICE_MAX_SENTENCE_RESULTS,
+        beamWidth: Int = 35,
+        maxResults: Int = 8,
         allowPhraseCalibration: Boolean = true,
         contextWord: String = "",
         customPersonNameSet: Set<String> = emptySet(),
         secondaryContextWord: String = ""
-    ): List<Pair<String, Double>> {
-        val lattice = PinyinSegmenter.buildSyllableLattice(rawInput)
-        val n = lattice.length
-        if (n == 0) return emptyList()
-
-        // Custom person names are ALWAYS preserved inside multi-word sentence DAGs even when the filter is ON.
-        fun isFilteredName(word: String, weight: Int): Boolean =
-            settings.hidePersonNameCandidates &&
-                word !in customPersonNameSet &&
-                ChinesePersonNameFilter.isLikelyPersonName(word, weight)
-
-        // Step 1: Collect multi-candidate word edges starting at every character position i in 0 until n
-        val wordEdgesFrom = Array<List<SpanWordCand>>(n) { emptyList() }
-        val spanPathBuffer = ArrayList<List<PinyinSegmenter.LatticeEdge>>(48)
-
-        fun collectEdgePaths(
-            pos: Int,
-            depth: Int,
-            acc: MutableList<PinyinSegmenter.LatticeEdge>,
-            abbrUsed: Int
-        ) {
-            if (spanPathBuffer.size >= 48) return
-            if (depth > 0) {
-                spanPathBuffer.add(ArrayList(acc))
-            }
-            if (depth >= 4 || pos >= n) return
-            val outgoing = lattice.edgesFrom[pos]
-            // Prioritize full-syllable edges first so abbreviations never crowd out full parses
-            for (pass in 0..1) {
-                for (edge in outgoing) {
-                    val isFull = edge.isFullSyllable
-                    if ((pass == 0 && !isFull) || (pass == 1 && isFull)) continue
-                    val nextAbbr = abbrUsed + if (edge.isInitialAbbr || edge.isPrefix) 1 else 0
-                    // Allow mixed initial edges, but cap all-abbr multi-edge fanout to keep search crisp
-                    if (edge.isPrefix && edge.end != n) continue
-                    if (depth > 0 && edge.isInitialAbbr && nextAbbr > 4) continue
-                    acc.add(edge)
-                    collectEdgePaths(edge.end, depth + 1, acc, nextAbbr)
-                    acc.removeAt(acc.lastIndex)
-                }
-            }
-        }
-
-        val perEndBest = HashMap<Int, HashMap<String, Double>>(16)
-        val dfsAcc = ArrayList<PinyinSegmenter.LatticeEdge>(4)
-
-        for (i in 0 until n) {
-            spanPathBuffer.clear()
-            dfsAcc.clear()
-            collectEdgePaths(i, 0, dfsAcc, 0)
-            if (spanPathBuffer.isEmpty()) continue
-
-            perEndBest.clear()
-            fun recordSpanWord(end: Int, word: String, score: Double) {
-                val map = perEndBest.getOrPut(end) { HashMap(8) }
-                val prev = map[word]
-                if (prev == null || score > prev) {
-                    map[word] = score
-                }
-            }
-
-            for (path in spanPathBuffer) {
-                val end = path.last().end
-                val len = path.size
-                val allFull = path.all { it.isFullSyllable }
-                val hasInit = path.any { it.isInitialAbbr }
-                val hasPrefix = path.any { it.isPrefix }
-                val spanSyllables = path.map { it.text }
-                val crossesInteriorHardBoundary = (i + 1 until end).any { lattice.hardBoundaries[it] }
-
-                if (allFull) {
-                    val combos = PinyinFuzzyCorrector.expandChunkCodes(
-                        spanSyllables,
-                        settings,
-                        maxCombos = if (len <= 2) 12 else 16
-                    )
-                    for ((code, fuzzyPenalty) in combos) {
-                        // In multi-word sentence DAGs (where the old per-syllable bonus was removed),
-                        // scale negative fuzzy acoustic penalties by 1.80 so exact syllables (~3.9 nats)
-                        // reliably stay ahead of high-frequency fuzzy homophones (e.g. 天坛 vs 天堂).
-                        val latticeFuzzyPenalty = if (fuzzyPenalty < 0.0) fuzzyPenalty * 1.80 else 0.0
-                        userWordsByCode[code]?.forEach { uw ->
-                            if (!crossesInteriorHardBoundary || uw.word.length >= len) {
-                                recordSpanWord(end, uw.word, userChunkScore(uw, now, latticeFuzzyPenalty))
-                            }
-                        }
-                        ExtensionDictManager.lookup(code).take(6).forEach { (extWord, extWeight) ->
-                            // Tier-3 ext words only join the multi-word DAG as 3+ char words; obscure
-                            // 2-char ext entries must not hijack everyday 2-char main-dict words.
-                            if (extWord.length == len && extWord.length >= 3 && !isFilteredName(extWord, extWeight)) {
-                                val normWt = ExtensionDictManager.normalizedExtWeight(extWord, extWeight)
-                                val tier3Discount = if (extWeight < 1_500) -1.5 else 0.0
-                                val exactPhrase = allowPhraseCalibration && fuzzyPenalty == 0.0 && len >= 2
-                                recordSpanWord(
-                                    end,
-                                    extWord,
-                                    dictChunkScore(normWt, latticeFuzzyPenalty + tier3Discount, exactMultiSyllableBonus = exactPhrase)
-                                )
-                            }
-                        }
-                        val dictLimit = if (len == 1) 6 else 5
-                        PinyinDictIndex.lookupFull(code)
-                            .asSequence()
-                            .filter { dw -> dw.syllableCount == len && !isFilteredName(dw.word, dw.weight) }
-                            .take(dictLimit)
-                            .forEach { dw ->
-                                // Exact edges get 0.0 bonus; the old 1.05*len "split cheat" reward is gone.
-                                // A valid single syllable split into 2 low-frequency syllables is penalized.
-                                val splitSyllablePenalty = if (
-                                    len == 2 &&
-                                    !rawInput.contains('\'') &&
-                                    PinyinSegmenter.isValidSyllable(code) &&
-                                    dw.weight < 15_000
-                                ) -2.4 else 0.0
-                                recordSpanWord(
-                                    end,
-                                    dw.word,
-                                    dictChunkScore(dw.weight, latticeFuzzyPenalty + splitSyllablePenalty, exactMultiSyllableBonus = dw.syllableCount >= 2)
-                                )
-                            }
-                    }
-                    // Allow shorthand `o` -> `ou` inside lattice spans (e.g. `wodeoxiang` -> `我的偶像`)
-                    if (len in 2..4 && spanSyllables.any { it == "o" }) {
-                        val ouSpanCode = spanSyllables.joinToString("") { if (it == "o") "ou" else it }
-                        PinyinDictIndex.lookupFull(ouSpanCode)
-                            .asSequence()
-                            .filter { dw -> dw.syllableCount == len && !isFilteredName(dw.word, dw.weight) }
-                            .take(4)
-                            .forEach { dw ->
-                                recordSpanWord(
-                                    end,
-                                    dw.word,
-                                    dictChunkScore(dw.weight, -0.85, exactMultiSyllableBonus = true)
-                                )
-                            }
-                    }
-                } else if (len in 2..4 && !hasPrefix && hasInit) {
-                    var taken = 0
-                    for (spanAbbr in expandFuzzyAbbrs(spanSyllables, settings)) {
-                        val abbrMatches = PinyinDictIndex.lookupAbbr(spanAbbr)
-                        for (dw in abbrMatches) {
-                            val mixPenalty = matchMixedSyllables(dw.pyField, spanSyllables, settings)
-                            if (mixPenalty != null) {
-                                // Slightly extra penalty when ALL edges are 1-letter initials so full parses always win ties
-                                val allAbbrExtra = if (path.all { it.isInitialAbbr }) -0.9 else -0.35
-                                recordSpanWord(end, dw.word, dictChunkScore(dw.weight, mixPenalty + allAbbrExtra))
-                                taken++
-                                if (taken >= 14) break
-                            }
-                        }
-                        if (taken >= 14) break
-                    }
-                } else if (len == 1 && path[0].isInitialAbbr && path[0].text.length == 1) {
-                    val initPenalty = if (end == n) -1.65 else -2.75
-                    PinyinDictIndex.lookupInitialSingleChars(path[0].text[0], limit = 6).forEach { dw ->
-                        recordSpanWord(end, dw.word, dictChunkScore(dw.weight, initPenalty))
-                    }
-                } else if (len == 1 && path[0].isPrefix && end == n) {
-                    PinyinDictIndex.lookupPrefix(path[0].text, limit = 3).forEach { dw ->
-                        recordSpanWord(end, dw.word, dictChunkScore(dw.weight, -2.1))
-                    }
-                }
-            }
-
-            if (perEndBest.isNotEmpty()) {
-                val cands = ArrayList<SpanWordCand>(perEndBest.size * 3)
-                for ((end, wordScores) in perEndBest) {
-                    val sorted = wordScores.entries
-                        .sortedByDescending { it.value }
-                        .take(LATTICE_MAX_SPAN_CANDS)
-                    for (entry in sorted) {
-                        cands.add(SpanWordCand(end = end, word = entry.key, score = entry.value))
-                    }
-                }
-                wordEdgesFrom[i] = cands
-            }
-        }
-
-        // Step 2: Top-K Beam Search over character indices 0..n with Bigram LM transitions
-        val beams = Array<MutableList<BeamState>>(n + 1) { ArrayList() }
-        beams[0].add(BeamState(text = "", lastWord = contextWord, score = 0.0))
-
-        for (pos in 0 until n) {
-            val currentBeam = beams[pos]
-            if (currentBeam.isEmpty()) continue
-            val edges = wordEdgesFrom[pos]
-            if (edges.isEmpty()) continue
-
-            // Deduplicate and prune current position to Top-beamWidth
-            val pruned = if (currentBeam.size > 1) {
-                currentBeam.sortByDescending { it.score }
-                val unique = ArrayList<BeamState>(minOf(beamWidth, currentBeam.size))
-                val seenText = HashSet<String>(beamWidth * 2)
-                for (st in currentBeam) {
-                    if (seenText.add(st.text)) {
-                        unique.add(st)
-                        if (unique.size >= beamWidth) break
-                    }
-                }
-                unique
-            } else {
-                currentBeam
-            }
-
-            for (state in pruned) {
-                for (edge in edges) {
-                    val nextList = beams[edge.end]
-                    val bgBonus = if (state.lastWord.isNotEmpty()) {
-                        if (pos == 0) {
-                            // Dual-anchor context only prefixes the sentence start; deeper transitions
-                            // keep the in-sentence word bigram exactly as before.
-                            PinyinBigramIndex.contextualBigramBonus(contextWord, secondaryContextWord, edge.word)
-                        } else {
-                            PinyinBigramIndex.bigramBonus(state.lastWord, edge.word)
-                        }
-                    } else {
-                        0.0
-                    }
-                    nextList.add(
-                        BeamState(
-                            text = state.text + edge.word,
-                            lastWord = edge.word,
-                            score = state.score + edge.score + bgBonus
-                        )
-                    )
-                    if (nextList.size > beamWidth * 4) {
-                        nextList.sortByDescending { it.score }
-                        nextList.subList(beamWidth * 2, nextList.size).clear()
-                    }
-                }
-            }
-        }
-
-        val finalBeam = beams[n]
-        if (finalBeam.isEmpty()) return emptyList()
-        finalBeam.sortByDescending { it.score }
-        val results = ArrayList<Pair<String, Double>>(maxResults)
-        val seenOut = HashSet<String>(maxResults * 2)
-        for (st in finalBeam) {
-            if (st.text.isNotEmpty() && seenOut.add(st.text)) {
-                results.add(st.text to st.score)
-                if (results.size >= maxResults) break
-            }
-        }
-        return results
-    }
-
-    /**
-     * Checks whether a predicted next word [word] matches the active lowercase pinyin input [clean]:
-     * returns 2 for exact full/abbr match, 1 for prefix/initial match, 0 for no match.
-     */
-    private fun matchWordToInputPrefix(word: String, clean: String): Int {
-        if (word.isEmpty() || clean.isEmpty()) return 0
-        val charReadings = ArrayList<List<String>>(word.length)
-        for (ch in word) {
-            val pys = PinyinDictIndex.lookupPinyinsForChar(ch)
-            if (pys.isEmpty()) return 0
-            charReadings.add(pys.take(2))
-        }
-        var best = 0
-        fun dfs(idx: Int, fullAcc: String, abbrAcc: String) {
-            if (best == 2) return
-            if (idx == charReadings.size) {
-                when {
-                    fullAcc == clean || abbrAcc == clean -> best = 2
-                    fullAcc.startsWith(clean) || abbrAcc.startsWith(clean) -> if (best < 1) best = 1
-                }
-                return
-            }
-            for (py in charReadings[idx]) {
-                if (py.isEmpty()) continue
-                dfs(idx + 1, fullAcc + py, abbrAcc + py[0])
-            }
-        }
-        dfs(0, "", "")
-        return best
-    }
-
-    private fun lengthForFirstSyllables(raw: String, syllables: List<String>, takeCount: Int): Int {
-        val targetLetters = syllables.take(takeCount).sumOf { it.length }
-        var seenLetters = 0
-        for (idx in raw.indices) {
-            if (raw[idx] != '\'') {
-                seenLetters++
-                if (seenLetters >= targetLetters) {
-                    var end = idx + 1
-                    while (end < raw.length && raw[end] == '\'') end++
-                    return end
-                }
-            }
-        }
-        return raw.length
-    }
+    ): List<Pair<String, Double>> = PinyinLatticeDecoder.composeLatticeSentences(
+        rawInput = rawInput,
+        settings = settings,
+        now = now,
+        beamWidth = beamWidth,
+        maxResults = maxResults,
+        allowPhraseCalibration = allowPhraseCalibration,
+        contextWord = contextWord,
+        customPersonNameSet = customPersonNameSet,
+        secondaryContextWord = secondaryContextWord
+    )
 
     fun recordSelectionAsync(
         rawCode: String,

@@ -136,35 +136,22 @@ fun SettingsAppearanceSection(
 
     fun selectPreviewAndJump(mode: PreviewLayoutMode) {
         previewMode = mode
-        val anchorKey = when (mode) {
-            PreviewLayoutMode.SPLIT_ABC, PreviewLayoutMode.FULL -> "SOFT_KB"
-            PreviewLayoutMode.SPLIT_123 -> "NUMPAD_123"
-            PreviewLayoutMode.SYMBOL -> "SYMBOL"
-            PreviewLayoutMode.CLIPBOARD -> "CLIPBOARD"
-        }
-        scrollToAnchor(anchorKey)
     }
 
-    // Reverse sync: manually scrolling the settings list automatically updates the top preview tab!
+    // Reverse sync: manually scrolling to existing anchors (THEME / TOOLBAR / ICON) updates the preview tab.
     LaunchedEffect(controlsScrollState) {
         snapshotFlow { controlsScrollState.value to controlsScrollState.isScrollInProgress }
             .distinctUntilChanged()
             .collect { (scrollY, inProgress) ->
                 if (!inProgress || isProgrammaticScroll) return@collect
                 val probe = scrollY + 90
-                val softKbY = sectionAnchors["SOFT_KB"] ?: Int.MAX_VALUE
-                val numpadY = sectionAnchors["NUMPAD_123"] ?: Int.MAX_VALUE
-                val symbolY = sectionAnchors["SYMBOL"] ?: Int.MAX_VALUE
-                val clipY = sectionAnchors["CLIPBOARD"] ?: Int.MAX_VALUE
+                val themeY = sectionAnchors["THEME"] ?: Int.MAX_VALUE
                 val toolbarY = sectionAnchors["TOOLBAR"] ?: Int.MAX_VALUE
                 val iconY = sectionAnchors["ICON"] ?: Int.MAX_VALUE
                 val inferred = when {
                     probe >= iconY -> null
                     probe >= toolbarY -> kbModeForProfile(settings.softProfile(editingLandscape))
-                    probe >= clipY -> PreviewLayoutMode.CLIPBOARD
-                    probe >= symbolY -> PreviewLayoutMode.SYMBOL
-                    probe >= numpadY && (symbolY - numpadY > 40) -> PreviewLayoutMode.SPLIT_123
-                    probe >= softKbY -> kbModeForProfile(settings.softProfile(editingLandscape))
+                    probe >= themeY -> kbModeForProfile(settings.softProfile(editingLandscape))
                     else -> null
                 }
                 if (inferred != null && previewMode != inferred) {
@@ -238,11 +225,6 @@ fun SettingsAppearanceSection(
             )
             AppearanceDetailStyleCard(settings = settings)
 
-            AppearanceClipboardCard(
-                settings = settings, previewMode = previewMode, onPreviewModeChange = { previewMode = it },
-                editingLandscape = editingLandscape, onEditingLandscapeChange = { editingLandscape = it },
-                sectionAnchors = sectionAnchors
-            )
             AppearanceToolbarCard(
                 settings = settings, previewMode = previewMode, onPreviewModeChange = { previewMode = it },
                 activeProfile = activeProfile, kbModeForProfile = { prof -> kbModeForProfile(prof) },
@@ -862,18 +844,6 @@ private fun AppearanceDetailStyleCard(settings: PadKeySettings) {
                 text = "细节样式",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold
-            )
-            SettingSwitchRow(
-                title = "竖屏拼音候选条：拼音单独顶出一行",
-                subtitle = "竖屏开启后在候选条上方独立占一行显示拼音，绝不遮挡上方输入框",
-                checked = settings.effectivePinnedPinyinRow(isLandscape = false),
-                onCheckedChange = { AppPrefs.setSoftPinnedPinyinRow(isLandscape = false, enabled = it) }
-            )
-            SettingSwitchRow(
-                title = "横屏拼音候选条：拼音单独顶出一行",
-                subtitle = "横屏独立控制（关闭时保持轻巧悬浮气泡，节省横屏竖向视野）",
-                checked = settings.effectivePinnedPinyinRow(isLandscape = true),
-                onCheckedChange = { AppPrefs.setSoftPinnedPinyinRow(isLandscape = true, enabled = it) }
             )
             SettingSwitchRow(
                 title = "空格键显示极简图形",

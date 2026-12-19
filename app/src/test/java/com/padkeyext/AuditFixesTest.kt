@@ -5,6 +5,8 @@ import com.padkeyext.data.db.SymbolUsageEntity
 import com.padkeyext.data.db.UserBigramEntity
 import com.padkeyext.data.db.UserWordEntity
 import com.padkeyext.data.db.ClipboardRepository
+import com.padkeyext.data.english.EnglishDictIndex
+import com.padkeyext.data.english.EnglishEngine
 import com.padkeyext.data.input.SmartInputHelper
 import com.padkeyext.data.pinyin.ExtensionDictManager
 import com.padkeyext.data.pinyin.PinyinFuzzyCorrector
@@ -280,7 +282,9 @@ class AuditFixesTest {
         assertNotEquals(
             "number-row flag must change the keyboard slice",
             base.toSoftKeyboardSlice(),
-            base.copy(softShowNumberRow = true).toSoftKeyboardSlice()
+            base.copy(
+                portraitSoftProfile = base.portraitSoftProfile.copy(showNumberRow = true)
+            ).toSoftKeyboardSlice()
         )
         assertNotEquals(
             "orientation profile must change the keyboard slice",
@@ -302,7 +306,9 @@ class AuditFixesTest {
         assertNotEquals(
             "chinese layout must change the overlay-panel slice",
             base.toOverlayPanelSlice(),
-            base.copy(chineseKeyLayout = ChineseKeyLayout.T9_9).toOverlayPanelSlice()
+            base.copy(
+                portraitSoftProfile = base.portraitSoftProfile.copy(chineseKeyLayout = ChineseKeyLayout.T9_9)
+            ).toOverlayPanelSlice()
         )
     }
 
@@ -402,7 +408,8 @@ class AuditFixesTest {
             AppPrefs.setSoftShowNumberRow(true)
             assertTrue(
                 "A keyboard-field setter must be visible in AppPrefs.softKeyboardSettings synchronously",
-                AppPrefs.softKeyboardSettings.value.softShowNumberRow
+                AppPrefs.softKeyboardSettings.value.effectiveShowNumberRow(isLandscape = true) &&
+                    AppPrefs.softKeyboardSettings.value.effectiveShowNumberRow(isLandscape = false)
             )
 
             val sliceBeforeSilentWrite = AppPrefs.softKeyboardSettings.value
@@ -1033,5 +1040,179 @@ class AuditFixesTest {
         )
         assertEquals(23, mergedSym.useCount)
         assertEquals(4000L, mergedSym.lastUsedAt)
+    }
+
+    @Test
+    fun englishEngineUpgradesContractionsAutoCorrectEmailAutoCapAndNextWords() {
+        val engFile = listOf(
+            File("src/main/assets/english_dict.bin"),
+            File("app/src/main/assets/english_dict.bin")
+        ).firstOrNull { it.exists() }
+            ?: error("Cannot locate english_dict.bin")
+        engFile.inputStream().use { EnglishDictIndex.loadFromStreamForTest(it) }
+
+        // 1. Standalone "i" & unambiguous contractions promote to Top-1 when auto-correct is ON, preserving raw at #2
+        val iOn = EnglishEngine.queryAll("i", enableAutoCorrect = true).candidates.map { it.text }
+        assertEquals("I", iOn.firstOrNull())
+        assertTrue("i" in iOn)
+        val iOff = EnglishEngine.queryAll("i", enableAutoCorrect = false).candidates.map { it.text }
+        assertEquals("i", iOff.firstOrNull())
+
+        val dont = EnglishEngine.queryAll("dont", enableAutoCorrect = true).candidates.map { it.text }
+        assertEquals("don't", dont.firstOrNull())
+        assertEquals("dont", dont.getOrNull(1))
+        val imCap = EnglishEngine.queryAll("Im", enableAutoCorrect = true).candidates.map { it.text }
+        assertEquals("I'm", imCap.firstOrNull())
+
+        // Ambiguous real word ("well", "were") must NOT be hijacked at Top-1, while contraction appears right behind
+        val well = EnglishEngine.queryAll("well", enableAutoCorrect = true).candidates.map { it.text }
+        assertEquals("well", well.firstOrNull())
+        assertTrue("we'll" in well)
+
+        // 2. High-confidence typo promotes to Top-1 when auto-correct ON, keeps raw at #2
+        val teh = EnglishEngine.queryAll("teh", enableAutoCorrect = true).candidates.map { it.text }
+        assertEquals("the", teh.firstOrNull())
+        assertEquals("teh", teh.getOrNull(1))
+        val tehOff = EnglishEngine.queryAll("teh", enableAutoCorrect = false).candidates.map { it.text }
+        assertEquals("teh", tehOff.firstOrNull())
+
+        // 3. Email domain completions work in BOTH EnglishEngine and PinyinEngine
+        val emailEn = EnglishEngine.queryAll("alice@").candidates.map { it.text }
+        assertTrue("alice@qq.com" in emailEn)
+        assertTrue("alice@gmail.com" in emailEn)
+        val emailFilter = EnglishEngine.queryAll("alice@g").candidates.map { it.text }
+        assertEquals("alice@gmail.com", emailFilter.firstOrNull())
+        val emailZh = PinyinEngine.queryAll("bob@16", emptyMap(), PadKeySettings()).candidates.map { it.text }
+        assertEquals("bob@163.com", emailZh.firstOrNull())
+
+        // 4. Sentence-start auto-capitalization rules
+        assertTrue(EnglishEngine.shouldAutoCapitalize(""))
+        assertTrue(EnglishEngine.shouldAutoCapitalize("Hello. "))
+        assertTrue(EnglishEngine.shouldAutoCapitalize("Really? "))
+        assertTrue(EnglishEngine.shouldAutoCapitalize("Line1\n"))
+        assertFalse(EnglishEngine.shouldAutoCapitalize("Hello, "))
+        assertFalse(EnglishEngine.shouldAutoCapitalize("Hello"))
+
+        // 5. Built-in & user-learned English next-word predictions
+        val thankPreds = EnglishEngine.queryNextWordPredictions("Thank ").map { it.text }
+        assertEquals("you", thankPreds.firstOrNull())
+        val goodPreds = EnglishEngine.queryNextWordPredictions("Good ").map { it.text }
+        assertTrue("morning" in goodPreds)
+
+        PinyinBigramIndex.recordUserEnglishBigram("chisakey", "rocks")
+        val customEnPreds = EnglishEngine.queryNextWordPredictions("ChisaKey ").map { it.text }
+        assertEquals("rocks", customEnPreds.firstOrNull())
+    }
+
+    @Test
+    fun userFeedbackBatch2SymbolRecallFrequentNamesAndCategoryOrder() {
+        val emojiFile = listOf(
+            File("src/main/assets/emoji_dict.bin"),
+            File("app/src/main/assets/emoji_dict.bin")
+        ).firstOrNull { it.exists() } ?: error("Cannot locate emoji_dict.bin")
+        val kaomojiFile = listOf(
+            File("src/main/assets/kaomoji_dict.bin"),
+            File("app/src/main/assets/kaomoji_dict.bin")
+        ).firstOrNull { it.exists() } ?: error("Cannot locate kaomoji_dict.bin")
+
+        CustomLexiconStore.clearInMemoryForTest()
+        try {
+            emojiFile.inputStream().use { SymbolAssetsIndex.loadEmojiFromStreamForTest(it) }
+            kaomojiFile.inputStream().use { SymbolAssetsIndex.loadKaomojiFromStreamForTest(it) }
+
+            // #6a: 2-letter emoji alias `ye` -> ✌️ and multi-emoji `yezi` -> both 🥥 & 🍃
+            val yeEmojis = SymbolAssetsIndex.matchEmojisForPinyin("ye").map { it.symbol }
+            assertTrue("Expected ✌️ for 'ye', got $yeEmojis", "✌️" in yeEmojis)
+            val yeziEmojis = SymbolAssetsIndex.matchEmojisForPinyin("yezi").map { it.symbol }
+            assertTrue("Expected 🍃 in yezi matches, got $yeziEmojis", "🍃" in yeziEmojis)
+            assertTrue("Expected 🥥 in yezi matches, got $yeziEmojis", "🥥" in yeziEmojis)
+
+            // #6b: Kaomoji direct pinyin recall `qidai` -> (*ﾟ∀ﾟ*) respecting CAT_KAOMOJI whitelist & never hijacking Top-1
+            val qidaiOn = PinyinEngine.queryAll("qidai", emptyMap(), PadKeySettings()).candidates
+            assertTrue("qidai must recall kaomoji when enabled", qidaiOn.any { it.text == "(*ﾟ∀ﾟ*)" })
+            assertFalse("Kaomoji must never hijack Top-1", qidaiOn.firstOrNull()?.isSymbol == true)
+
+            val qidaiOff = PinyinEngine.queryAll(
+                "qidai",
+                emptyMap(),
+                PadKeySettings(disabledSymbolSuggestCategories = setOf(SymbolRepository.CAT_KAOMOJI))
+            ).candidates
+            assertFalse("Disabling CAT_KAOMOJI must hide direct kaomoji suggestions", qidaiOff.any { it.text == "(*ﾟ∀ﾟ*)" })
+
+            // #7: Custom multiline ASCII art displays its custom name in Frequent & Pinned tabs
+            val asciiArt = "  /\\_/\\\n ( o.o )\n  > ^ <"
+            CustomLexiconStore.upsertCustomKaomoji(
+                CustomSymbolRecord(symbol = asciiArt, name = "小猫咪字符画", triggers = listOf("xiaomao"))
+            )
+            val frequent = SymbolRepository.getFrequentSymbols(
+                usageMap = mapOf(asciiArt to SymbolUsageEntity(asciiArt, useCount = 3, lastUsedAt = System.currentTimeMillis())),
+                pinnedSymbols = emptyList()
+            )
+            assertEquals("小猫咪字符画", frequent.firstOrNull { it.symbol == asciiArt }?.name)
+
+            val pinned = SymbolRepository.getFrequentSymbols(
+                usageMap = emptyMap(),
+                pinnedSymbols = listOf(asciiArt)
+            )
+            assertEquals("小猫咪字符画", pinned.firstOrNull { it.symbol == asciiArt }?.name)
+
+            // #3: Symbol category order normalization preserves all unique category IDs
+            val normalized = AppPrefs.normalizeSymbolCategoryOrder(listOf(SymbolRepository.CAT_KAOMOJI, SymbolRepository.CAT_EMOJI, 99, SymbolRepository.CAT_KAOMOJI))
+            assertEquals(SymbolRepository.categories.size, normalized.size)
+            assertEquals(SymbolRepository.CAT_KAOMOJI, normalized[0])
+            assertEquals(SymbolRepository.CAT_EMOJI, normalized[1])
+            assertEquals(SymbolRepository.categories.indices.toSet(), normalized.toSet())
+        } finally {
+            CustomLexiconStore.clearInMemoryForTest()
+        }
+    }
+
+    @Test
+    fun preEditBufferAndProperNounAutoCapWorkEndToEnd() {
+        // 1. PreEditBuffer segmented staging (`自动da'xiao'xie` -> atomic commit `自动大小写`, Backspace undo pop)
+        val buf = com.padkeyext.data.pinyin.PreEditBuffer()
+        assertTrue(buf.isEmpty)
+        buf.push(rawCode = "zidong", canonicalCode = "zidong", word = "自动")
+        assertEquals("自动", buf.committedText)
+        assertEquals("zidong", buf.committedCanonicalCode)
+        assertEquals("开启自动", buf.buildQueryContext("开启"))
+        assertEquals("自动大小写", buf.combineForFinalCommit("大小写"))
+        assertEquals("自动daxiaoxie", buf.combineForRawCommit("daxiaoxie"))
+
+        buf.push(rawCode = "daxiao", canonicalCode = "daxiao", word = "大小")
+        assertEquals("自动大小", buf.committedText)
+        val popped1 = buf.popLast()
+        assertEquals("daxiao", popped1?.rawCode)
+        assertEquals("自动", buf.committedText)
+        val popped2 = buf.popLast()
+        assertEquals("zidong", popped2?.rawCode)
+        assertTrue(buf.isEmpty)
+
+        // 2. Proper-noun auto-capitalization + developer lowercase safety
+        val engFile = listOf(
+            File("src/main/assets/english_dict.bin"),
+            File("app/src/main/assets/english_dict.bin")
+        ).firstOrNull { it.exists() } ?: error("Cannot locate english_dict.bin")
+        engFile.inputStream().use { EnglishDictIndex.loadFromStreamForTest(it) }
+
+        val mon = EnglishEngine.queryAll("monday", enableAutoCorrect = true, enableAutoCap = true).candidates.map { it.text }
+        assertEquals("Monday", mon.firstOrNull())
+        assertEquals("monday", mon.getOrNull(1))
+        val monOff = EnglishEngine.queryAll("monday", enableAutoCorrect = true, enableAutoCap = false).candidates.map { it.text }
+        assertEquals("monday", monOff.firstOrNull())
+
+        val iphone = EnglishEngine.queryAll("iphone", enableAutoCorrect = true, enableAutoCap = true).candidates.map { it.text }
+        assertEquals("iPhone", iphone.firstOrNull())
+        assertEquals("iphone", iphone.getOrNull(1))
+
+        val gh = EnglishEngine.queryAll("github", enableAutoCorrect = true, enableAutoCap = true).candidates.map { it.text }
+        assertEquals("github", gh.firstOrNull())
+        assertEquals("GitHub", gh.getOrNull(1))
+
+        // 3. AutoCapMode (SENTENCE / WORDS / ALL_CHARS / NONE)
+        assertTrue(EnglishEngine.shouldAutoCapitalize("john ", EnglishEngine.AutoCapMode.WORDS))
+        assertFalse(EnglishEngine.shouldAutoCapitalize("john ", EnglishEngine.AutoCapMode.SENTENCE))
+        assertTrue(EnglishEngine.shouldAutoCapitalize("abc", EnglishEngine.AutoCapMode.ALL_CHARS))
+        assertFalse(EnglishEngine.shouldAutoCapitalize("", EnglishEngine.AutoCapMode.NONE))
     }
 }

@@ -159,16 +159,18 @@ private fun buildFlickEditorRows(activeLayout: ChineseKeyLayout): List<List<Flic
  * Layout-synchronised per-key flick / long-press output editor (collapsed by default for 120fps
  * phone scroll). Preserved verbatim from the legacy phone soft-keyboard page.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SoftKeyFlickEditorCard(
     settings: PadKeySettings,
     activeLayout: ChineseKeyLayout
 ) {
     var showFlickEditor by remember { mutableStateOf(false) }
-    var editingKeyId by remember(activeLayout) { mutableStateOf<String?>(null) }
-    var editingKeyDisplay by remember(activeLayout) { mutableStateOf("") }
+    var editingLayout by remember(activeLayout) { mutableStateOf(activeLayout) }
+    var editingKeyId by remember(editingLayout) { mutableStateOf<String?>(null) }
+    var editingKeyDisplay by remember(editingLayout) { mutableStateOf("") }
     var draftFlick by remember { mutableStateOf("") }
-    val editorRows = remember(activeLayout) { buildFlickEditorRows(activeLayout) }
+    val editorRows = remember(editingLayout) { buildFlickEditorRows(editingLayout) }
 
     SoftKeyboardHubCard {
         Row(
@@ -180,12 +182,12 @@ internal fun SoftKeyFlickEditorCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "逐键自定义上滑 / 长按内容（当前：${activeLayout.label}）",
+                    text = "逐键自定义上滑 / 长按内容（当前：${editingLayout.label}）",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "已自定义 ${settings.softKeyFlickMap.size} 键 · 键盘已随布局同步",
+                    text = "已自定义 ${settings.softKeyFlickMap.size} 键 · 可直接切换要编辑的布局",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -206,6 +208,18 @@ internal fun SoftKeyFlickEditorCard(
         }
 
         if (showFlickEditor) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ChineseKeyLayout.entries.forEach { layout ->
+                    FilterChip(
+                        selected = editingLayout == layout,
+                        onClick = { editingLayout = layout },
+                        label = { Text(layout.label) }
+                    )
+                }
+            }
             editorRows.forEach { rowCells ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),

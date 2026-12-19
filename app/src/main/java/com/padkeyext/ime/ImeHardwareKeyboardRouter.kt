@@ -328,7 +328,11 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
                         keyCode in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z
                     ) {
                         val base = ('a' + (keyCode - KeyEvent.KEYCODE_A))
-                        val ch = if (event.isShiftPressed || event.isCapsLockOn) base.uppercaseChar() else base
+                        val autoCapMode = resolveEnglishAutoCapMode(currentInputEditorInfo, settings)
+                        val autoCapNow = !event.isShiftPressed && !event.isCapsLockOn &&
+                            autoCapMode != com.padkeyext.data.english.EnglishEngine.AutoCapMode.NONE &&
+                            com.padkeyext.data.english.EnglishEngine.shouldAutoCapitalize(readContextBeforeCursor(16), autoCapMode)
+                        val ch = if (event.isShiftPressed || event.isCapsLockOn || autoCapNow) base.uppercaseChar() else base
                         swallowedKeyCodes.add(keyCode)
                         updateComposing(ch.toString())
                         if (event.repeatCount == 0 && !event.isShiftPressed && resolveLongPressSymbol(keyCode) != null) {
@@ -533,6 +537,9 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
 
         if (keyCode == KeyEvent.KEYCODE_DEL) {
             val cursor = state.composingCursor.coerceIn(0, state.composingRaw.length)
+            if (handleBackspaceInPreEdit(cursor, state.composingRaw)) {
+                return true
+            }
             if (cursor > 0) {
                 val next = state.composingRaw.removeRange(cursor - 1, cursor)
                 if (next.isEmpty()) {

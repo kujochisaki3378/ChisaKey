@@ -10,7 +10,8 @@ data class SymbolEntry(
     val aliases: List<String>,
     val radicals: List<String> = emptyList(),
     val pinyin: String = "",
-    val emojiGroup: String = ""
+    val emojiGroup: String = "",
+    val subGroup: String = ""
 )
 
 object SymbolRepository {
@@ -694,6 +695,8 @@ object SymbolRepository {
         }
         if (customMatches.isNotEmpty()) return customMatches
         if (!settings.enableDirectSymbolSuggest) return emptyList()
+        val customVMatches = CustomLexiconStore.matchCustomVGroupDirectSymbols(clean, blocked)
+        if (customVMatches.isNotEmpty()) return customVMatches
         val raw = if (englishMode) {
             // English typing keeps the original HEAD behavior: curated English alias map only
             // (`alpha` -> `α`); auto-generated aliases must not leak into English mode.
@@ -743,7 +746,8 @@ object SymbolRepository {
         pinnedSymbols: List<String> = com.padkeyext.data.prefs.AppPrefs.settings.value.pinnedSymbols
     ): List<SymbolEntry> {
         val pinnedEntries = pinnedSymbols.map { sym ->
-            bySymbolMap[sym]
+            CustomLexiconStore.lookupCustomEntryBySymbol(sym)
+                ?: bySymbolMap[sym]
                 ?: SymbolAssetsIndex.lookupBySymbol(sym)
                 ?: SymbolEntry(
                     symbol = sym,
@@ -757,7 +761,8 @@ object SymbolRepository {
             .filter { it.useCount > 0 && it.symbol !in pinnedSet }
             .sortedByDescending { frecencyScore(it.useCount, it.lastUsedAt, now) }
             .map { usage ->
-                bySymbolMap[usage.symbol]
+                CustomLexiconStore.lookupCustomEntryBySymbol(usage.symbol)
+                    ?: bySymbolMap[usage.symbol]
                     ?: SymbolAssetsIndex.lookupBySymbol(usage.symbol)
                     ?: SymbolEntry(
                         symbol = usage.symbol,
@@ -870,6 +875,24 @@ object SymbolRepository {
         return pinned + rest
     }
 
+    fun searchByGroupKey(
+        query: String,
+        activeGroupKey: String,
+        usageMap: Map<String, SymbolUsageEntity>,
+        now: Long = System.currentTimeMillis(),
+        pinnedSymbols: List<String> = com.padkeyext.data.prefs.AppPrefs.settings.value.pinnedSymbols
+    ): List<SymbolEntry> {
+        if (query.trim().isNotEmpty()) {
+            return search(query, CAT_FREQUENT, usageMap, now, pinnedSymbols)
+        }
+        val customPrefix = SymbolGroupKey.customPrefixOf(activeGroupKey)
+        if (customPrefix != null) {
+            return prioritizePinned(CustomLexiconStore.buildCustomGroupPanelEntries(customPrefix), pinnedSymbols)
+        }
+        val builtInId = SymbolGroupKey.builtInIdOf(activeGroupKey) ?: CAT_FREQUENT
+        return search("", builtInId, usageMap, now, pinnedSymbols)
+    }
+
     fun search(
         query: String,
         activeTabIndex: Int,
@@ -891,7 +914,7 @@ object SymbolRepository {
                     allSymbols.filter { it.category == activeTabIndex && it.symbol !in hidden }
                         .map { entry ->
                             val ov = customMap[entry.symbol]
-                            if (ov != null) entry.copy(name = ov.name, aliases = ov.triggers) else entry
+                            if (ov != null) entry.copy(name = ov.name, aliases = ov.triggers, subGroup = ov.subGroup) else entry
                         }
                         .map { it.withPinyin() }
                 }
@@ -975,6 +998,7 @@ object SymbolRepository {
 
         if (entry.name.contains(rawLower, ignoreCase = true) ||
             entry.aliases.any { it.contains(noSpaces, ignoreCase = true) } ||
+            entry.subGroup.contains(rawLower, ignoreCase = true) ||
             joinedRadicals.contains(noSpaces)
         ) {
             return 220.0

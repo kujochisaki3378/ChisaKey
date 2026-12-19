@@ -107,19 +107,22 @@ private enum class SettingsNav(
     val showInPrimaryNav: Boolean = true
 ) {
     HOME("home", R.drawable.chisa_mascot_sparkle, "首页", "演练场 · 搜索 · 点哪改哪"),
-    PINYIN("pinyin", R.drawable.chisa_mascot_cursor_i, "拼音与候选", "双拼 · 模糊音 · 纠错 · 联想 · 学习"),
-    KEYBOARD("keyboard", R.drawable.chisa_mascot_keygrid, "软键盘与手势", "竖/横屏布局 · 键位 · 手势 · 触感"),
+    PINYIN("pinyin", R.drawable.chisa_mascot_cursor_i, "输入与候选", "双拼 · 英文 · 模糊音 · 联想 · 学习"),
+    LAYOUT("layout", R.drawable.chisa_mascot_keygrid, "软键盘布局", "竖/横屏预览 · 分体 · 数字行 · 垫高 · 底行"),
+    GESTURES("gestures", R.drawable.chisa_mascot_keygrid, "按键与手势", "上滑 · 长按 · 退格 · 滑移光标 · 震动"),
+    SYMBOLS("symbols", R.drawable.chisa_mascot_sparkle, "符号与表情", "联想白名单 · 分类拖拽排序 · 颜文字 · Emoji · V模式"),
     APPEARANCE("appearance", R.drawable.chisa_mascot_avatar, "外观与主题", "主题 · 日夜配对 · 配色 · 工具栏"),
     HARDWARE("hardware", R.drawable.chisa_mascot_sleep, "外接键盘", "候选大小 · 软键盘策略 · 热键 · 屏蔽"),
-    CLIPBOARD("clipboard", R.drawable.chisa_mascot_bubble, "剪贴板与排版", "粘贴胶囊 · 隐私 · 符号微触控 · 标点"),
-    LEXICON("lexicon", R.drawable.chisa_mascot_bubble, "词库与备份", "专业词库 · 颜文字 · 词条 · 备份");
+    CLIPBOARD("clipboard", R.drawable.chisa_mascot_bubble, "剪贴板与排版", "粘贴胶囊 · 隐私清理 · 智能标点 · 空格排版"),
+    LEXICON("lexicon", R.drawable.chisa_mascot_bubble, "词库与备份", "扩展词库 · 自定义词条 · 学习词 · 整机备份");
 
     companion object {
         val primaryEntries: List<SettingsNav> = entries.filter { it.showInPrimaryNav }
 
         fun fromId(id: String?): SettingsNav = when (id) {
             "general" -> PINYIN
-            "tablet", "phone" -> KEYBOARD
+            "keyboard", "tablet", "phone" -> LAYOUT
+            "symbol", "symbols" -> SYMBOLS
             else -> entries.firstOrNull { it.id == id } ?: HOME
         }
     }
@@ -224,7 +227,7 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
         }
     }
     LaunchedEffect(currentNav) {
-        if (currentNav == SettingsNav.LEXICON) {
+        if (currentNav == SettingsNav.SYMBOLS || currentNav == SettingsNav.LEXICON) {
             withContext(Dispatchers.IO) {
                 SymbolAssetsIndex.ensureLoaded(context)
             }
@@ -677,7 +680,9 @@ private fun SettingsPageBody(
             onJumpToPage = onJumpToPage
         )
         SettingsNav.PINYIN -> SettingsPinyinAndCandidateSection(settings, database)
-        SettingsNav.KEYBOARD -> SettingsSoftKeyboardHubSection(settings)
+        SettingsNav.LAYOUT -> SettingsSoftKeyboardLayoutSection(settings)
+        SettingsNav.GESTURES -> SettingsSoftKeyboardGesturesSection(settings)
+        SettingsNav.SYMBOLS -> SettingsSymbolsSection(settings, database)
         SettingsNav.HARDWARE -> SettingsHardwareSection(
             settings = settings,
             letterLongPressEditor = { LetterLongPressMappingEditor(letterMap = settings.letterLongPressMap) }
@@ -830,10 +835,12 @@ private fun SettingsHomeDashboard(
         onJumpToPage = onJumpToPage
     )
 
-    // 4. Clean 6 Device-Oriented Category Cards
+    // 4. Clean Category Cards
     val categories = listOf(
         SettingsNav.PINYIN,
-        SettingsNav.KEYBOARD,
+        SettingsNav.LAYOUT,
+        SettingsNav.GESTURES,
+        SettingsNav.SYMBOLS,
         SettingsNav.APPEARANCE,
         SettingsNav.HARDWARE,
         SettingsNav.CLIPBOARD,
@@ -1206,12 +1213,11 @@ private fun SettingsLexiconAndBackupPage(
         }
     }
 
-    SettingsCustomVGroupsCard()
-
     SettingsLexiconSection(
         database = database,
         customWords = customWords,
-        learnedWords = learnedWords
+        learnedWords = learnedWords,
+        mode = LexiconSectionMode.WORDS_ONLY
     )
 }
 

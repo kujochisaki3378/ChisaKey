@@ -381,12 +381,16 @@ object ChisaBackupManager {
             put(JSONObject().apply {
                 put("prefix", g.prefix)
                 put("title", g.title)
+                put("allowDirectSuggest", g.allowDirectSuggest)
                 put("items", JSONArray().apply {
                     g.items.forEach { it ->
+                        val triggers = it.effectiveTriggers()
                         put(JSONObject().apply {
                             put("content", it.content)
                             put("label", it.label)
-                            put("key", it.key)
+                            put("key", triggers.firstOrNull().orEmpty())
+                            put("triggers", JSONArray(triggers))
+                            if (it.subGroup.isNotEmpty()) put("subGroup", it.subGroup)
                         })
                     }
                 })
@@ -402,24 +406,46 @@ object ChisaBackupManager {
             val prefix = CustomLexiconStore.normalizeVPrefix(obj.optString("prefix"))
             if (prefix.isEmpty()) continue
             val title = obj.optString("title").trim().ifEmpty { "v$prefix 分组" }
+            val allowDirectSuggest = obj.optBoolean("allowDirectSuggest", true)
             val itemsArr = obj.optJSONArray("items")
             val items = mutableListOf<CustomVGroupItem>()
             if (itemsArr != null) {
                 for (j in 0 until itemsArr.length()) {
                     val io = itemsArr.optJSONObject(j) ?: continue
-                    val content = io.optString("content").trim()
+                    val rawContent = io.optString("content")
+                    val content = if (rawContent.contains('\n')) rawContent.trimEnd() else rawContent.trim()
                     if (content.isNotEmpty()) {
+                        val legacyKey = io.optString("key").trim().lowercase()
+                        val triggersArr = io.optJSONArray("triggers")
+                        val triggers = buildList {
+                            if (legacyKey.isNotEmpty()) add(legacyKey)
+                            if (triggersArr != null) {
+                                for (k in 0 until triggersArr.length()) {
+                                    val t = triggersArr.optString(k).trim().lowercase()
+                                    if (t.isNotEmpty()) add(t)
+                                }
+                            }
+                        }.distinct()
                         items.add(
                             CustomVGroupItem(
                                 content = content,
                                 label = io.optString("label").trim(),
-                                key = io.optString("key").trim().lowercase()
+                                key = triggers.firstOrNull().orEmpty(),
+                                triggers = triggers,
+                                subGroup = io.optString("subGroup").trim()
                             )
                         )
                     }
                 }
             }
-            out.add(CustomVGroupRecord(prefix = prefix, title = title, items = items))
+            out.add(
+                CustomVGroupRecord(
+                    prefix = prefix,
+                    title = title,
+                    items = items,
+                    allowDirectSuggest = allowDirectSuggest
+                )
+            )
         }
         return out
     }
@@ -430,6 +456,7 @@ object ChisaBackupManager {
                 put("symbol", item.symbol)
                 put("name", item.name)
                 put("triggers", JSONArray(item.triggers))
+                if (item.subGroup.isNotEmpty()) put("subGroup", item.subGroup)
             })
         }
     }
@@ -441,6 +468,7 @@ object ChisaBackupManager {
             val obj = arr.optJSONObject(i) ?: continue
             val symbol = obj.optString("symbol").trim()
             val name = obj.optString("name").trim().ifEmpty { symbol }
+            val subGroup = obj.optString("subGroup").trim()
             val trigsArr = obj.optJSONArray("triggers")
             val trigs = mutableListOf<String>()
             if (trigsArr != null) {
@@ -450,7 +478,7 @@ object ChisaBackupManager {
                 }
             }
             if (symbol.isNotEmpty() && trigs.isNotEmpty()) {
-                result.add(CustomSymbolRecord(symbol, name, trigs.distinct()))
+                result.add(CustomSymbolRecord(symbol, name, trigs.distinct(), subGroup))
             }
         }
         return result

@@ -223,6 +223,7 @@ internal object AppPrefsSerialization {
             put("softPinnedPinyinRow", s.softPinnedPinyinRow)
             put("cnShiftSingleTapCapsLock", s.cnShiftSingleTapCapsLock)
             put("softLetterLongPressMode", s.softLetterLongPressMode.code)
+            put("softLongPressDelayMs", s.softLongPressDelayMs)
             put("keyTouchOffsetJson", s.keyTouchOffsetJson)
         }
         if (selection.includeInputPrefs) {
@@ -234,9 +235,20 @@ internal object AppPrefsSerialization {
             put("customNextWordRulesJson", serializeCustomNextWordRulesJson(s.customNextWordRules))
             put("hidePersonNameCandidates", s.hidePersonNameCandidates)
             put("customPersonNames", JSONArray(s.customPersonNames))
+            put("fuzzyDisabledPairs", JSONArray(s.fuzzyDisabledPairs.toList()))
+            put("enablePinyinTypoCorrection", s.enablePinyinTypoCorrection)
+            put("enableSingleCharLearning", s.enableSingleCharLearning)
+            put("disabledSoftHapticKinds", JSONArray(s.disabledSoftHapticKinds.toList()))
+            put("enableEnglishAutoSpace", s.enableEnglishAutoSpace)
+            put("enableEnglishAutoCorrect", s.enableEnglishAutoCorrect)
+            put("enableEnglishAutoCap", s.enableEnglishAutoCap)
+            put("enableEnglishDoubleSpacePeriod", s.enableEnglishDoubleSpacePeriod)
         }
         if (selection.includeKaomojiAndSymbols) {
             put("pinnedSymbols", JSONArray(s.pinnedSymbols))
+            put("symbolCategoryOrder", JSONArray(s.symbolCategoryOrder))
+            put("symbolGroupOrder", JSONArray(s.symbolGroupOrder))
+            put("hiddenSymbolGroups", JSONArray(s.hiddenSymbolGroups.sorted()))
         }
     }
 
@@ -441,7 +453,60 @@ internal object AppPrefsSerialization {
                         if (v.isNotEmpty() && v !in this) add(v)
                     }
                 }.take(120)
-            } ?: cur.customPersonNames
+            } ?: cur.customPersonNames,
+            fuzzyDisabledPairs = obj.optJSONArray("fuzzyDisabledPairs")?.let { arr ->
+                buildSet {
+                    for (i in 0 until arr.length()) {
+                        val v = arr.optString(i).trim()
+                        if (v.isNotEmpty()) add(v)
+                    }
+                }
+            } ?: cur.fuzzyDisabledPairs,
+            enablePinyinTypoCorrection = obj.optBoolean("enablePinyinTypoCorrection", cur.enablePinyinTypoCorrection),
+            enableSingleCharLearning = obj.optBoolean("enableSingleCharLearning", cur.enableSingleCharLearning),
+            softLongPressDelayMs = obj.optInt("softLongPressDelayMs", cur.softLongPressDelayMs)
+                .coerceIn(AppPrefs.MIN_SOFT_LONG_PRESS_DELAY_MS, AppPrefs.MAX_SOFT_LONG_PRESS_DELAY_MS),
+            disabledSoftHapticKinds = obj.optJSONArray("disabledSoftHapticKinds")?.let { arr ->
+                buildSet {
+                    for (i in 0 until arr.length()) {
+                        val v = arr.optString(i).trim()
+                        if (v.isNotEmpty()) add(v)
+                    }
+                }
+            } ?: cur.disabledSoftHapticKinds,
+            enableEnglishAutoSpace = obj.optBoolean("enableEnglishAutoSpace", cur.enableEnglishAutoSpace),
+            enableEnglishAutoCorrect = obj.optBoolean("enableEnglishAutoCorrect", cur.enableEnglishAutoCorrect),
+            enableEnglishAutoCap = obj.optBoolean("enableEnglishAutoCap", cur.enableEnglishAutoCap),
+            enableEnglishDoubleSpacePeriod = obj.optBoolean("enableEnglishDoubleSpacePeriod", cur.enableEnglishDoubleSpacePeriod),
+            symbolCategoryOrder = obj.optJSONArray("symbolCategoryOrder")?.let { arr ->
+                AppPrefs.normalizeSymbolCategoryOrder(
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val v = arr.optInt(i, -1)
+                            if (v >= 0) add(v)
+                        }
+                    }
+                )
+            } ?: cur.symbolCategoryOrder,
+            symbolGroupOrder = obj.optJSONArray("symbolGroupOrder")?.let { arr ->
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val v = arr.optString(i).trim()
+                        if (v.isNotEmpty()) add(v)
+                    }
+                }.distinct()
+            } ?: cur.symbolGroupOrder,
+            hiddenSymbolGroups = obj.optJSONArray("hiddenSymbolGroups")?.let { arr ->
+                val freqKey = com.padkeyext.data.symbol.SymbolGroupKey.builtIn(
+                    com.padkeyext.data.symbol.SymbolRepository.CAT_FREQUENT
+                )
+                buildSet {
+                    for (i in 0 until arr.length()) {
+                        val v = arr.optString(i).trim()
+                        if (v.isNotEmpty() && v != freqKey) add(v)
+                    }
+                }
+            } ?: cur.hiddenSymbolGroups
         )
         prefs?.edit()?.apply {
             putString(KEY_CLIPBOARD_HOTKEY, updated.clipboardHotkey.id)
@@ -594,6 +659,18 @@ internal object AppPrefsSerialization {
             putString(KEY_CUSTOM_NEXT_WORD_RULES, serializeCustomNextWordRulesJson(updated.customNextWordRules))
             putBoolean(KEY_HIDE_PERSON_NAME_CANDS, updated.hidePersonNameCandidates)
             putString(KEY_CUSTOM_PERSON_NAMES, updated.customPersonNames.joinToString("\u001F"))
+            putStringSet(KEY_FUZZY_DISABLED_PAIRS, updated.fuzzyDisabledPairs)
+            putBoolean(KEY_ENABLE_PINYIN_TYPO_CORRECTION, updated.enablePinyinTypoCorrection)
+            putBoolean(KEY_ENABLE_SINGLE_CHAR_LEARNING, updated.enableSingleCharLearning)
+            putInt(KEY_SOFT_LONG_PRESS_DELAY_MS, updated.softLongPressDelayMs)
+            putStringSet(KEY_DISABLED_SOFT_HAPTIC_KINDS, updated.disabledSoftHapticKinds)
+            putBoolean(KEY_ENGLISH_AUTO_SPACE, updated.enableEnglishAutoSpace)
+            putBoolean(KEY_ENGLISH_AUTO_CORRECT, updated.enableEnglishAutoCorrect)
+            putBoolean(KEY_ENGLISH_AUTO_CAP, updated.enableEnglishAutoCap)
+            putBoolean(KEY_ENGLISH_DOUBLE_SPACE_PERIOD, updated.enableEnglishDoubleSpacePeriod)
+            putString(KEY_SYMBOL_CATEGORY_ORDER, updated.symbolCategoryOrder.joinToString(","))
+            putString(KEY_SYMBOL_GROUP_ORDER, updated.symbolGroupOrder.joinToString(","))
+            putStringSet(KEY_HIDDEN_SYMBOL_GROUPS, updated.hiddenSymbolGroups)
             apply()
         }
         return updated
