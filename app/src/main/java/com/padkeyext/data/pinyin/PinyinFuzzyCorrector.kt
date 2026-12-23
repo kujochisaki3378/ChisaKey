@@ -194,24 +194,34 @@ object PinyinFuzzyCorrector {
                 }
 
                 // 2c. QWERTY adjacent-key substitution
-                val subResults = ArrayList<Pair<String, Int>>()
+                // Guard against overly aggressive leading-letter rewrites (e.g. consonant->vowel `so` -> `ao`,
+                // or input-initial consonant rewrite `soliyo` -> `woliyo`) while keeping internal typos light.
+                val subResults = ArrayList<Triple<String, Int, Double>>()
                 for (i in regionIndices) {
-                    val neighbors = qwertyNeighbors[chars[i]] ?: continue
+                    val orig = chars[i]
+                    val neighbors = qwertyNeighbors[orig] ?: continue
+                    val isInvalidStart = i == 0 || !PinyinSegmenter.isValidSyllable(
+                        cumulative.substring(i, minOf(cumulative.length, i + 2))
+                    )
                     for (nb in neighbors) {
                         val mutated = chars.copyOf().apply { this[i] = nb }.concatToString()
                         val inv = PinyinSegmenter.countInvalidFragments(PinyinSegmenter.segment(mutated))
                         if (inv < baseInvalid) {
-                            subResults.add(mutated to inv)
+                            val baseSub = if (baseIsValidMixed) -4.8 else -2.2
+                            val extra = when {
+                                orig !in "aeiou" && nb in "aeiou" && isInvalidStart -> -1.2
+                                i == 0 && orig !in "aeiou" -> -0.7
+                                else -> 0.0
+                            }
+                            subResults.add(Triple(mutated, inv, baseSub + extra))
                         }
                     }
                 }
-                // When the raw input already parses as a valid mixed initial+full form (e.g. `mming`
-                // -> `m'ming`), an adjacent-key substitution is very likely intended to keep the long
-                // form, so penalize it heavily enough that the shorter full-pinyin word can't hijack #1.
-                val subPenalty = if (baseIsValidMixed) -4.8 else -2.2
-                subResults.sortedBy { it.second }.forEach { (mutated, _) ->
-                    addCandidate(mutated, basePenalty + subPenalty)
-                }
+                subResults
+                    .sortedWith(compareBy<Triple<String, Int, Double>> { it.second }.thenByDescending { it.third })
+                    .forEach { (mutated, _, pen) ->
+                        addCandidate(mutated, basePenalty + pen)
+                    }
 
                 // 2d. Missing-vowel insertion for short vowel-less invalid fragments
                 // Same valid-mixed guard as 2b/2c: don't let an inserted-vowel short word outrank a

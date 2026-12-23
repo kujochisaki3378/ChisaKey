@@ -59,149 +59,13 @@ import com.padkeyext.data.pinyin.T9PinyinEngine
 import com.padkeyext.data.prefs.ChineseKeyLayout
 import com.padkeyext.data.prefs.InputLanguage
 import com.padkeyext.data.prefs.SoftBottomKey
+import com.padkeyext.data.prefs.SoftLetterLongPressMode
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
-
-@Composable
-private fun SoftNumberTopRow(
-    palette: SoftKbPalette,
-    keyHeight: Dp,
-    keyGap: Dp,
-    onText: (String) -> Unit
-) {
-    val numRowHeight = (keyHeight * 0.72f).coerceAtLeast(32.dp)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-        listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0").forEach { digit ->
-            SoftKeyCap(
-                label = digit,
-                height = numRowHeight,
-                weight = 1f,
-                kind = SoftKeyKind.CHAR,
-                palette = palette,
-                onTap = { onText(digit) }
-            )
-        }
-    }
-}
-
-@Composable
-private fun SoftCustomBottomRow(
-    orderIds: List<String>,
-    hiddenIds: Set<String>,
-    palette: SoftKbPalette,
-    punct: SoftPunctPack,
-    customFlickMap: Map<String, String>,
-    inputLanguage: InputLanguage,
-    keyHeight: Dp,
-    keyGap: Dp,
-    enableFlick: Boolean,
-    enableLongPress: Boolean = true,
-    langLabel: String,
-    enterLabel: String,
-    onText: (String) -> Unit,
-    onSubSymbol: (String, Boolean) -> Unit,
-    onOpenSymbol: () -> Unit,
-    onEnterVMode: () -> Unit = {},
-    onTo123: () -> Unit,
-    onSpace: () -> Unit,
-    onSpaceLongPress: () -> Unit,
-    onSpacePressedChanged: (Boolean) -> Unit,
-    onToggleChineseMode: () -> Unit,
-    onLangLongPress: () -> Unit,
-    onEnter: () -> Unit,
-    onLongPressStateChange: (Boolean) -> Unit
-) {
-    val visibleIds = SoftBottomKey.normalizeOrder(orderIds).filterNot { it in hiddenIds }
-    val hiddenWeight = hiddenIds.sumOf {
-        when (it) {
-            SoftBottomKey.COMMA.id, SoftBottomKey.PERIOD.id -> 0.80
-            else -> 0.0
-        }
-    }.toFloat()
-    val commaSub = resolveSoftSub(",", punct.commaSub, customFlickMap)
-    val periodSub = resolveSoftSub(".", punct.periodSub, customFlickMap)
-
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-        visibleIds.forEach { keyId ->
-            when (keyId) {
-                SoftBottomKey.SYMBOL.id -> SoftKeyCap(
-                    label = "符",
-                    subTop = if (inputLanguage == InputLanguage.CHINESE || inputLanguage == InputLanguage.ENGLISH) "V" else "",
-                    height = keyHeight,
-                    weight = 1.20f,
-                    kind = SoftKeyKind.FN,
-                    palette = palette,
-                    onTap = onOpenSymbol,
-                    onLongPress = if (inputLanguage == InputLanguage.CHINESE || inputLanguage == InputLanguage.ENGLISH) onEnterVMode else null,
-                    onLongPressStateChange = onLongPressStateChange
-                )
-                SoftBottomKey.NUM123.id -> SoftKeyCap(
-                    label = "123",
-                    height = keyHeight,
-                    weight = 1.35f,
-                    kind = SoftKeyKind.FN,
-                    palette = palette,
-                    onTap = onTo123
-                )
-                SoftBottomKey.COMMA.id -> SoftKeyCap(
-                    label = punct.comma,
-                    subTop = formatSubLabelDisplay(commaSub),
-                    height = keyHeight,
-                    weight = 0.80f,
-                    palette = palette,
-                    enableFlickUp = enableFlick && commaSub.isNotEmpty(),
-                    onTap = { onText(punct.comma) },
-                    onLongPress = if (enableLongPress && commaSub.isNotEmpty()) ({ onSubSymbol(commaSub, false) }) else null,
-                    onFlickUp = if (commaSub.isNotEmpty()) ({ onSubSymbol(commaSub, true) }) else null,
-                    onLongPressStateChange = onLongPressStateChange
-                )
-                SoftBottomKey.SPACE.id -> SoftKeyCap(
-                    label = if (inputLanguage == InputLanguage.ENGLISH) "space" else "空格",
-                    height = keyHeight,
-                    weight = 3.20f + hiddenWeight,
-                    palette = palette,
-                    isSpaceKey = true,
-                    longPressMs = 260L,
-                    onTap = onSpace,
-                    onLongPress = onSpaceLongPress,
-                    onPressedChanged = onSpacePressedChanged
-                )
-                SoftBottomKey.PERIOD.id -> SoftKeyCap(
-                    label = punct.period,
-                    subTop = formatSubLabelDisplay(periodSub),
-                    height = keyHeight,
-                    weight = 0.80f,
-                    palette = palette,
-                    enableFlickUp = enableFlick && periodSub.isNotEmpty(),
-                    onTap = { onText(punct.period) },
-                    onLongPress = if (enableLongPress && periodSub.isNotEmpty()) ({ onSubSymbol(periodSub, false) }) else null,
-                    onFlickUp = if (periodSub.isNotEmpty()) ({ onSubSymbol(periodSub, true) }) else null,
-                    onLongPressStateChange = onLongPressStateChange
-                )
-                SoftBottomKey.LANG.id -> SoftKeyCap(
-                    label = langLabel,
-                    height = keyHeight,
-                    weight = 1.30f,
-                    kind = SoftKeyKind.FN,
-                    palette = palette,
-                    onTap = onToggleChineseMode,
-                    onLongPress = onLangLongPress,
-                    onLongPressStateChange = onLongPressStateChange
-                )
-                SoftBottomKey.ENTER.id -> SoftKeyCap(
-                    label = enterLabel,
-                    height = keyHeight,
-                    weight = 1.35f,
-                    kind = SoftKeyKind.ENTER,
-                    palette = palette,
-                    onTap = onEnter
-                )
-            }
-        }
-    }
-}
 
 @Composable
 internal fun FullWidthAbcRows(
@@ -219,44 +83,33 @@ internal fun FullWidthAbcRows(
     layoutPanelActions: ImeLayoutAndPanelActions,
     gestureActions: SoftAbcGestureActions
 ) {
-    // Wave A2 aliases: body below is byte-identical to the previous lambda-parameter version.
-    val palette = config.palette
-    val punct = config.punct
-    val shiftMode = config.shiftMode
-    val keyHeight = config.keyHeight
-    val keyGap = config.keyGap
-    val compact = config.compact
-    val isCompactPhone = config.isCompactPhone
-    val enableFlick = config.enableFlick
-    val enableLongPress = config.enableLongPress
-    val longPressUppercase = config.longPressUppercase
-    val showNumberRow = config.showNumberRow
-    val customFlickMap = config.customFlickMap
-    val bottomRowOrder = config.bottomRowOrder
-    val bottomRowHidden = config.bottomRowHidden
+    val palette = config.palette; val punct = config.punct; val shiftMode = config.shiftMode
+    val keyHeight = config.keyHeight; val keyGap = config.keyGap
+    val compact = config.compact; val isCompactPhone = config.isCompactPhone
+    val enableFlick = config.enableFlick; val letterLongPressMode = config.letterLongPressMode
+    val enableLongPress = letterLongPressMode == SoftLetterLongPressMode.SUB_SYMBOL
+    val showNumberRow = config.showNumberRow; val customFlickMap = config.customFlickMap
+    val bottomRowOrder = config.bottomRowOrder; val bottomRowHidden = config.bottomRowHidden
     val onLetterLongPressUpper = gestureActions.onLetterLongPressUpper
     val onRecordTouchSample = gestureActions.onRecordTouchSample
     val onSubSymbol = gestureActions.onSubSymbol
-    val onShiftTap = gestureActions.onShiftTap
-    val onShiftLongPress = gestureActions.onShiftLongPress
+    val onShiftTap = gestureActions.onShiftTap; val onShiftLongPress = gestureActions.onShiftLongPress
     val onShiftPressedChanged = gestureActions.onShiftPressedChanged
     val onBackspaceActiveChange = gestureActions.onBackspaceActiveChange
-    val onEnterVMode = gestureActions.onEnterVMode
-    val onTo123 = gestureActions.onTo123
+    val onEnterVMode = gestureActions.onEnterVMode; val onTo123 = gestureActions.onTo123
     val onSpaceLongPress = gestureActions.onSpaceLongPress
     val onSpacePressedChanged = gestureActions.onSpacePressedChanged
     val onLangLongPress = gestureActions.onLangLongPress
     val onLongPressStateChange = gestureActions.onLongPressStateChange
-    val onLetterTap = softInputActions.onChar
-    val onText = softInputActions.onText
+    val onLetterTap = softInputActions.onChar; val onText = softInputActions.onText
     val onBackspace = softInputActions.onBackspace
     val onBackspaceSwipeSteps = softInputActions.onBackspaceSwipePreview
     val onBackspaceSwipeCommit = softInputActions.onBackspaceSwipeCommit
-    val onSpace = softInputActions.onSpace
-    val onEnter = softInputActions.onEnter
+    val onSpace = softInputActions.onSpace; val onEnter = softInputActions.onEnter
     val onOpenSymbol = layoutPanelActions.onOpenSymbol
     val onToggleChineseMode = layoutPanelActions.onToggleChineseMode
     val isUpper = inputLanguage == InputLanguage.CHINESE || shiftMode != SoftShiftMode.OFF
+    val isCnComposing = inputLanguage == InputLanguage.CHINESE && composingRaw.isNotEmpty()
     val shiftIcon = when (shiftMode) {
         SoftShiftMode.OFF -> "⇧"
         SoftShiftMode.SINGLE -> "⬆"
@@ -268,10 +121,12 @@ internal fun FullWidthAbcRows(
     val scope = rememberCoroutineScope()
     val hapticEnabled by rememberUpdatedState(LocalSoftHapticEnabled.current)
     val popupEnabled = LocalSoftKeyPopupEnabled.current
-    // Runtime soft-key long-press/flick trigger delay (PadKeySettings.softLongPressDelayMs, default 320 ms).
     val softLongPressDelayMs = rememberSoftLongPressDelayMs()
     val latestSoftLongPressDelayMs by rememberUpdatedState(softLongPressDelayMs)
     val flickUpPx = with(density) { 26.dp.toPx() }
+    val pickerDragPx = with(density) { 20.dp.toPx() }
+    val pickerOffsetYPx = with(density) { (-52).dp.roundToPx() }
+    var activePicker by remember { mutableStateOf<LetterLongPressPickerState?>(null) }
 
     val row1Specs = remember {
         listOf('q' to "1", 'w' to "2", 'e' to "3", 'r' to "4", 't' to "5", 'y' to "6", 'u' to "7", 'i' to "8", 'o' to "9", 'p' to "0")
@@ -321,8 +176,7 @@ internal fun FullWidthAbcRows(
     val latestEnableDynamic by rememberUpdatedState(enableDynamicHitTarget && !isNoLearningField)
     val latestEnableAutoLearn by rememberUpdatedState(enableDynamicAutoLearn && !isNoLearningField)
     val latestEnableFlick by rememberUpdatedState(enableFlick)
-    val latestEnableLongPress by rememberUpdatedState(enableLongPress)
-    val latestLongPressUppercase by rememberUpdatedState(longPressUppercase)
+    val latestLetterLongPressMode by rememberUpdatedState(letterLongPressMode)
     val latestOnLetterLongPressUpper by rememberUpdatedState(onLetterLongPressUpper)
     val latestSubByChar by rememberUpdatedState(subByChar)
     val latestOnLetterTap by rememberUpdatedState(onLetterTap)
@@ -349,6 +203,8 @@ internal fun FullWidthAbcRows(
         val downX: Float,
         val downY: Float,
         var altFired: Boolean = false,
+        var pickerActive: Boolean = false,
+        var pickerSelectUpper: Boolean = false,
         var cancelled: Boolean = false,
         var longJob: Job? = null
     )
@@ -374,6 +230,7 @@ internal fun FullWidthAbcRows(
                                 st.cancelled = true
                                 pressedLetters.remove(st.ch)
                             }
+                            activePicker = null
                             active.clear()
                         }
 
@@ -417,7 +274,26 @@ internal fun FullWidthAbcRows(
                                 SoftHapticFeedback.perform(view, SoftHapticKind.CHAR_TAP)
                                 val ptrState = ActiveLetterPointer(ch = ch, bounds = hit, downX = rootX, downY = rootY)
                                 val sub = latestSubByChar[ch].orEmpty()
-                                if (latestLongPressUppercase && ch in 'a'..'z') {
+                                val lpMode = latestLetterLongPressMode
+                                if (lpMode == SoftLetterLongPressMode.POPUP_PICKER && ch in 'a'..'z' && sub.isNotEmpty()) {
+                                    ptrState.longJob = scope.launch {
+                                        delay(latestSoftLongPressDelayMs)
+                                        if (!ptrState.altFired && !ptrState.cancelled && active[pid] === ptrState) {
+                                            ptrState.altFired = true
+                                            ptrState.pickerActive = true
+                                            ptrState.pickerSelectUpper = false
+                                            val nearRight = isRightEdgeLetterKey(ch)
+                                            activePicker = LetterLongPressPickerState(
+                                                ch = ch, subSymbol = sub, upperLabel = ch.uppercaseChar().toString(),
+                                                anchorXInGridPx = ((hit.left + hit.right) * 0.5f - gridOriginInRoot.x).roundToInt(),
+                                                anchorYInGridPx = (hit.top - gridOriginInRoot.y).roundToInt(),
+                                                nearRightEdge = nearRight, selectUppercase = false
+                                            )
+                                            latestOnLongState(true)
+                                            SoftHapticFeedback.perform(view, SoftHapticKind.LONG_PRESS_OR_FLICK)
+                                        }
+                                    }
+                                } else if ((lpMode == SoftLetterLongPressMode.UPPERCASE_LETTER || lpMode == SoftLetterLongPressMode.POPUP_PICKER) && ch in 'a'..'z') {
                                     ptrState.longJob = scope.launch {
                                         delay(latestSoftLongPressDelayMs)
                                         if (!ptrState.altFired && !ptrState.cancelled && active[pid] === ptrState) {
@@ -427,7 +303,7 @@ internal fun FullWidthAbcRows(
                                             latestOnLetterLongPressUpper(ch)
                                         }
                                     }
-                                } else if (latestEnableLongPress && sub.isNotEmpty()) {
+                                } else if (lpMode == SoftLetterLongPressMode.SUB_SYMBOL && sub.isNotEmpty()) {
                                     ptrState.longJob = scope.launch {
                                         delay(latestSoftLongPressDelayMs)
                                         if (!ptrState.altFired && !ptrState.cancelled && active[pid] === ptrState) {
@@ -445,13 +321,25 @@ internal fun FullWidthAbcRows(
                                 if (change.isConsumed || latestParentTrackpad) {
                                     ptrState.longJob?.cancel()
                                     ptrState.cancelled = true
+                                    if (ptrState.pickerActive) activePicker = null
                                     pressedLetters.remove(ptrState.ch)
                                     active.remove(pid)
                                     continue
                                 }
                                 if (change.pressed) {
                                     val sub = latestSubByChar[ptrState.ch].orEmpty()
-                                    if (!ptrState.altFired && latestEnableFlick && sub.isNotEmpty()) {
+                                    if (ptrState.pickerActive) {
+                                        val curRootX = change.position.x + gridOriginInRoot.x
+                                        val nextSel = resolveLongPressPickerSelection(
+                                            ptrState.downX, curRootX, pickerDragPx, isRightEdgeLetterKey(ptrState.ch)
+                                        )
+                                        if (nextSel != ptrState.pickerSelectUpper) {
+                                            ptrState.pickerSelectUpper = nextSel
+                                            activePicker = activePicker?.copy(selectUppercase = nextSel)
+                                            SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
+                                        }
+                                        change.consume()
+                                    } else if (!ptrState.altFired && latestEnableFlick && sub.isNotEmpty()) {
                                         val curRootX = change.position.x + gridOriginInRoot.x
                                         val curRootY = change.position.y + gridOriginInRoot.y
                                         val upDist = ptrState.downY - curRootY
@@ -470,7 +358,15 @@ internal fun FullWidthAbcRows(
                                     if (active.values.none { it.ch == ptrState.ch }) {
                                         pressedLetters.remove(ptrState.ch)
                                     }
-                                    if (ptrState.altFired) {
+                                    if (ptrState.pickerActive) {
+                                        val commitUpper = ptrState.pickerSelectUpper
+                                        activePicker = null
+                                        latestOnLongState(false)
+                                        if (!ptrState.cancelled) {
+                                            if (commitUpper) latestOnLetterLongPressUpper(ptrState.ch)
+                                            else latestOnSubSymbol(latestSubByChar[ptrState.ch].orEmpty(), false)
+                                        }
+                                    } else if (ptrState.altFired) {
                                         latestOnLongState(false)
                                     } else if (!ptrState.cancelled) {
                                         latestOnLetterTap(ptrState.ch)
@@ -496,10 +392,18 @@ internal fun FullWidthAbcRows(
                     weight = 1f,
                     palette = palette,
                     pressedProvider = { pressedLetters[ch] == true },
-                    popupEnabled = popupEnabled,
+                    popupEnabled = popupEnabled && activePicker == null,
                     onPositioned = { coords -> registerBounds("ch_$ch", ch, coords) }
                 )
             }
+        }
+        activePicker?.let { pk ->
+            val approxHalfPopupPx = with(density) { if (pk.nearRightEdge) 88.dp.roundToPx() else 28.dp.roundToPx() }
+            SoftLetterLongPressPickerPopup(
+                subLabel = formatSubLabelDisplay(pk.subSymbol), upperLabel = pk.upperLabel,
+                selectUppercase = pk.selectUppercase, nearRightEdge = pk.nearRightEdge, palette = palette,
+                offset = IntOffset((pk.anchorXInGridPx - approxHalfPopupPx).coerceAtLeast(0), pk.anchorYInGridPx + pickerOffsetYPx)
+            )
         }
 
         Row(
@@ -526,15 +430,15 @@ internal fun FullWidthAbcRows(
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
             SoftKeyCap(
-                label = shiftIcon,
+                label = if (isCnComposing) "分词" else shiftIcon,
                 height = keyHeight,
                 weight = if (isCompactPhone) 1.35f else 1.4f,
-                kind = if (shiftMode != SoftShiftMode.OFF) SoftKeyKind.ENTER else SoftKeyKind.FN,
+                kind = if (!isCnComposing && shiftMode != SoftShiftMode.OFF) SoftKeyKind.ENTER else SoftKeyKind.FN,
                 palette = palette,
-                onTap = onShiftTap,
-                onLongPress = onShiftLongPress,
+                onTap = { if (isCnComposing) onLetterTap('\'') else onShiftTap() },
+                onLongPress = if (!isCnComposing) onShiftLongPress else null,
                 onLongPressStateChange = onLongPressStateChange,
-                onPressedChanged = onShiftPressedChanged,
+                onPressedChanged = { held -> if (!isCnComposing) onShiftPressedChanged(held) else if (!held) onShiftPressedChanged(false) },
                 onPositioned = { coords -> registerBounds("fn_shift", null, coords) }
             )
             row3Chars.forEach { ch ->

@@ -165,25 +165,17 @@ fun ImeSoftKeyboard(
     LaunchedEffect(state.composingRaw.isEmpty()) {
         if (state.composingRaw.isEmpty()) isCandidateGridExpanded = false
     }
-    var shiftMode by remember { mutableStateOf(SoftShiftMode.OFF) }
-    var shiftSetByAutoCap by remember { mutableStateOf(false) }
-    var lastShiftTapMs by remember { mutableStateOf(0L) }
-    LaunchedEffect(state.englishAutoCapRequested, state.englishAutoCapCapsLock, state.inputLanguage, state.inputSessionId) {
-        if (state.inputLanguage == InputLanguage.ENGLISH && state.englishAutoCapCapsLock) {
-            if (shiftMode != SoftShiftMode.LOCKED) {
-                shiftMode = SoftShiftMode.LOCKED
-                shiftSetByAutoCap = true
-            }
-        } else if (state.inputLanguage == InputLanguage.ENGLISH && state.englishAutoCapRequested) {
-            if (shiftMode == SoftShiftMode.OFF || (shiftSetByAutoCap && shiftMode == SoftShiftMode.LOCKED)) {
-                shiftMode = SoftShiftMode.SINGLE
-                shiftSetByAutoCap = true
-            }
-        } else if (shiftSetByAutoCap && (shiftMode == SoftShiftMode.SINGLE || shiftMode == SoftShiftMode.LOCKED)) {
-            shiftMode = SoftShiftMode.OFF
-            shiftSetByAutoCap = false
-        }
+    val autoShiftMode = when {
+        state.inputLanguage != InputLanguage.ENGLISH -> SoftShiftMode.OFF
+        state.englishAutoCapCapsLock -> SoftShiftMode.LOCKED
+        state.englishAutoCapRequested -> SoftShiftMode.SINGLE
+        else -> SoftShiftMode.OFF
     }
+    var manualShiftOverride by remember(state.inputLanguage, state.inputSessionId, autoShiftMode) {
+        mutableStateOf<SoftShiftMode?>(null)
+    }
+    val shiftMode = manualShiftOverride ?: autoShiftMode
+    var lastShiftTapMs by remember { mutableStateOf(0L) }
     var isGlidingCursor by remember { mutableStateOf(false) }
     var isSelecting2D by remember { mutableStateOf(false) }
     var isSelecting2DDelete by remember { mutableStateOf(false) }
@@ -266,8 +258,6 @@ fun ImeSoftKeyboard(
     val enterLabel = state.softEnterLabel.ifEmpty { "↵" }
     val enableFlick = themeSettings.enableFlickUpSubLabel
     val letterLongPressMode = themeSettings.softLetterLongPressMode
-    val enableLongPressSub = letterLongPressMode == SoftLetterLongPressMode.SUB_SYMBOL
-    val longPressUppercase = letterLongPressMode == SoftLetterLongPressMode.UPPERCASE_LETTER
     val onLetterLongPressUpper: (Char) -> Unit = { ch ->
         val up = ch.uppercaseChar()
         onChar(up)
@@ -288,8 +278,7 @@ fun ImeSoftKeyboard(
         val out = if (shiftMode != SoftShiftMode.OFF) lower.uppercaseChar() else lower
         onChar(out)
         if (shiftMode == SoftShiftMode.SINGLE) {
-            shiftMode = SoftShiftMode.OFF
-            shiftSetByAutoCap = false
+            manualShiftOverride = SoftShiftMode.OFF
         }
     }
 
@@ -300,28 +289,29 @@ fun ImeSoftKeyboard(
 
     val onShiftTap: () -> Unit = {
         val nowMs = System.currentTimeMillis()
-        shiftSetByAutoCap = false
         if (shiftConsumedBySelect) {
             shiftConsumedBySelect = false
-            shiftMode = SoftShiftMode.OFF
+            manualShiftOverride = SoftShiftMode.OFF
             lastShiftTapMs = 0L
         } else if (state.inputLanguage == InputLanguage.CHINESE && themeSettings.cnShiftSingleTapCapsLock) {
-            shiftMode = if (shiftMode == SoftShiftMode.OFF) SoftShiftMode.LOCKED else SoftShiftMode.OFF
-            statusBanner = if (shiftMode == SoftShiftMode.LOCKED) "连续大写已开启" else "连续大写已关闭"
+            val next = if (shiftMode == SoftShiftMode.OFF) SoftShiftMode.LOCKED else SoftShiftMode.OFF
+            manualShiftOverride = next
+            statusBanner = if (next == SoftShiftMode.LOCKED) "连续大写已开启" else "连续大写已关闭"
             lastShiftTapMs = 0L
         } else {
             val allowDoubleTap = themeSettings.softCapsLockMode != SoftCapsLockMode.LONG_PRESS
             if (allowDoubleTap && shiftMode == SoftShiftMode.SINGLE && (nowMs - lastShiftTapMs) <= 360L) {
-                shiftMode = SoftShiftMode.LOCKED
+                manualShiftOverride = SoftShiftMode.LOCKED
                 statusBanner = "大写锁定已开启"
                 lastShiftTapMs = 0L
             } else {
-                shiftMode = when (shiftMode) {
+                val next = when (shiftMode) {
                     SoftShiftMode.OFF -> SoftShiftMode.SINGLE
                     SoftShiftMode.SINGLE -> SoftShiftMode.OFF
                     SoftShiftMode.LOCKED -> SoftShiftMode.OFF
                 }
-                lastShiftTapMs = if (shiftMode == SoftShiftMode.SINGLE) nowMs else 0L
+                manualShiftOverride = next
+                lastShiftTapMs = if (next == SoftShiftMode.SINGLE) nowMs else 0L
             }
         }
     }
@@ -330,8 +320,9 @@ fun ImeSoftKeyboard(
         if (!shiftConsumedBySelect && !isSelecting2D && !isGlidingCursor &&
             themeSettings.softCapsLockMode != SoftCapsLockMode.DOUBLE_TAP
         ) {
-            shiftMode = if (shiftMode == SoftShiftMode.LOCKED) SoftShiftMode.OFF else SoftShiftMode.LOCKED
-            statusBanner = if (shiftMode == SoftShiftMode.LOCKED) "大写锁定已开启" else "大写锁定已关闭"
+            val next = if (shiftMode == SoftShiftMode.LOCKED) SoftShiftMode.OFF else SoftShiftMode.LOCKED
+            manualShiftOverride = next
+            statusBanner = if (next == SoftShiftMode.LOCKED) "大写锁定已开启" else "大写锁定已关闭"
         }
     }
 
@@ -342,7 +333,7 @@ fun ImeSoftKeyboard(
         } else if (shiftConsumedBySelect) {
             // Do NOT clear shiftConsumedBySelect here: SoftKeyCap invokes onPressedChanged(false)
             // immediately before onTap(), so onShiftTap() must still see true and stay OFF.
-            shiftMode = SoftShiftMode.OFF
+            manualShiftOverride = SoftShiftMode.OFF
         }
     }
 
@@ -751,7 +742,7 @@ fun ImeSoftKeyboard(
                                         isSelecting2D = true
                                         isSelecting2DDelete = shiftSelectDeleteOnRelease
                                         shiftConsumedBySelect = true
-                                        shiftMode = SoftShiftMode.OFF
+                                        manualShiftOverride = SoftShiftMode.OFF
                                         lastX = dragCh.position.x
                                         lastY = dragCh.position.y
                                         accumX = 0f
@@ -891,7 +882,7 @@ fun ImeSoftKeyboard(
                                 isGlidingCursor = true
                                 if (latestShiftHeld) {
                                     shiftConsumedBySelect = true
-                                    shiftMode = SoftShiftMode.OFF
+                                    manualShiftOverride = SoftShiftMode.OFF
                                 }
                                 lastX = ch.position.x
                                 lastY = ch.position.y
@@ -957,8 +948,7 @@ fun ImeSoftKeyboard(
                 keyGap = keyGap,
                 gridRowGap = gridRowGap,
                 enableFlick = enableFlick,
-                enableLongPressSub = enableLongPressSub,
-                longPressUppercase = longPressUppercase,
+                letterLongPressMode = letterLongPressMode,
                 langLabel = langLabel,
                 enterLabel = enterLabel,
                 isParentTrackpadActive = isGlidingCursor || isSelecting2D

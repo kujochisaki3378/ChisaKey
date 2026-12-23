@@ -15,6 +15,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.padkeyext.data.prefs.InputLanguage
+import com.padkeyext.data.prefs.SoftLetterLongPressMode
 
 /**
  * Anchor-preserving equal-width 5-5-5 split QWERTY keyboard with optional inward-growing
@@ -47,8 +48,10 @@ internal fun EqualWidthSplitAbcKeyboard(
     val keyHeight = config.keyHeight
     val keyGap = config.keyGap
     val enableFlick = config.enableFlick
-    val enableLongPress = config.enableLongPress
-    val longPressUppercase = config.longPressUppercase
+    val letterLongPressMode = config.letterLongPressMode
+    val enableLongPress = letterLongPressMode == SoftLetterLongPressMode.SUB_SYMBOL
+    val longPressUppercase = letterLongPressMode == SoftLetterLongPressMode.UPPERCASE_LETTER
+    val isPopupPicker = letterLongPressMode == SoftLetterLongPressMode.POPUP_PICKER
     val customFlickMap = config.customFlickMap
     val leftSpaceIsSelectRole = config.leftSpaceIsSelectRole
     val rightSpaceIsSelectRole = config.rightSpaceIsSelectRole
@@ -86,6 +89,7 @@ internal fun EqualWidthSplitAbcKeyboard(
         SoftShiftMode.LOCKED -> "⇪"
     }
     val isCnPinyin = inputLanguage == InputLanguage.CHINESE
+    val isCnComposing = isCnPinyin && composingRaw.isNotEmpty()
     val latestComposing by rememberUpdatedState(composingRaw)
 
     fun guardedTap(ch: Char, posture: TouchPosture, tx: Float, ty: Float, w: Int, h: Int) {
@@ -184,8 +188,15 @@ internal fun EqualWidthSplitAbcKeyboard(
                             onLongPress = when {
                                 longPressUppercase -> ({ onLetterLongPressUpper(ch) })
                                 enableLongPress && sub.isNotEmpty() -> ({ onSubSymbol(sub, false) })
+                                isPopupPicker && sub.isEmpty() -> ({ onLetterLongPressUpper(ch) })
                                 else -> null
                             },
+                            popupPickerSub = if (isPopupPicker && sub.isNotEmpty()) sub else null,
+                            popupPickerUpper = if (isPopupPicker && sub.isNotEmpty()) ch.uppercaseChar().toString() else null,
+                            popupPickerNearRight = isRightEdgeLetterKey(ch),
+                            onPopupPickerCommit = if (isPopupPicker && sub.isNotEmpty()) ({ upper ->
+                                if (upper) onLetterLongPressUpper(ch) else onSubSymbol(sub, false)
+                            }) else null,
                             onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
                             onLongPressStateChange = onLongPressStateChange
                         )
@@ -207,8 +218,15 @@ internal fun EqualWidthSplitAbcKeyboard(
                             onLongPress = when {
                                 longPressUppercase -> ({ onLetterLongPressUpper(ch) })
                                 enableLongPress && sub.isNotEmpty() -> ({ onSubSymbol(sub, false) })
+                                isPopupPicker && sub.isEmpty() -> ({ onLetterLongPressUpper(ch) })
                                 else -> null
                             },
+                            popupPickerSub = if (isPopupPicker && sub.isNotEmpty()) sub else null,
+                            popupPickerUpper = if (isPopupPicker && sub.isNotEmpty()) ch.uppercaseChar().toString() else null,
+                            popupPickerNearRight = isRightEdgeLetterKey(ch),
+                            onPopupPickerCommit = if (isPopupPicker && sub.isNotEmpty()) ({ upper ->
+                                if (upper) onLetterLongPressUpper(ch) else onSubSymbol(sub, false)
+                            }) else null,
                             onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
                             onLongPressStateChange = onLongPressStateChange
                         )
@@ -237,8 +255,15 @@ internal fun EqualWidthSplitAbcKeyboard(
                             onLongPress = when {
                                 longPressUppercase -> ({ onLetterLongPressUpper(ch) })
                                 enableLongPress && sub.isNotEmpty() -> ({ onSubSymbol(sub, false) })
+                                isPopupPicker && sub.isEmpty() -> ({ onLetterLongPressUpper(ch) })
                                 else -> null
                             },
+                            popupPickerSub = if (isPopupPicker && sub.isNotEmpty()) sub else null,
+                            popupPickerUpper = if (isPopupPicker && sub.isNotEmpty()) ch.uppercaseChar().toString() else null,
+                            popupPickerNearRight = isRightEdgeLetterKey(ch),
+                            onPopupPickerCommit = if (isPopupPicker && sub.isNotEmpty()) ({ upper ->
+                                if (upper) onLetterLongPressUpper(ch) else onSubSymbol(sub, false)
+                            }) else null,
                             onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
                             onLongPressStateChange = onLongPressStateChange
                         )
@@ -269,8 +294,15 @@ internal fun EqualWidthSplitAbcKeyboard(
                                 ch == 'ー' -> null
                                 longPressUppercase -> ({ onLetterLongPressUpper(ch) })
                                 enableLongPress && sub.isNotEmpty() -> ({ onSubSymbol(sub, false) })
+                                isPopupPicker && sub.isEmpty() -> ({ onLetterLongPressUpper(ch) })
                                 else -> null
                             },
+                            popupPickerSub = if (isPopupPicker && ch != 'ー' && sub.isNotEmpty()) sub else null,
+                            popupPickerUpper = if (isPopupPicker && ch != 'ー' && sub.isNotEmpty()) ch.uppercaseChar().toString() else null,
+                            popupPickerNearRight = isRightEdgeLetterKey(ch),
+                            onPopupPickerCommit = if (isPopupPicker && ch != 'ー' && sub.isNotEmpty()) ({ upper ->
+                                if (upper) onLetterLongPressUpper(ch) else onSubSymbol(sub, false)
+                            }) else null,
                             onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
                             onLongPressStateChange = onLongPressStateChange
                         )
@@ -282,16 +314,16 @@ internal fun EqualWidthSplitAbcKeyboard(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Row(horizontalArrangement = Arrangement.spacedBy(keyGap)) {
                     SoftKeyCap(
-                        label = shiftIcon,
+                        label = if (isCnComposing) "分词" else shiftIcon,
                         height = keyHeight,
                         weight = 1f,
                         fixedWidth = modKeyW,
-                        kind = if (shiftMode != SoftShiftMode.OFF) SoftKeyKind.ENTER else SoftKeyKind.FN,
+                        kind = if (!isCnComposing && shiftMode != SoftShiftMode.OFF) SoftKeyKind.ENTER else SoftKeyKind.FN,
                         palette = palette,
-                        onTap = onShiftTap,
-                        onLongPress = onShiftLongPress,
+                        onTap = { if (isCnComposing) onLetterTap('\'') else onShiftTap() },
+                        onLongPress = if (!isCnComposing) onShiftLongPress else null,
                         onLongPressStateChange = onLongPressStateChange,
-                        onPressedChanged = onShiftPressedChanged
+                        onPressedChanged = { held -> if (!isCnComposing) onShiftPressedChanged(held) else if (!held) onShiftPressedChanged(false) }
                     )
                     leftR3.forEachIndexed { idx, ch ->
                         val sub = resolveSoftSub(ch.toString(), punct.abcR3[idx], customFlickMap)
@@ -308,8 +340,15 @@ internal fun EqualWidthSplitAbcKeyboard(
                             onLongPress = when {
                                 longPressUppercase -> ({ onLetterLongPressUpper(ch) })
                                 enableLongPress && sub.isNotEmpty() -> ({ onSubSymbol(sub, false) })
+                                isPopupPicker && sub.isEmpty() -> ({ onLetterLongPressUpper(ch) })
                                 else -> null
                             },
+                            popupPickerSub = if (isPopupPicker && sub.isNotEmpty()) sub else null,
+                            popupPickerUpper = if (isPopupPicker && sub.isNotEmpty()) ch.uppercaseChar().toString() else null,
+                            popupPickerNearRight = isRightEdgeLetterKey(ch),
+                            onPopupPickerCommit = if (isPopupPicker && sub.isNotEmpty()) ({ upper ->
+                                if (upper) onLetterLongPressUpper(ch) else onSubSymbol(sub, false)
+                            }) else null,
                             onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
                             onLongPressStateChange = onLongPressStateChange
                         )
@@ -331,8 +370,15 @@ internal fun EqualWidthSplitAbcKeyboard(
                             onLongPress = when {
                                 longPressUppercase -> ({ onLetterLongPressUpper(ch) })
                                 enableLongPress && sub.isNotEmpty() -> ({ onSubSymbol(sub, false) })
+                                isPopupPicker && sub.isEmpty() -> ({ onLetterLongPressUpper(ch) })
                                 else -> null
                             },
+                            popupPickerSub = if (isPopupPicker && sub.isNotEmpty()) sub else null,
+                            popupPickerUpper = if (isPopupPicker && sub.isNotEmpty()) ch.uppercaseChar().toString() else null,
+                            popupPickerNearRight = isRightEdgeLetterKey(ch),
+                            onPopupPickerCommit = if (isPopupPicker && sub.isNotEmpty()) ({ upper ->
+                                if (upper) onLetterLongPressUpper(ch) else onSubSymbol(sub, false)
+                            }) else null,
                             onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
                             onLongPressStateChange = onLongPressStateChange
                         )
@@ -458,8 +504,10 @@ internal fun SplitAbcLeftHalf(
     val keyGap = config.keyGap
     val compact = config.compact
     val enableFlick = config.enableFlick
-    val enableLongPress = config.enableLongPress
-    val longPressUppercase = config.longPressUppercase
+    val letterLongPressMode = config.letterLongPressMode
+    val enableLongPress = letterLongPressMode == SoftLetterLongPressMode.SUB_SYMBOL
+    val longPressUppercase = letterLongPressMode == SoftLetterLongPressMode.UPPERCASE_LETTER
+    val isPopupPicker = letterLongPressMode == SoftLetterLongPressMode.POPUP_PICKER
     val customFlickMap = config.customFlickMap
     val onLetterLongPressUpper = gestureActions.onLetterLongPressUpper
     val onSubSymbol = gestureActions.onSubSymbol
@@ -496,8 +544,15 @@ internal fun SplitAbcLeftHalf(
                 onLongPress = when {
                     longPressUppercase -> ({ onLetterLongPressUpper(ch) })
                     enableLongPress && sub.isNotEmpty() -> ({ onSubSymbol(sub, false) })
+                    isPopupPicker && sub.isEmpty() -> ({ onLetterLongPressUpper(ch) })
                     else -> null
                 },
+                popupPickerSub = if (isPopupPicker && sub.isNotEmpty()) sub else null,
+                popupPickerUpper = if (isPopupPicker && sub.isNotEmpty()) ch.uppercaseChar().toString() else null,
+                popupPickerNearRight = isRightEdgeLetterKey(ch),
+                onPopupPickerCommit = if (isPopupPicker && sub.isNotEmpty()) ({ upper ->
+                    if (upper) onLetterLongPressUpper(ch) else onSubSymbol(sub, false)
+                }) else null,
                 onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
                 onLongPressStateChange = onLongPressStateChange
             )
@@ -523,8 +578,15 @@ internal fun SplitAbcLeftHalf(
                 onLongPress = when {
                     longPressUppercase -> ({ onLetterLongPressUpper(ch) })
                     enableLongPress && sub.isNotEmpty() -> ({ onSubSymbol(sub, false) })
+                    isPopupPicker && sub.isEmpty() -> ({ onLetterLongPressUpper(ch) })
                     else -> null
                 },
+                popupPickerSub = if (isPopupPicker && sub.isNotEmpty()) sub else null,
+                popupPickerUpper = if (isPopupPicker && sub.isNotEmpty()) ch.uppercaseChar().toString() else null,
+                popupPickerNearRight = isRightEdgeLetterKey(ch),
+                onPopupPickerCommit = if (isPopupPicker && sub.isNotEmpty()) ({ upper ->
+                    if (upper) onLetterLongPressUpper(ch) else onSubSymbol(sub, false)
+                }) else null,
                 onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
                 onLongPressStateChange = onLongPressStateChange
             )
@@ -556,8 +618,15 @@ internal fun SplitAbcLeftHalf(
                 onLongPress = when {
                     longPressUppercase -> ({ onLetterLongPressUpper(ch) })
                     enableLongPress && sub.isNotEmpty() -> ({ onSubSymbol(sub, false) })
+                    isPopupPicker && sub.isEmpty() -> ({ onLetterLongPressUpper(ch) })
                     else -> null
                 },
+                popupPickerSub = if (isPopupPicker && sub.isNotEmpty()) sub else null,
+                popupPickerUpper = if (isPopupPicker && sub.isNotEmpty()) ch.uppercaseChar().toString() else null,
+                popupPickerNearRight = isRightEdgeLetterKey(ch),
+                onPopupPickerCommit = if (isPopupPicker && sub.isNotEmpty()) ({ upper ->
+                    if (upper) onLetterLongPressUpper(ch) else onSubSymbol(sub, false)
+                }) else null,
                 onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
                 onLongPressStateChange = onLongPressStateChange
             )
@@ -624,8 +693,10 @@ internal fun SplitAbcRightHalf(
     val keyGap = config.keyGap
     val compact = config.compact
     val enableFlick = config.enableFlick
-    val enableLongPress = config.enableLongPress
-    val longPressUppercase = config.longPressUppercase
+    val letterLongPressMode = config.letterLongPressMode
+    val enableLongPress = letterLongPressMode == SoftLetterLongPressMode.SUB_SYMBOL
+    val longPressUppercase = letterLongPressMode == SoftLetterLongPressMode.UPPERCASE_LETTER
+    val isPopupPicker = letterLongPressMode == SoftLetterLongPressMode.POPUP_PICKER
     val customFlickMap = config.customFlickMap
     val onLetterLongPressUpper = gestureActions.onLetterLongPressUpper
     val onSubSymbol = gestureActions.onSubSymbol
@@ -661,8 +732,15 @@ internal fun SplitAbcRightHalf(
                 onLongPress = when {
                     longPressUppercase -> ({ onLetterLongPressUpper(ch) })
                     enableLongPress && sub.isNotEmpty() -> ({ onSubSymbol(sub, false) })
+                    isPopupPicker && sub.isEmpty() -> ({ onLetterLongPressUpper(ch) })
                     else -> null
                 },
+                popupPickerSub = if (isPopupPicker && sub.isNotEmpty()) sub else null,
+                popupPickerUpper = if (isPopupPicker && sub.isNotEmpty()) ch.uppercaseChar().toString() else null,
+                popupPickerNearRight = isRightEdgeLetterKey(ch),
+                onPopupPickerCommit = if (isPopupPicker && sub.isNotEmpty()) ({ upper ->
+                    if (upper) onLetterLongPressUpper(ch) else onSubSymbol(sub, false)
+                }) else null,
                 onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
                 onLongPressStateChange = onLongPressStateChange
             )
@@ -697,8 +775,15 @@ internal fun SplitAbcRightHalf(
                     ch == 'ー' -> null
                     longPressUppercase -> ({ onLetterLongPressUpper(ch) })
                     enableLongPress && sub.isNotEmpty() -> ({ onSubSymbol(sub, false) })
+                    isPopupPicker && sub.isEmpty() -> ({ onLetterLongPressUpper(ch) })
                     else -> null
                 },
+                popupPickerSub = if (isPopupPicker && ch != 'ー' && sub.isNotEmpty()) sub else null,
+                popupPickerUpper = if (isPopupPicker && ch != 'ー' && sub.isNotEmpty()) ch.uppercaseChar().toString() else null,
+                popupPickerNearRight = isRightEdgeLetterKey(ch),
+                onPopupPickerCommit = if (isPopupPicker && ch != 'ー' && sub.isNotEmpty()) ({ upper ->
+                    if (upper) onLetterLongPressUpper(ch) else onSubSymbol(sub, false)
+                }) else null,
                 onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
                 onLongPressStateChange = onLongPressStateChange
             )
@@ -719,8 +804,15 @@ internal fun SplitAbcRightHalf(
                 onLongPress = when {
                     longPressUppercase -> ({ onLetterLongPressUpper(ch) })
                     enableLongPress && sub.isNotEmpty() -> ({ onSubSymbol(sub, false) })
+                    isPopupPicker && sub.isEmpty() -> ({ onLetterLongPressUpper(ch) })
                     else -> null
                 },
+                popupPickerSub = if (isPopupPicker && sub.isNotEmpty()) sub else null,
+                popupPickerUpper = if (isPopupPicker && sub.isNotEmpty()) ch.uppercaseChar().toString() else null,
+                popupPickerNearRight = isRightEdgeLetterKey(ch),
+                onPopupPickerCommit = if (isPopupPicker && sub.isNotEmpty()) ({ upper ->
+                    if (upper) onLetterLongPressUpper(ch) else onSubSymbol(sub, false)
+                }) else null,
                 onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
                 onLongPressStateChange = onLongPressStateChange
             )

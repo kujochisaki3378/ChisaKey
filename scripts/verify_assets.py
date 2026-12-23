@@ -18,6 +18,7 @@ MAX_APK_MB = 48.0
 
 EXPECTED_GZIP_ASSETS = (
     "english_dict.bin",
+    "english_bigram.bin",
     "japanese_dict.bin",
     "japanese_conn.bin",
     "japanese_single_kanji.bin",
@@ -106,13 +107,14 @@ def check_apk(apk_path: Path) -> list[str]:
         errors.append(f"APK size {apk_mb:.2f} MB >= {MAX_APK_MB:.1f} MB")
     with zipfile.ZipFile(apk_path) as z:
         bins = [i for i in z.infolist() if i.filename.startswith("assets/") and i.filename.endswith(".bin")]
-        if len(bins) != 10:
-            errors.append(f"expected 10 assets/*.bin in APK, got {len(bins)}")
+        expected_bins = len(EXPECTED_MMAP_ASSETS) + len(EXPECTED_GZIP_ASSETS)
+        if len(bins) != expected_bins:
+            errors.append(f"expected {expected_bins} assets/*.bin in APK, got {len(bins)}")
         compressed = [i.filename for i in bins if i.compress_type != 0]
         if compressed:
             errors.append(f"compressed .bin assets break mmap: {compressed}")
         else:
-            print(f"APK mmap check: {len(bins)}/10 .bin assets uncompressed (compress_type=0)")
+            print(f"APK mmap check: {len(bins)}/{expected_bins} .bin assets uncompressed (compress_type=0)")
     return errors
 
 

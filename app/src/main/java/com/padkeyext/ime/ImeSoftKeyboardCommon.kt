@@ -384,7 +384,11 @@ internal fun RowScope.SoftKeyCap(
     onFlickUp: (() -> Unit)? = null,
     onLongPressStateChange: ((Boolean) -> Unit)? = null,
     onPressedChanged: ((Boolean) -> Unit)? = null,
-    onPositioned: ((LayoutCoordinates) -> Unit)? = null
+    onPositioned: ((LayoutCoordinates) -> Unit)? = null,
+    popupPickerSub: String? = null,
+    popupPickerUpper: String? = null,
+    popupPickerNearRight: Boolean = false,
+    onPopupPickerCommit: ((Boolean) -> Unit)? = null
 ) {
     val view = LocalView.current
     val density = LocalDensity.current
@@ -394,6 +398,8 @@ internal fun RowScope.SoftKeyCap(
     val softLongPressDelayMs = rememberSoftLongPressDelayMs()
     val effectiveLongPressMs = if (longPressMs > 0L) longPressMs else softLongPressDelayMs
     var pressed by remember { mutableStateOf(false) }
+    var pickerVisible by remember { mutableStateOf(false) }
+    var pickerSelectUpper by remember { mutableStateOf(false) }
 
     val latestOnTap by rememberUpdatedState(onTap)
     val latestOnTapWithCoords by rememberUpdatedState(onTapWithCoords)
@@ -404,8 +410,12 @@ internal fun RowScope.SoftKeyCap(
     val latestEnableFlick by rememberUpdatedState(enableFlickUp)
     val latestLongPressMs by rememberUpdatedState(effectiveLongPressMs)
     val latestRepeatOnHold by rememberUpdatedState(repeatOnHold)
+    val latestPickerSub by rememberUpdatedState(popupPickerSub)
+    val latestPickerNearRight by rememberUpdatedState(popupPickerNearRight)
+    val latestOnPickerCommit by rememberUpdatedState(onPopupPickerCommit)
 
     val flickUpPx = with(density) { 26.dp.toPx() }
+    val pickerDragPx = with(density) { 20.dp.toPx() }
     val popupOffsetYPx = with(density) { (-46).dp.roundToPx() }
 
     val normalBg = when (kind) {
@@ -466,6 +476,17 @@ internal fun RowScope.SoftKeyCap(
                                     }
                                 }
                             }
+                        } else if (!latestPickerSub.isNullOrEmpty() && latestOnPickerCommit != null) {
+                            scope.launch {
+                                delay(latestLongPressMs)
+                                if (pressed && !altFired) {
+                                    altFired = true
+                                    pickerSelectUpper = false
+                                    pickerVisible = true
+                                    latestLongState?.invoke(true)
+                                    SoftHapticFeedback.perform(view, SoftHapticKind.LONG_PRESS_OR_FLICK)
+                                }
+                            }
                         } else {
                             latestOnLongPress?.let { lp ->
                                 scope.launch {
@@ -488,6 +509,19 @@ internal fun RowScope.SoftKeyCap(
                                 cancelled = true
                                 break
                             }
+                            if (pickerVisible && ch.pressed) {
+                                val nextSel = resolveLongPressPickerSelection(
+                                    downX = downX,
+                                    currentX = ch.position.x,
+                                    thresholdPx = pickerDragPx,
+                                    nearRightEdge = latestPickerNearRight
+                                )
+                                if (nextSel != pickerSelectUpper) {
+                                    pickerSelectUpper = nextSel
+                                    SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
+                                }
+                                ch.consume()
+                            }
                             // Flick-up gesture for instant top-corner digit/punctuation input
                             val flickCb = latestOnFlickUp
                             if (!altFired && latestEnableFlick && flickCb != null) {
@@ -507,9 +541,18 @@ internal fun RowScope.SoftKeyCap(
                         }
 
                         longJob?.cancel()
+                        val wasPicker = pickerVisible
+                        val committedUpper = pickerSelectUpper
+                        pickerVisible = false
+                        pickerSelectUpper = false
                         pressed = false
                         latestPressedChanged?.invoke(false)
-                        if (altFired) {
+                        if (wasPicker) {
+                            latestLongState?.invoke(false)
+                            if (!cancelled) {
+                                latestOnPickerCommit?.invoke(committedUpper)
+                            }
+                        } else if (altFired) {
                             latestLongState?.invoke(false)
                         } else if (!cancelled) {
                             val coordCb = latestOnTapWithCoords
@@ -576,7 +619,17 @@ internal fun RowScope.SoftKeyCap(
                     .padding(bottom = 2.dp)
             )
         }
-        if (pressed && popupEnabled && kind == SoftKeyKind.CHAR && label.length <= 2) {
+        if (pickerVisible && !popupPickerSub.isNullOrEmpty() && !popupPickerUpper.isNullOrEmpty()) {
+            SoftLetterLongPressPickerPopup(
+                subLabel = formatSubLabelDisplay(popupPickerSub),
+                upperLabel = popupPickerUpper,
+                selectUppercase = pickerSelectUpper,
+                nearRightEdge = popupPickerNearRight,
+                palette = palette,
+                offset = IntOffset(0, popupOffsetYPx),
+                alignment = Alignment.TopCenter
+            )
+        } else if (pressed && popupEnabled && kind == SoftKeyKind.CHAR && label.length <= 2) {
             Popup(
                 alignment = Alignment.TopCenter,
                 offset = IntOffset(0, popupOffsetYPx),

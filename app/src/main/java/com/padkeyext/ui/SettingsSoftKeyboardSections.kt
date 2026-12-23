@@ -807,10 +807,10 @@ fun SettingsSoftKeyboardGesturesSection(settings: PadKeySettings) {
                 text = when (settings.softLetterLongPressMode) {
                     SoftLetterLongPressMode.SUB_SYMBOL -> "长按字母键输出顶角数字/符号（与上滑互不影响）"
                     SoftLetterLongPressMode.UPPERCASE_LETTER -> "长按任意字母键直接输出对应大写字母（中文下无需切 Shift），上滑仍出顶角符号"
+                    SoftLetterLongPressMode.POPUP_PICKER -> "长按弹出浮窗：默认松手输出顶角符号，手指微滑切换对应大写字母"
                     SoftLetterLongPressMode.OFF -> "关闭字母键长按输出，仅保留上滑手势"
                 },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Column {
                 Text(

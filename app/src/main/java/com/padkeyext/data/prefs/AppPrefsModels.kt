@@ -170,7 +170,8 @@ enum class SoftCapsLockMode(val code: Int, val label: String) {
 enum class SoftLetterLongPressMode(val code: Int, val label: String) {
     SUB_SYMBOL(0, "顶角符号"),
     UPPERCASE_LETTER(1, "对应大写字母"),
-    OFF(2, "关闭");
+    OFF(2, "关闭"),
+    POPUP_PICKER(3, "弹窗选符号/大写");
 
     companion object {
         fun fromCode(code: Int): SoftLetterLongPressMode = entries.firstOrNull { it.code == code } ?: SUB_SYMBOL

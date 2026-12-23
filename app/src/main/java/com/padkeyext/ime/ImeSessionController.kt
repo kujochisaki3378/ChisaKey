@@ -36,6 +36,24 @@ internal class ImeSessionController(
     internal var lastCommittedPinyinCode = ""
     internal var lastCommittedWord = ""
     internal var lastCommittedAtMs = 0L
+    private val recentCommitHistory = ArrayDeque<String>(24)
+
+    internal fun recordCommittedPhrase(text: String) {
+        if (uiState.value.isNoLearningField) return
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || trimmed.length > 12) return
+        if (recentCommitHistory.size >= 24) {
+            recentCommitHistory.removeFirst()
+        }
+        recentCommitHistory.addLast(trimmed)
+    }
+
+    internal fun snapshotRecentCommits(): List<String> =
+        if (recentCommitHistory.isEmpty()) emptyList() else recentCommitHistory.toList()
+
+    internal fun clearRecentCommits() {
+        recentCommitHistory.clear()
+    }
 
     fun updateComposing(
         raw: String,
@@ -471,6 +489,7 @@ internal class ImeSessionController(
                 lastCommittedPinyinCode = ""
                 lastCommittedWord = commitValue
                 lastCommittedAtMs = host.nowMs()
+                recordCommittedPhrase(commitValue)
                 clearIdleSuggestions()
                 if (trailingPunct != null) {
                     host.commitDirectText(trailingPunct)
@@ -530,6 +549,9 @@ internal class ImeSessionController(
                     host.markClipboardPasteUndoable(atomicCommitValue)
                 }
                 host.commitDirectText(atomicCommitValue, applySmartRules = '@' !in atomicCommitValue && candidate.annotation != "邮箱")
+            }
+            if (!candidate.isSymbol) {
+                recordCommittedPhrase(atomicCommitValue)
             }
         }
 

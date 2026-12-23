@@ -508,16 +508,14 @@ object EnglishEngine {
                 if (out.size >= limit) return out
             }
         }
-        // 2. Built-in high-frequency English bigram seeds
-        val seeds = BUILTIN_NEXT_WORD_SEEDS[prevLower]
-        if (seeds != null) {
-            for (nextWord in seeds) {
-                if (seen.add(nextWord.lowercase())) {
-                    out.add(ImeCandidate(text = nextWord, commitText = nextWord, consumedLength = 0))
-                    if (out.size >= limit) break
-                }
+        // 2. Built-in conversational seeds + 16K-trigger offline English bigram table
+        fun appendNext(nextWord: String) {
+            if (out.size < limit && seen.add(nextWord.lowercase())) {
+                out.add(ImeCandidate(text = nextWord, commitText = nextWord, consumedLength = 0))
             }
         }
+        BUILTIN_NEXT_WORD_SEEDS[prevLower]?.forEach(::appendNext)
+        EnglishBigramIndex.lookupNextWords(prevLower)?.forEach(::appendNext)
         return out
     }
 

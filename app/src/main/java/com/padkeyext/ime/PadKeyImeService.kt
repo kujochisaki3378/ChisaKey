@@ -596,6 +596,7 @@ class PadKeyImeService : InputMethodService() {
         inlineLexicon.closePanel()
         hwRouter.cancelLongPress()
         softGesture.clearCrossSessionTransientState()
+        session.clearRecentCommits()
         _uiState.update { it.copy(hasActiveSoftSelection = false, inlineLexiconDraft = null) }
         softGesture.clearSoftUndo()
 
@@ -702,6 +703,7 @@ class PadKeyImeService : InputMethodService() {
         inlineLexicon.closePanel()
         hwRouter.cancelLongPress()
         softGesture.clearCrossSessionTransientState()
+        session.clearRecentCommits()
         _uiState.update { it.copy(hasActiveSoftSelection = false, inlineLexiconDraft = null) }
         softGesture.clearSoftUndo()
         super.onFinishInput()
@@ -915,23 +917,21 @@ class PadKeyImeService : InputMethodService() {
         return if (settings.enableEnglishAutoCap) EnglishEngine.AutoCapMode.SENTENCE else EnglishEngine.AutoCapMode.NONE
     }
 
+    internal fun computeEnglishAutoCapFlags(lang: InputLanguage, composingRaw: String): Pair<Boolean, Boolean> {
+        val isEn = lang == InputLanguage.ENGLISH
+        if (!isEn) return false to false
+        val mode = resolveEnglishAutoCapMode(currentInputEditorInfo, AppPrefs.settings.value)
+        val shouldCapsLock = mode == EnglishEngine.AutoCapMode.ALL_CHARS
+        val shouldCap = composingRaw.isEmpty() && mode != EnglishEngine.AutoCapMode.NONE &&
+            EnglishEngine.shouldAutoCapitalize(readContextBeforeCursor(16), mode)
+        return shouldCap to shouldCapsLock
+    }
+
     internal fun refreshEnglishAutoCap() {
         val st = _uiState.value
-        val settings = AppPrefs.settings.value
-        val mode = resolveEnglishAutoCapMode(currentInputEditorInfo, settings)
-        val isEn = st.inputLanguage == InputLanguage.ENGLISH
-        val shouldCapsLock = isEn && mode == EnglishEngine.AutoCapMode.ALL_CHARS
-        val shouldCap = isEn &&
-            st.composingRaw.isEmpty() &&
-            mode != EnglishEngine.AutoCapMode.NONE &&
-            EnglishEngine.shouldAutoCapitalize(readContextBeforeCursor(16), mode)
+        val (shouldCap, shouldCapsLock) = computeEnglishAutoCapFlags(st.inputLanguage, st.composingRaw)
         if (st.englishAutoCapRequested != shouldCap || st.englishAutoCapCapsLock != shouldCapsLock) {
-            _uiState.update {
-                it.copy(
-                    englishAutoCapRequested = shouldCap,
-                    englishAutoCapCapsLock = shouldCapsLock
-                )
-            }
+            _uiState.update { it.copy(englishAutoCapRequested = shouldCap, englishAutoCapCapsLock = shouldCapsLock) }
         }
     }
 
@@ -1009,33 +1009,24 @@ class PadKeyImeService : InputMethodService() {
         }
     }
 
-    internal fun toggleChineseMode() {
-        val state = _uiState.value
-        if (state.composingRaw.isNotEmpty()) {
-            commitRawComposing()
+    private fun switchLanguageAtomically(next: InputLanguage) {
+        if (_uiState.value.composingRaw.isNotEmpty()) commitRawComposing()
+        val (shouldCap, shouldCapsLock) = computeEnglishAutoCapFlags(next, "")
+        _uiState.update {
+            it.copy(inputLanguage = next, englishAutoCapRequested = shouldCap, englishAutoCapCapsLock = shouldCapsLock)
         }
-        val next = when (state.inputLanguage) {
-            InputLanguage.CHINESE -> InputLanguage.ENGLISH
-            InputLanguage.ENGLISH -> InputLanguage.CHINESE
-            InputLanguage.JAPANESE -> InputLanguage.CHINESE
-        }
-        _uiState.update { it.copy(inputLanguage = next) }
-        refreshEnglishAutoCap()
     }
 
-    internal fun toggleJapaneseMode() {
-        val state = _uiState.value
-        if (state.composingRaw.isNotEmpty()) {
-            commitRawComposing()
+    internal fun toggleChineseMode() = switchLanguageAtomically(
+        when (_uiState.value.inputLanguage) {
+            InputLanguage.CHINESE -> InputLanguage.ENGLISH
+            InputLanguage.ENGLISH, InputLanguage.JAPANESE -> InputLanguage.CHINESE
         }
-        val next = if (state.inputLanguage == InputLanguage.JAPANESE) {
-            InputLanguage.CHINESE
-        } else {
-            InputLanguage.JAPANESE
-        }
-        _uiState.update { it.copy(inputLanguage = next) }
-        refreshEnglishAutoCap()
-    }
+    )
+
+    internal fun toggleJapaneseMode() = switchLanguageAtomically(
+        if (_uiState.value.inputLanguage == InputLanguage.JAPANESE) InputLanguage.CHINESE else InputLanguage.JAPANESE
+    )
 
     internal fun isNumericOnlyField(info: EditorInfo?): Boolean {
         if (info == null) return false
@@ -1118,6 +1109,8 @@ class PadKeyImeService : InputMethodService() {
         val state = _uiState.value
         if (state.composingRaw.length >= 48) return
         val cursor = state.composingCursor.coerceIn(0, state.composingRaw.length)
+        if (ch == '\'' && (cursor == 0 || state.composingRaw[cursor - 1] == '\'')) return
+        softGesture.clearSoftUndo()
         val next = state.composingRaw.substring(0, cursor) + ch + state.composingRaw.substring(cursor)
         updateComposing(next, cursor + 1)
     }
@@ -1126,6 +1119,7 @@ class PadKeyImeService : InputMethodService() {
         if (text.isEmpty()) return
         val state = _uiState.value
         if (state.composingRaw.length + text.length > 48) return
+        softGesture.clearSoftUndo()
         val cursor = state.composingCursor.coerceIn(0, state.composingRaw.length)
         val next = state.composingRaw.substring(0, cursor) + text + state.composingRaw.substring(cursor)
         updateComposing(next, cursor + text.length)

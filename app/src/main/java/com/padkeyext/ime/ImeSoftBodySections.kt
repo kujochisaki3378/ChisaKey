@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import com.padkeyext.data.prefs.ChineseKeyLayout
 import com.padkeyext.data.prefs.InputLanguage
 import com.padkeyext.data.prefs.SoftKeyboardSettingsSlice
+import com.padkeyext.data.prefs.SoftLetterLongPressMode
 
 /**
  * Shared render inputs passed from [ImeSoftKeyboard] to the extracted split & full-width body
@@ -54,8 +55,7 @@ internal data class SoftKeyboardBodyConfig(
     val keyGap: Dp,
     val gridRowGap: Dp,
     val enableFlick: Boolean,
-    val enableLongPressSub: Boolean,
-    val longPressUppercase: Boolean,
+    val letterLongPressMode: SoftLetterLongPressMode,
     val langLabel: String,
     val enterLabel: String,
     val isParentTrackpadActive: Boolean
@@ -108,8 +108,8 @@ internal fun SoftSplitKeyboardBody(
     val keyHeight = cfg.keyHeight
     val keyGap = cfg.keyGap
     val enableFlick = cfg.enableFlick
-    val enableLongPressSub = cfg.enableLongPressSub
-    val longPressUppercase = cfg.longPressUppercase
+    val letterLongPressMode = cfg.letterLongPressMode
+    val enableLongPressSub = letterLongPressMode != SoftLetterLongPressMode.OFF
     val langLabel = cfg.langLabel
     val enterLabel = cfg.enterLabel
 
@@ -194,8 +194,7 @@ internal fun SoftSplitKeyboardBody(
                     keyHeight = keyHeight,
                     keyGap = keyGap,
                     enableFlick = enableFlick,
-                    enableLongPress = enableLongPressSub,
-                    longPressUppercase = longPressUppercase,
+                    letterLongPressMode = letterLongPressMode,
                     customFlickMap = themeSettings.softKeyFlickMap,
                     leftSpaceIsSelectRole = themeSettings.enableSplitSpaceSelect && !themeSettings.splitSpaceSelectOnRight,
                     rightSpaceIsSelectRole = themeSettings.enableSplitSpaceSelect && themeSettings.splitSpaceSelectOnRight,
@@ -340,8 +339,7 @@ internal fun SoftSplitKeyboardBody(
                             compact = halfPct <= 36,
                             isCompactPhone = isCompactPhone,
                             enableFlick = enableFlick,
-                            enableLongPress = enableLongPressSub,
-                            longPressUppercase = longPressUppercase,
+                            letterLongPressMode = letterLongPressMode,
                             showNumberRow = themeSettings.effectiveShowNumberRow(isLandscape),
                             customFlickMap = themeSettings.softKeyFlickMap,
                             bottomRowOrder = themeSettings.effectiveBottomRowOrder(isLandscape),
@@ -535,8 +533,7 @@ internal fun SoftSplitKeyboardBody(
                             compact = halfPct <= 36,
                             isCompactPhone = isCompactPhone,
                             enableFlick = enableFlick,
-                            enableLongPress = enableLongPressSub,
-                            longPressUppercase = longPressUppercase,
+                            letterLongPressMode = letterLongPressMode,
                             showNumberRow = themeSettings.effectiveShowNumberRow(isLandscape),
                             customFlickMap = themeSettings.softKeyFlickMap,
                             bottomRowOrder = themeSettings.effectiveBottomRowOrder(isLandscape),
@@ -657,8 +654,8 @@ internal fun SoftFullWidthKeyboardBody(
     val keyGap = cfg.keyGap
     val gridRowGap = cfg.gridRowGap
     val enableFlick = cfg.enableFlick
-    val enableLongPressSub = cfg.enableLongPressSub
-    val longPressUppercase = cfg.longPressUppercase
+    val letterLongPressMode = cfg.letterLongPressMode
+    val enableLongPressSub = letterLongPressMode != SoftLetterLongPressMode.OFF
     val langLabel = cfg.langLabel
     val enterLabel = cfg.enterLabel
 
@@ -803,8 +800,7 @@ internal fun SoftFullWidthKeyboardBody(
                     compact = isFloating || isCompactPhone,
                     isCompactPhone = isCompactPhone,
                     enableFlick = enableFlick,
-                    enableLongPress = enableLongPressSub,
-                    longPressUppercase = longPressUppercase,
+                    letterLongPressMode = letterLongPressMode,
                     showNumberRow = themeSettings.effectiveShowNumberRow(isLandscape),
                     customFlickMap = themeSettings.softKeyFlickMap,
                     bottomRowOrder = themeSettings.effectiveBottomRowOrder(isLandscape),

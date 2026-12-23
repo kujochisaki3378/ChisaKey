@@ -641,12 +641,22 @@ object SmartInputHelper {
      * Computes how many UTF-16 chars before the cursor should be selected/deleted when
      * swiping left from Backspace by [steps] (>= 1).
      *
-     * Each step selects one natural unit: an English word + trailing spaces, a short CJK chunk
-     * (2 chars for early steps, accelerating for larger swipes), or punctuation.
+     * For CJK text, each step prefers:
+     * 1. Exact suffix match against [recentCommits] (LIFO recent-commit ring buffer, e.g. deleting
+     *    a just-committed `"你好"` or `"优于万象"` in one clean step).
+     * 2. Dictionary backward maximum matching (4 -> 3 -> 2 chars) via [dictLookup] for older text.
+     * 3. Graceful fallback (1 char for early steps, accelerating to 2 chars on deeper swipes) when
+     *    neither recent commits nor dictionary matches.
      */
-    fun computeSwipeDeleteLength(textBeforeCursor: CharSequence, steps: Int): Int {
+    fun computeSwipeDeleteLength(
+        textBeforeCursor: CharSequence,
+        steps: Int,
+        recentCommits: List<String> = emptyList(),
+        dictLookup: ((String) -> Boolean)? = null
+    ): Int {
         if (steps <= 0 || textBeforeCursor.isEmpty()) return 0
         var pos = textBeforeCursor.length
+        var commitIdx = recentCommits.lastIndex
         for (step in 1..steps) {
             if (pos <= 0) break
             // Skip trailing spaces first
@@ -665,11 +675,49 @@ object SmartInputHelper {
                     }
                 }
                 isCjk(ch) -> {
-                    val chunk = if (step <= 2) 2 else 3
-                    var taken = 0
-                    while (pos > 0 && taken < chunk && isCjk(textBeforeCursor[pos - 1])) {
-                        pos--
-                        taken++
+                    var matchedLen = 0
+                    // 1. Match LIFO recent committed phrase if cursor sits directly at its tail
+                    var probeIdx = commitIdx
+                    var scanned = 0
+                    while (probeIdx >= 0 && scanned < 6) {
+                        val phrase = recentCommits[probeIdx]
+                        if (phrase.isNotEmpty() && phrase.length <= pos &&
+                            endsWithAt(textBeforeCursor, pos, phrase)
+                        ) {
+                            matchedLen = phrase.length
+                            commitIdx = probeIdx - 1
+                            break
+                        }
+                        probeIdx--
+                        scanned++
+                    }
+                    // 2. Dictionary Backward Maximum Matching (4 -> 3 -> 2) for older CJK text
+                    if (matchedLen == 0 && dictLookup != null) {
+                        val maxLen = minOf(4, pos)
+                        for (len in maxLen downTo 2) {
+                            var allCjk = true
+                            for (k in (pos - len) until pos) {
+                                if (!isCjk(textBeforeCursor[k])) {
+                                    allCjk = false
+                                    break
+                                }
+                            }
+                            if (allCjk && dictLookup(textBeforeCursor.subSequence(pos - len, pos).toString())) {
+                                matchedLen = len
+                                break
+                            }
+                        }
+                    }
+                    // 3. Fallback when neither recent commits nor dictionary matched
+                    if (matchedLen > 0) {
+                        pos -= matchedLen
+                    } else {
+                        val fallbackChunk = if (dictLookup != null) 1 else if (step <= 2) 2 else 3
+                        var taken = 0
+                        while (pos > 0 && taken < fallbackChunk && isCjk(textBeforeCursor[pos - 1])) {
+                            pos--
+                            taken++
+                        }
                     }
                 }
                 else -> {
@@ -681,6 +729,15 @@ object SmartInputHelper {
             }
         }
         return (textBeforeCursor.length - pos).coerceIn(0, textBeforeCursor.length)
+    }
+
+    private fun endsWithAt(text: CharSequence, endExclusive: Int, suffix: String): Boolean {
+        val start = endExclusive - suffix.length
+        if (start < 0) return false
+        for (i in suffix.indices) {
+            if (text[start + i] != suffix[i]) return false
+        }
+        return true
     }
 
     fun findLineStart(text: CharSequence, cursor: Int): Int {

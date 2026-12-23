@@ -67,6 +67,7 @@ object EnglishDictIndex {
                     Log.e(TAG, "Failed to load $ASSET_NAME", e)
                 }
             }
+            EnglishBigramIndex.ensureLoadedBlocking(context)
         }
     }
 

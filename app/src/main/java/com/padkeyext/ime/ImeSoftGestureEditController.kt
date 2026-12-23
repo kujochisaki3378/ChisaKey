@@ -9,6 +9,7 @@ import android.view.inputmethod.InputConnection
 import androidx.compose.runtime.getValue
 import com.padkeyext.data.input.SmartInputHelper
 import com.padkeyext.data.pinyin.ChemFormulaEngine
+import com.padkeyext.data.pinyin.PinyinBigramIndex
 import com.padkeyext.data.pinyin.PinyinEngine
 import com.padkeyext.data.pinyin.VModeEngine
 import com.padkeyext.data.prefs.AppPrefs
@@ -343,6 +344,7 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
             refreshEnglishAutoCap()
             return
         }
+        if (lastDeletedUndoText.isNotEmpty()) clearSoftUndo()
         // Revert recent English auto-correction in one tap of Backspace (Gboard-style UX)
         if (state.inputLanguage == InputLanguage.ENGLISH &&
             lastEnglishAutoCorrectRaw.isNotEmpty() &&
@@ -498,7 +500,7 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
             insertComposingChar('@')
             return
         }
-        if (text == "'" && state.inputLanguage == InputLanguage.ENGLISH && state.composingRaw.isNotEmpty() && !state.explicitVMode) {
+        if (text == "'" && canInsertApostropheInComposing(state)) {
             insertComposingChar('\'')
             return
         }
@@ -538,42 +540,32 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
         }
     }
 
-    fun commitDirectSymbolOrPair(symbol: String) : Unit = service.run {
-        val pair = SmartInputHelper.resolveAutoPair(
-            symbol = symbol,
-            enabled = AppPrefs.settings.value.enableAutoPairBrackets
-        )
-        if (pair == null) {
-            commitDirectText(symbol)
-            return
-        }
-        val state = _uiState.value
-        if (state.inlineLexiconDraft != null) {
+    private fun commitResolvedAutoPair(pair: SmartInputHelper.PairCommit) : Unit = service.run {
+        if (_uiState.value.inlineLexiconDraft != null) {
             _uiState.update { st ->
                 val d = st.inlineLexiconDraft ?: return@update st
-                val inserted = d.insertAtCursor(pair.text)
-                val moved = if (pair.cursorBackOffset > 0) inserted.moveCursorHorizontal(-pair.cursorBackOffset) else inserted
-                st.copy(inlineLexiconDraft = moved)
+                val ins = d.insertAtCursor(pair.text)
+                st.copy(inlineLexiconDraft = if (pair.cursorBackOffset > 0) ins.moveCursorHorizontal(-pair.cursorBackOffset) else ins)
             }
             return
         }
         val ic = currentInputConnection ?: return
         ic.commitText(pair.text, 1)
+        if (lastDeletedUndoText.isNotEmpty()) clearSoftUndo()
         if (pair.cursorBackOffset > 0) {
-            val extracted = try {
-                ic.getExtractedText(ExtractedTextRequest(), 0)
-            } catch (_: Exception) {
-                null
-            }
+            val extracted = try { ic.getExtractedText(ExtractedTextRequest(), 0) } catch (_: Exception) { null }
             if (extracted != null && extracted.selectionEnd >= pair.cursorBackOffset) {
                 val target = extracted.selectionEnd - pair.cursorBackOffset
                 ic.setSelection(target, target)
             } else {
-                repeat(pair.cursorBackOffset) {
-                    sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
-                }
+                repeat(pair.cursorBackOffset) { sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT) }
             }
         }
+    }
+
+    fun commitDirectSymbolOrPair(symbol: String) : Unit = service.run {
+        val pair = SmartInputHelper.resolveAutoPair(symbol, AppPrefs.settings.value.enableAutoPairBrackets)
+        if (pair == null) commitDirectText(symbol) else commitResolvedAutoPair(pair)
     }
 
     fun handleSoftPairSymbol(symbol: String) : Unit = service.run {
@@ -585,14 +577,11 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
             insertComposingChar('@')
             return
         }
-        if (symbol == "'" && state.inputLanguage == InputLanguage.ENGLISH && state.composingRaw.isNotEmpty() && !state.explicitVMode) {
+        if (symbol == "'" && canInsertApostropheInComposing(state)) {
             insertComposingChar('\'')
             return
         }
-        val pair = SmartInputHelper.resolveAutoPair(
-            symbol = symbol,
-            enabled = AppPrefs.settings.value.enableAutoPairBrackets
-        )
+        val pair = SmartInputHelper.resolveAutoPair(symbol, AppPrefs.settings.value.enableAutoPairBrackets)
         if (pair == null) {
             handleSoftText(symbol)
             return
@@ -604,32 +593,7 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
         } else {
             clearIdleSuggestions()
         }
-        if (state.inlineLexiconDraft != null) {
-            _uiState.update { st ->
-                val d = st.inlineLexiconDraft ?: return@update st
-                val inserted = d.insertAtCursor(pair.text)
-                val moved = if (pair.cursorBackOffset > 0) inserted.moveCursorHorizontal(-pair.cursorBackOffset) else inserted
-                st.copy(inlineLexiconDraft = moved)
-            }
-            return
-        }
-        val ic = currentInputConnection ?: return
-        ic.commitText(pair.text, 1)
-        if (pair.cursorBackOffset > 0) {
-            val extracted = try {
-                ic.getExtractedText(ExtractedTextRequest(), 0)
-            } catch (_: Exception) {
-                null
-            }
-            if (extracted != null && extracted.selectionEnd >= pair.cursorBackOffset) {
-                val target = extracted.selectionEnd - pair.cursorBackOffset
-                ic.setSelection(target, target)
-            } else {
-                repeat(pair.cursorBackOffset) {
-                    sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
-                }
-            }
-        }
+        commitResolvedAutoPair(pair)
     }
 
     fun handleSoftBackspaceSwipePreview(steps: Int) : Unit = service.run {
@@ -659,9 +623,18 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
             ic.setSelection(anchor, anchor)
             return
         }
-        val span = SmartInputHelper.computeSwipeDeleteLength(text.subSequence(0, anchor), steps)
+        val span = SmartInputHelper.computeSwipeDeleteLength(
+            text.subSequence(0, anchor), steps, session.snapshotRecentCommits(), PinyinBigramIndex::containsWord
+        )
         val start = (anchor - span).coerceAtLeast(0)
         ic.setSelection(start, anchor)
+    }
+
+    private fun canInsertApostropheInComposing(state: ImeUiState): Boolean {
+        val raw = state.composingRaw
+        if (raw.isEmpty() || state.explicitVMode) return false
+        return state.inputLanguage == InputLanguage.ENGLISH ||
+            (state.inputLanguage == InputLanguage.CHINESE && !raw.startsWith("u") && !raw.startsWith("v", ignoreCase = true))
     }
 
     fun handleSoftBackspaceSwipeCommit(steps: Int) : Unit = service.run {
@@ -721,7 +694,9 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
         }
         // Fallback when getExtractedText wasn't supported
         val before = ic.getTextBeforeCursor(32, 0) ?: return
-        val span = SmartInputHelper.computeSwipeDeleteLength(before, steps)
+        val span = SmartInputHelper.computeSwipeDeleteLength(
+            before, steps, session.snapshotRecentCommits(), PinyinBigramIndex::containsWord
+        )
         if (span > 0) {
             val deleted = before.subSequence(before.length - span, before.length).toString()
             ic.deleteSurroundingText(span, 0)

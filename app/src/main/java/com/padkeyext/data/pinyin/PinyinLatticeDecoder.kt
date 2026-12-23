@@ -12,6 +12,8 @@ internal object PinyinLatticeDecoder {
     private const val LATTICE_MAX_SPAN_CANDS = 8
     internal const val LATTICE_MAX_SENTENCE_RESULTS = 8
     private const val SYLLABLE_CARVE_PENALTY = -4.2
+    private const val CARVED_MID_O_PENALTY = -4.5
+    private const val UNCOLLOCATED_FUZZY_SINGLE_CHAR_PENALTY = -0.35
 
     private data class PrefixCacheKey(
         val version: Long,
@@ -87,7 +89,8 @@ internal object PinyinLatticeDecoder {
         val word: String,
         val score: Double,
         val wordId: Int,
-        val lastCharId: Int
+        val lastCharId: Int,
+        val isFuzzySingleChar: Boolean = false
     )
 
     private data class BeamState(
@@ -121,8 +124,9 @@ internal object PinyinLatticeDecoder {
         val hasLm = PinyinCollocationLm.isLoaded()
         val hasBigram = PinyinBigramIndex.isLoaded()
         val primarySeg = PinyinSegmenter.segment(lattice.cleanInput)
+        val primaryInvalidCount = PinyinSegmenter.countInvalidFragments(primarySeg)
         val isCleanLongFull = n >= 16 && !hasApostrophe &&
-            PinyinSegmenter.countInvalidFragments(primarySeg) == 0
+            primaryInvalidCount == 0
         val hasIncompleteTrailingPrefix = PinyinDisplayFormatter.isTrailingIncompletePrefix(primarySeg)
         val cacheKey = if (!hasApostrophe) {
             PrefixCacheKey(
@@ -231,11 +235,17 @@ internal object PinyinLatticeDecoder {
             if (fullPathBuffer.isEmpty() && mixedPathBuffer.isEmpty()) continue
 
             perEndBest.clear()
-            fun recordSpanWord(end: Int, word: String, score: Double) {
+            val perEndFuzzySingle = HashMap<Int, HashSet<String>>(4)
+            fun recordSpanWord(end: Int, word: String, score: Double, isFuzzySingle: Boolean = false) {
                 val map = perEndBest.getOrPut(end) { HashMap(8) }
                 val prev = map[word]
                 if (prev == null || score > prev) {
                     map[word] = score
+                    if (isFuzzySingle) {
+                        perEndFuzzySingle.getOrPut(end) { HashSet(4) }.add(word)
+                    } else {
+                        perEndFuzzySingle[end]?.remove(word)
+                    }
                 }
             }
 
@@ -259,9 +269,25 @@ internal object PinyinLatticeDecoder {
                         // scale negative fuzzy acoustic penalties by 1.80 so exact syllables (~3.9 nats)
                         // reliably stay ahead of high-frequency fuzzy homophones (e.g. 天坛 vs 天堂).
                         val latticeFuzzyPenalty = if (fuzzyPenalty < 0.0) fuzzyPenalty * 1.80 else 0.0
+                        val isFuzzySingle = (len == 1 && fuzzyPenalty < 0.0)
+                        // Guard against carving an isolated `"o"` interjection out of a mistyped consonant+o
+                        // sequence (e.g. `donh` -> `d + o`, `so` -> `s + o`). Legitimate `o` after a vowel
+                        // (`wodeoxiang`), at input start, or after explicit `'` is untouched.
+                        val carvedOPenalty = if (
+                            len == 1 &&
+                            spanSyllables[0] == "o" &&
+                            i > 0 &&
+                            !lattice.hardBoundaries[i] &&
+                            lattice.cleanInput[i - 1] !in "aeiou" &&
+                            !PinyinSegmenter.isValidSyllable("${lattice.cleanInput[i - 1]}o")
+                        ) {
+                            CARVED_MID_O_PENALTY
+                        } else {
+                            0.0
+                        }
                         PinyinEngine.lookupUserWords(code).takeIf { it.isNotEmpty() }?.forEach { uw ->
                             if (!crossesInteriorHardBoundary || uw.word.length >= len) {
-                                recordSpanWord(end, uw.word, PinyinEngine.userChunkScore(uw, now, latticeFuzzyPenalty))
+                                recordSpanWord(end, uw.word, PinyinEngine.userChunkScore(uw, now, latticeFuzzyPenalty + carvedOPenalty))
                             }
                         }
                         ExtensionDictManager.lookup(code).take(6).forEach { (extWord, extWeight) ->
@@ -269,7 +295,12 @@ internal object PinyinLatticeDecoder {
                             // 2-char ext entries must not hijack everyday 2-char main-dict words.
                             if (extWord.length == len && extWord.length >= 3 && !isFilteredName(extWord, extWeight)) {
                                 val normWt = ExtensionDictManager.normalizedExtWeight(extWord, extWeight)
-                                val tier3Discount = if (extWeight < 1_500) -1.5 else 0.0
+                                val isFullSpanWholeWord = (i == 0 && end == n && fuzzyPenalty == 0.0)
+                                val tier3Discount = when {
+                                    isFullSpanWholeWord -> if (extWeight < 100) -0.4 else 0.0
+                                    extWeight < 1_500 -> -1.5
+                                    else -> 0.0
+                                }
                                 val exactPhrase = allowPhraseCalibration && fuzzyPenalty == 0.0 && len >= 2
                                 val coherence = if (hasLm && fuzzyPenalty == 0.0 && len in 3..4) {
                                     PinyinCollocationLm.wordCoherenceBonus(extWord)
@@ -312,7 +343,8 @@ internal object PinyinLatticeDecoder {
                                 recordSpanWord(
                                     end,
                                     dw.word,
-                                    PinyinEngine.dictChunkScore(dw.weight, latticeFuzzyPenalty + splitSyllablePenalty + coherence, exactMultiSyllableBonus = dw.syllableCount >= 2)
+                                    PinyinEngine.dictChunkScore(dw.weight, latticeFuzzyPenalty + splitSyllablePenalty + coherence + carvedOPenalty, exactMultiSyllableBonus = dw.syllableCount >= 2),
+                                    isFuzzySingle = isFuzzySingle
                                 )
                             }
                     }
@@ -385,6 +417,7 @@ internal object PinyinLatticeDecoder {
                     val sorted = wordScores.entries
                         .sortedByDescending { it.value }
                         .take(LATTICE_MAX_SPAN_CANDS)
+                    val fuzzySet = perEndFuzzySingle[end]
                     for (entry in sorted) {
                         val w = entry.key
                         cands.add(
@@ -393,7 +426,8 @@ internal object PinyinLatticeDecoder {
                                 word = w,
                                 score = entry.value,
                                 wordId = PinyinBigramIndex.resolveWordId(w),
-                                lastCharId = PinyinBigramIndex.resolveLastCharId(w)
+                                lastCharId = PinyinBigramIndex.resolveLastCharId(w),
+                                isFuzzySingleChar = fuzzySet != null && w in fuzzySet
                             )
                         )
                     }
@@ -531,13 +565,20 @@ internal object PinyinLatticeDecoder {
                     } else {
                         bgBonus
                     }
+                    // Penalize an uncollocated fuzzy single-char edge (e.g. `团圆` + fuzzy `真`) when
+                    // neither Bigram nor CKLM supports it, leaving collocated fuzzy phrases untouched.
+                    val uncollocatedFuzzyPenalty = if (edge.isFuzzySingleChar && (hasLm || hasBigram) && totalLmBonus <= 0.0) {
+                        UNCOLLOCATED_FUZZY_SINGLE_CHAR_PENALTY
+                    } else {
+                        0.0
+                    }
                     nextList.add(
                         BeamState(
                             text = state.text + edge.word,
                             lastWord = edge.word,
                             lastWordId = edge.wordId,
                             lastCharId = edge.lastCharId,
-                            score = state.score + edge.score + totalLmBonus
+                            score = state.score + edge.score + totalLmBonus + uncollocatedFuzzyPenalty
                         )
                     )
                     if (nextList.size > beamWidth * 4) {
@@ -559,6 +600,12 @@ internal object PinyinLatticeDecoder {
                 if (results.size >= maxResults) break
             }
         }
-        return results
+        val isNoisyInvalidInput = primaryInvalidCount > 0 &&
+            !hasIncompleteTrailingPrefix &&
+            !PinyinSegmenter.isValidMixedSegmentation(primarySeg)
+        return PinyinCandidatePruner.pruneLatticeSentences(
+            results = results,
+            isMutatedOrInvalid = !allowPhraseCalibration || isNoisyInvalidInput
+        )
     }
 }

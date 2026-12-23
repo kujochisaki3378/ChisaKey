@@ -4,6 +4,7 @@ import android.graphics.Rect
 import com.padkeyext.data.input.KeyHitBounds
 import com.padkeyext.data.prefs.ChineseKeyLayout
 import com.padkeyext.data.prefs.InputLanguage
+import com.padkeyext.data.prefs.SoftLetterLongPressMode
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.unit.Dp
 
@@ -110,8 +111,7 @@ internal data class SoftAbcLayoutConfig(
     val compact: Boolean,
     val isCompactPhone: Boolean,
     val enableFlick: Boolean,
-    val enableLongPress: Boolean,
-    val longPressUppercase: Boolean,
+    val letterLongPressMode: SoftLetterLongPressMode,
     val showNumberRow: Boolean,
     val customFlickMap: Map<String, String>,
     val bottomRowOrder: List<String>,
@@ -153,8 +153,7 @@ internal data class SoftAbcSplitConfig(
     val keyHeight: Dp,
     val keyGap: Dp,
     val enableFlick: Boolean,
-    val enableLongPress: Boolean,
-    val longPressUppercase: Boolean,
+    val letterLongPressMode: SoftLetterLongPressMode,
     val customFlickMap: Map<String, String>,
     val leftSpaceIsSelectRole: Boolean,
     val rightSpaceIsSelectRole: Boolean,

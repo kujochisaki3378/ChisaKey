@@ -12,7 +12,14 @@ ChisaKey Third-Party Data & Attribution Notices
      dictionary & grammar data (tone-normalized and packed into ChisaKey's
      read-only memory-mapped binary format).
 
-2. On-Demand User-Selected Extension Dictionaries
+2. SymSpell English Bigram Frequency Dictionary (`wolfgarbe/SymSpell`)
+   - Source: https://github.com/wolfgarbe/SymSpell
+     (`SymSpell/frequency_bigramdictionary_en_243_342.txt`)
+   - License: MIT License
+   - Usage: Filtered against ChisaKey's English vocabulary and packed into
+     `app/src/main/assets/english_bigram.bin` for offline English next-word prediction.
+
+3. On-Demand User-Selected Extension Dictionaries
    - Optional extension packs downloadable inside ChisaKey Settings are fetched
      directly at runtime from their respective upstream open repositories
      (Wanxiang, Rime-Frost, Rime-Ice, zhwiki, Moegirlpedia) under their own

@@ -152,6 +152,9 @@ object PinyinBigramIndex {
 
     fun isLoaded(): Boolean = mapped != null
 
+    /** Zero-GC O(1) dictionary membership probe over the mmap bigram vocabulary (used for BMM swipe-delete). */
+    fun containsWord(word: String): Boolean = resolveWordId(word) >= 0
+
     suspend fun ensureLoaded(context: Context) {
         if (mapped != null) return
         withContext(Dispatchers.IO) {
