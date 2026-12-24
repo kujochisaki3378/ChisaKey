@@ -56,7 +56,7 @@ _uiState: MutableStateFlow<ImeUiState>
 
 ## 3. 模块化红线（由自动化契约测试守卫）
 
-自动化测试文件：[SettingsAndArchitectureContractTest.kt](file:///C:/Users/kaoruko/.gemini/antigravity/scratch/PadKeyExt/app/src/test/java/com/padkeyext/data/prefs/SettingsAndArchitectureContractTest.kt)
+自动化测试文件：[SettingsAndArchitectureContractTest.kt](../app/src/test/java/com/padkeyext/data/prefs/SettingsAndArchitectureContractTest.kt)
 
 1. **窄 Slice 订阅红线**：`ime/` 与 `ui/overlay/` 中禁止直接调用 `AppPrefs.settings.collectAsState()` 或 `AppPrefs.keyTouchOffsetJsonFlow.collectAsState()`。
    - 软键盘需要新配置 → 加进 `SoftKeyboardSettingsSlice`

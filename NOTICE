@@ -7,7 +7,7 @@ ChisaKey Third-Party Data & Attribution Notices
      https://creativecommons.org/licenses/by/4.0/
    - Usage: Base simplified Chinese lexicon (`pinyin_dict.bin`, `CKPD v4`),
      derived statistical bigram transitions (`pinyin_bigram.bin`, `CKBG v1`),
-     and distilled collocation language model (`pinyin_lm.bin`, `CKLM v2`,
+     and distilled collocation language model (`pinyin_lm.bin`, `CKBF v1`,
      from `wanxiang-lts-zh-hans.gram`) are compiled from Wanxiang Pinyin open
      dictionary & grammar data (tone-normalized and packed into ChisaKey's
      read-only memory-mapped binary format).

@@ -9,6 +9,7 @@ app/build/
 .idea/
 *.iml
 local.properties
+LOCAL_DEV.md
 captures/
 
 # Signing keys & release binaries (NEVER commit to Git!)
