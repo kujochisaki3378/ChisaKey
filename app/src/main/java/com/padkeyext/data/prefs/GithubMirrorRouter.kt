@@ -84,6 +84,34 @@ object GithubMirrorRouter {
         File(File(context.applicationContext.filesDir, DIR_NAME), CUSTOM_MIRROR_FILE)
 
     /**
+     * Builds ordered proxy-free candidates for a time-sensitive manifest (such as
+     * `docs/latest_version.json`) where jsDelivr's `@main` branch-ref cache (up to 12h) would delay
+     * update notifications. Prioritizes real-time proxy-free raw mirrors first, then jsDelivr
+     * `@latest` (which resolves the latest SemVer Git tag immediately).
+     */
+    fun buildFreshManifestCandidates(
+        owner: String,
+        repo: String,
+        branch: String,
+        path: String
+    ): List<String> {
+        val cleanPath = path.trimStart('/')
+        val rawUrl = "$RAW_GITHUB_PREFIX$owner/$repo/$branch/$cleanPath"
+        val out = ArrayList<String>(8)
+        val custom = customMirrorPrefix
+        if (custom.isNotEmpty()) {
+            out.add("$custom$rawUrl")
+        }
+        out.add("https://gh-proxy.org/$rawUrl")
+        out.add("https://edgeone.gh-proxy.org/$rawUrl")
+        for (host in JSDELIVR_HOSTS) {
+            out.add("$host/gh/$owner/$repo@latest/$cleanPath")
+        }
+        out.add(rawUrl)
+        return out.distinct()
+    }
+
+    /**
      * Builds ordered proxy-free candidates for a file hosted in a GitHub repository.
      */
     fun buildRawFileCandidates(

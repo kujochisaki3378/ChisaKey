@@ -89,12 +89,20 @@ class SymbolPacksAndMirrorRouterTest {
     @Test
     fun githubMirrorRouterUsesVerifiedProxyFreeMirrorsAndSupportsCustomPrefix() {
         val rawCandidates = GithubMirrorRouter.buildRawFileCandidates(
-            "kujochisaki3378", "ChisaKey", "main", "docs/latest_version.json"
+            "kujochisaki3378", "ChisaKey", "main", "packs/symbols/emoji_flags.tsv"
         )
         assertTrue(rawCandidates.first().startsWith("https://gcore.jsdelivr.net/gh/kujochisaki3378/ChisaKey@main/"))
         assertTrue(rawCandidates.any { it.startsWith("https://cdn.jsdelivr.net/gh/") })
         assertTrue(rawCandidates.any { it.startsWith("https://fastly.jsdelivr.net/gh/") })
         assertFalse("Dead mirror ghfast.top must not be included", rawCandidates.any { it.contains("ghfast.top") })
+
+        val manifestCandidates = GithubMirrorRouter.buildFreshManifestCandidates(
+            "kujochisaki3378", "ChisaKey", "main", "docs/latest_version.json"
+        )
+        assertTrue(manifestCandidates[0].startsWith("https://gh-proxy.org/https://raw.githubusercontent.com/"))
+        assertTrue(manifestCandidates[1].startsWith("https://edgeone.gh-proxy.org/https://raw.githubusercontent.com/"))
+        assertTrue(manifestCandidates.any { it.contains(".jsdelivr.net/gh/kujochisaki3378/ChisaKey@latest/") })
+        assertFalse("Update manifest must not use stale jsDelivr @main", manifestCandidates.any { it.contains(".jsdelivr.net/gh/kujochisaki3378/ChisaKey@main/") })
 
         val relUrl = "https://github.com/kujochisaki3378/ChisaKey/releases/download/models-v1/chisakey-lm-wanxiang-60m.ckbf"
         val relCandidates = GithubMirrorRouter.buildReleaseCandidates(relUrl)

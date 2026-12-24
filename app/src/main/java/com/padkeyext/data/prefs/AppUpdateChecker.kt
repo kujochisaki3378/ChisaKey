@@ -43,8 +43,8 @@ object AppUpdateChecker {
             runCatching {
                 var lastErr: Throwable? = null
 
-                // Tier 1: proxy-free static manifest on jsDelivr / domestic mirrors
-                val manifestCandidates = GithubMirrorRouter.buildRawFileCandidates(
+                // Tier 1: real-time proxy-free mirrors + jsDelivr @latest (avoids @main branch cache)
+                val manifestCandidates = GithubMirrorRouter.buildFreshManifestCandidates(
                     owner = REPO_OWNER,
                     repo = REPO_NAME,
                     branch = "main",
