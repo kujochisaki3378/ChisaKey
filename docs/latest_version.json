@@ -1,0 +1,9 @@
+{
+  "version": "1.8.0",
+  "tag": "v1.8.0",
+  "title": "ChisaKey v1.8.0",
+  "notes": "词库架构全面升级（CKLM v2 + 45 万全量词库）、符号分组与 V 模式统一重构、26/18/14/9 键及双拼输入体验优化。",
+  "apk_name": "ChisaKey-v1.8.0-release.apk",
+  "apk_url": "https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.0/ChisaKey-v1.8.0-release.apk",
+  "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.0"
+}
