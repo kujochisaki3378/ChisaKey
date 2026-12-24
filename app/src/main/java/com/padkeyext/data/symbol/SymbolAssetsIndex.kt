@@ -31,6 +31,18 @@ object SymbolAssetsIndex {
     private var kaomojiLoaded = false
 
     @Volatile
+    private var baseEmojiEntries: List<SymbolEntry> = emptyList()
+
+    @Volatile
+    private var baseKaomojiEntries: List<SymbolEntry> = emptyList()
+
+    @Volatile
+    private var extEmojiEntries: List<SymbolEntry> = emptyList()
+
+    @Volatile
+    private var extKaomojiEntries: List<SymbolEntry> = emptyList()
+
+    @Volatile
     var emojiEntries: List<SymbolEntry> = emptyList()
         private set
 
@@ -110,6 +122,49 @@ object SymbolAssetsIndex {
         }
     }
 
+    fun setExternalPackEntries(extraEmojis: List<SymbolEntry>, extraKaomojis: List<SymbolEntry>) {
+        synchronized(loadLock) {
+            extEmojiEntries = extraEmojis
+            extKaomojiEntries = extraKaomojis
+            rebuildCombinedEntriesLocked()
+        }
+    }
+
+    private fun rebuildCombinedEntriesLocked() {
+        val mergedEmoji = ArrayList<SymbolEntry>(baseEmojiEntries.size + extEmojiEntries.size)
+        val emojiIdxBySym = HashMap<String, Int>(baseEmojiEntries.size + extEmojiEntries.size + 16)
+        for (e in baseEmojiEntries) {
+            emojiIdxBySym[e.symbol] = mergedEmoji.size
+            mergedEmoji.add(e)
+        }
+        for (ext in extEmojiEntries) {
+            val existingIdx = emojiIdxBySym[ext.symbol]
+            if (existingIdx != null) {
+                val base = mergedEmoji[existingIdx]
+                val combinedAliases = (base.aliases + ext.aliases).distinct()
+                mergedEmoji[existingIdx] = base.copy(aliases = combinedAliases)
+            } else {
+                emojiIdxBySym[ext.symbol] = mergedEmoji.size
+                mergedEmoji.add(ext)
+            }
+        }
+        emojiEntries = mergedEmoji
+        _emojiCount.value = mergedEmoji.size
+
+        val mergedKaomoji = ArrayList<SymbolEntry>(baseKaomojiEntries.size + extKaomojiEntries.size)
+        val seenK = HashSet<String>(baseKaomojiEntries.size + extKaomojiEntries.size + 16)
+        for (k in baseKaomojiEntries) {
+            if (seenK.add(k.symbol)) mergedKaomoji.add(k)
+        }
+        for (k in extKaomojiEntries) {
+            if (seenK.add(k.symbol)) mergedKaomoji.add(k)
+        }
+        kaomojiEntries = mergedKaomoji
+        _kaomojiCount.value = mergedKaomoji.size
+
+        rebuildLookupMaps()
+    }
+
     private fun loadEmojiFromStream(raw: InputStream): Int {
         val list = ArrayList<SymbolEntry>(1700)
         GZIPInputStream(raw).use { gz ->
@@ -142,10 +197,10 @@ object SymbolAssetsIndex {
                 }
             }
         }
-        emojiEntries = list
+        baseEmojiEntries = list
         emojiLoaded = true
-        rebuildLookupMaps()
-        return list.size
+        rebuildCombinedEntriesLocked()
+        return emojiEntries.size
     }
 
     private fun loadKaomojiFromStream(raw: InputStream): Int {
@@ -178,10 +233,10 @@ object SymbolAssetsIndex {
                 }
             }
         }
-        kaomojiEntries = list
+        baseKaomojiEntries = list
         kaomojiLoaded = true
-        rebuildLookupMaps()
-        return list.size
+        rebuildCombinedEntriesLocked()
+        return kaomojiEntries.size
     }
 
     private fun rebuildLookupMaps() {

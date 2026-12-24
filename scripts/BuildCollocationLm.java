@@ -7,45 +7,39 @@ import java.io.RandomAccessFile;
 import java.nio.ByteOrder;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
-import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 /**
- * Distills a zero-GC memory-mapped offline Collocation Language Model (`pinyin_lm.bin`, magic "CKLM" v2)
- * from CC-BY-4.0 `wanxiang-lts-zh-hans.gram` (`Rime::Grammar/1.0`, Darts-Clone DoubleArray Trie).
+ * Builds zero-GC O(1) 3-wise Binary Fuse 16 Static Retrieval Collocation Language Models (`CKBF` v1)
+ * from CC-BY-4.0 `wanxiang-lts-zh-hans.gram` (`Rime::Grammar/1.0`).
  *
- * CKLM v2 packs each entry into 4 bytes (non-negative signed int32):
- *   - bucket: 16-bit prefix `(h >>> 48) & 0xFFFF` (65,536 buckets, 256 KB table)
- *   - key24:  24-bit `(h >>> 24) & 0xFFFFFF` (40-bit effective hash with domain byte mixed in)
- *   - score7: 7-bit quantized score in `[1..127]`
- *   - packed: `(key24 << 7) | score7` (bit 31 always 0)
+ * Format (`CKBF` v1, 96-byte header + flat uint16 array):
+ *   - Each 16-bit slot packs an 11-bit fingerprint (0.0488% FPR) + 5-bit per-stratum score (31 levels).
+ *   - ~2.26 bytes/entry (2.8x smaller than Rime `.gram`, 1.8x denser than `CKLM v2`), O(1) 3-read XOR lookup.
+ *
+ * Presets:
+ *   - `builtin` (default): 10.38M entries (~22.38 MB, bundled in APK `app/src/main/assets/pinyin_lm.bin`)
+ *   - `60m`:               27.76M entries (~59.88 MB, optional download `chisakey-lm-wanxiang-60m.ckbf`)
+ *   - `full`:              60.23M entries (~130.00 MB, 100% lossless `chisakey-lm-wanxiang-full.ckbf`)
  *
  * Run with:
- *   java -Xmx4g -Xss16m "-Dfile.encoding=UTF-8" "-Dstdout.encoding=UTF-8" \
- *     scripts/BuildCollocationLm.java <input.gram> <output.bin>
+ *   java -Xmx5g -Xss16m scripts/BuildCollocationLm.java <input.gram> <output.bin> [builtin|60m|full]
  */
 public class BuildCollocationLm {
 
-    private static final int MAGIC_CKLM = 0x4D4C4B43; // "CKLM" LE
-    private static final int VERSION = 2;
-    private static final int HEADER_SIZE = 32;
-    private static final int BUCKET_COUNT = 65536;
-    private static final int BUCKET_TABLE_OFF = HEADER_SIZE;
-    private static final int ENTRIES_OFF = HEADER_SIZE + (BUCKET_COUNT + 1) * 4;
+    private static final int MAGIC_CKBF = 0x46424B43; // "CKBF" LE
+    private static final int VERSION = 1;
+    private static final int HEADER_SIZE = 96;
+    private static final int NUM_STRATA = 5; // 0:end*$, 1:len=2, 2:len=3, 3:len=4, 4:len=5
+    private static final String[] STRATA_NAMES = {"end*$", "len=2", "len=3", "len=4", "len=5"};
 
-    // Stratified caps -> ~5,798,961 entries (~22.37 MB uncompressed; len=5 dropped for max len=4)
-    private static final int CAP_END = 100_000;
-    private static final int CAP_LEN2 = 100_000;
-    private static final int CAP_LEN3 = 1_250_000;
-    private static final int CAP_LEN4 = 4_470_000;
-    private static final int NUM_STRATA = 4;
-
-    private static final int[] STRATA_CAPS = {CAP_END, CAP_LEN2, CAP_LEN3, CAP_LEN4};
-    private static final String[] STRATA_NAMES = {"end*$", "len=2", "len=3", "len=4"};
+    // Per-stratum quantization bounds (in score * 1000) -> 31 fine levels within each stratum's narrow band
+    private static final int[] STRATUM_MIN_X1000 = {10_500, 10_500, 13_000, 16_000, 22_333};
+    private static final int[] STRATUM_MAX_X1000 = {16_000, 11_700, 16_300, 19_000, 22_333};
 
     private static final class Stratum {
         long[] hashes;
-        int[] scores; // raw leaf value = score * 10000
+        int[] scores;
         int size = 0;
 
         Stratum(int initCap) {
@@ -65,26 +59,19 @@ public class BuildCollocationLm {
         }
     }
 
-    private static final int S_END = 0;
-
     private static final Stratum[] strata = {
-        new Stratum(16_384),
-        new Stratum(131_072),
+        new Stratum(8_192),
+        new Stratum(80_000),
         new Stratum(4_500_000),
-        new Stratum(4_000_000) // grows dynamically
+        new Stratum(8_000_000),
+        new Stratum(2_000_000)
     };
-
-    private static final long[] endSubCounts = new long[5]; // 1$, 2$, 3$, 4$
-    private static long totalLeaves = 0;
-    private static long skippedDecode = 0;
-    private static long skippedFilter = 0;
-    private static int maxObservedRawScore = 0;
-    private static int minObservedRawScore = Integer.MAX_VALUE;
 
     private static int[] da;
     private static int daSize;
     private static final byte[] pathBuf = new byte[128];
     private static final char[] charBuf = new char[64];
+    private static long totalLeaves = 0;
 
     private static boolean isBmpCjk(char ch) {
         return (ch >= 0x3400 && ch <= 0x9FFF) || (ch >= 0xF900 && ch <= 0xFAFF);
@@ -102,98 +89,54 @@ public class BuildCollocationLm {
         return h;
     }
 
-    private static long fnv1a64WithDomain(String s) {
-        int len = s.length();
-        boolean isEnd = len > 0 && s.charAt(len - 1) == '$';
-        long h = 0xCBF29CE484222325L;
-        for (int i = 0; i < len; i++) {
-            int c = s.charAt(i);
-            h = (h ^ (c & 0xFF)) * 1099511628211L;
-            h = (h ^ ((c >>> 8) & 0xFF)) * 1099511628211L;
-        }
-        int domain = (isEnd ? 64 : 0) | (len & 0x3F);
-        h = (h ^ domain) * 1099511628211L;
-        return h;
+    private static long mix64(long k) {
+        k = (k ^ (k >>> 33)) * 0xff51afd7ed558ccdL;
+        k = (k ^ (k >>> 33)) * 0xc4ceb9fe1a85ec53L;
+        return k ^ (k >>> 33);
+    }
+
+    private static int hashToH0(long hash, long sclLong) {
+        long hi = (hash >>> 32) * sclLong;
+        long lo = (hash & 0xFFFFFFFFL) * sclLong;
+        return (int) ((hi + (lo >>> 32)) >>> 32);
     }
 
     private static void handleLeaf(int depth, int rawScore) {
         totalLeaves++;
         if (depth <= 0 || rawScore <= 0) return;
-
         int cLen = 0;
         int i = 0;
         while (i < depth) {
             int b = pathBuf[i] & 0xFF;
             if (b < 0x80) {
-                if (cLen >= charBuf.length) {
-                    skippedDecode++;
-                    return;
-                }
+                if (cLen >= charBuf.length) return;
                 charBuf[cLen++] = (char) b;
                 i++;
             } else if (b <= 0xDF) {
-                if (i + 1 >= depth || cLen >= charBuf.length) {
-                    skippedDecode++;
-                    return;
-                }
+                if (i + 1 >= depth || cLen >= charBuf.length) return;
                 int b1 = pathBuf[i + 1] & 0xFF;
-                int cp = ((b - 0x40) << 8) | b1;
-                charBuf[cLen++] = (char) cp;
+                charBuf[cLen++] = (char) (((b - 0x40) << 8) | b1);
                 i += 2;
             } else if (b == 0xE1) {
-                if (i + 1 >= depth || cLen >= charBuf.length) {
-                    skippedDecode++;
-                    return;
-                }
+                if (i + 1 >= depth || cLen >= charBuf.length) return;
                 int b1 = pathBuf[i + 1] & 0xFF;
-                int cp = (b1 - 0x40) << 8;
-                charBuf[cLen++] = (char) cp;
+                charBuf[cLen++] = (char) ((b1 - 0x40) << 8);
                 i += 2;
             } else {
-                skippedDecode++;
                 return;
             }
         }
-
-        if (cLen < 2) {
-            skippedFilter++;
-            return;
-        }
-
+        if (cLen < 2) return;
         boolean isEnd = (charBuf[cLen - 1] == '$');
         if (isEnd) {
             int prefixLen = cLen - 1;
-            if (prefixLen < 1 || prefixLen > 4) {
-                skippedFilter++;
-                return;
-            }
-            for (int k = 0; k < prefixLen; k++) {
-                if (!isBmpCjk(charBuf[k])) {
-                    skippedFilter++;
-                    return;
-                }
-            }
-            endSubCounts[prefixLen]++;
-            if (rawScore > maxObservedRawScore) maxObservedRawScore = rawScore;
-            if (rawScore < minObservedRawScore) minObservedRawScore = rawScore;
-            long h = fnv1a64WithDomain(charBuf, cLen, true);
-            strata[S_END].add(h, rawScore);
+            if (prefixLen < 1 || prefixLen > 4) return;
+            for (int k = 0; k < prefixLen; k++) if (!isBmpCjk(charBuf[k])) return;
+            strata[0].add(fnv1a64WithDomain(charBuf, cLen, true), rawScore);
         } else {
-            if (cLen < 2 || cLen > 4) {
-                skippedFilter++;
-                return;
-            }
-            for (int k = 0; k < cLen; k++) {
-                if (!isBmpCjk(charBuf[k])) {
-                    skippedFilter++;
-                    return;
-                }
-            }
-            if (rawScore > maxObservedRawScore) maxObservedRawScore = rawScore;
-            if (rawScore < minObservedRawScore) minObservedRawScore = rawScore;
-            long h = fnv1a64WithDomain(charBuf, cLen, false);
-            int sIdx = cLen - 1; // 2->1, 3->2, 4->3
-            strata[sIdx].add(h, rawScore);
+            if (cLen < 2 || cLen > 5) return;
+            for (int k = 0; k < cLen; k++) if (!isBmpCjk(charBuf[k])) return;
+            strata[cLen - 1].add(fnv1a64WithDomain(charBuf, cLen, false), rawScore);
         }
     }
 
@@ -201,11 +144,8 @@ public class BuildCollocationLm {
         int u = da[nodePos];
         int offset = (u >>> 10) << ((u & 0x200) >>> 6);
         int base = nodePos ^ offset;
-        if (((u >>> 8) & 1) != 0) {
-            if (base >= 0 && base < daSize) {
-                int leafVal = da[base] & 0x7FFFFFFF;
-                handleLeaf(depth, leafVal);
-            }
+        if (((u >>> 8) & 1) != 0 && base >= 0 && base < daSize) {
+            handleLeaf(depth, da[base] & 0x7FFFFFFF);
         }
         if (depth >= pathBuf.length) return;
         for (int b = 1; b < 256; b++) {
@@ -218,21 +158,33 @@ public class BuildCollocationLm {
     }
 
     private static int findThresholdRawScore(Stratum s, int cap) {
+        if (cap <= 0) return Integer.MAX_VALUE;
         if (s.size <= cap) return 0;
         int maxVal = 0;
-        for (int i = 0; i < s.size; i++) {
-            if (s.scores[i] > maxVal) maxVal = s.scores[i];
-        }
+        for (int i = 0; i < s.size; i++) if (s.scores[i] > maxVal) maxVal = s.scores[i];
         int[] hist = new int[maxVal + 1];
-        for (int i = 0; i < s.size; i++) {
-            hist[s.scores[i]]++;
-        }
+        for (int i = 0; i < s.size; i++) hist[s.scores[i]]++;
         int cum = 0;
         for (int v = maxVal; v >= 0; v--) {
             cum += hist[v];
             if (cum >= cap) return v;
         }
         return 0;
+    }
+
+    private static int quantizeScore5(int stratum, int rawScore) {
+        int minX = STRATUM_MIN_X1000[stratum];
+        int maxX = STRATUM_MAX_X1000[stratum];
+        if (maxX <= minX) return 1;
+        double sc = rawScore / 10000.0;
+        double qMin = minX / 1000.0;
+        double qMax = maxX / 1000.0;
+        if (sc < qMin) sc = qMin;
+        else if (sc > qMax) sc = qMax;
+        int s5 = (int) Math.round(1.0 + ((sc - qMin) / (qMax - qMin)) * 30.0);
+        if (s5 < 1) s5 = 1;
+        else if (s5 > 31) s5 = 31;
+        return s5;
     }
 
     private static void writeLeInt(DataOutputStream dos, int v) throws IOException {
@@ -242,240 +194,250 @@ public class BuildCollocationLm {
         dos.writeByte((v >>> 24) & 0xFF);
     }
 
-    private static void verifyOutput(File outFile) throws IOException {
-        String[] probes = {
-            "海淀区", "海淀去",
-            "前门大街", "前门大姐",
-            "分级分类", "分机分类",
-            "一道风景", "一到风景",
-            "一部浪漫", "一步浪漫",
-            "追逐繁星", "追逐反省",
-            "该片被", "钙片被",
-            "一位女", "以为女",
-            "收门票", "手门票",
-            "我爱北京",
-            "四十好几", "票价不一",
-            "好看的", "好看得",
-            "的$", "得$", "了$", "啊$", "吗$", "呢$", "吧$"
-        };
-        try (RandomAccessFile raf = new RandomAccessFile(outFile, "r")) {
-            MappedByteBuffer mb = raf.getChannel().map(FileChannel.MapMode.READ_ONLY, 0, outFile.length());
-            mb.order(ByteOrder.LITTLE_ENDIAN);
-            int magic = mb.getInt(0);
-            int ver = mb.getInt(4);
-            int count = mb.getInt(8);
-            double minSc = mb.getInt(12) / 1000.0;
-            double maxSc = mb.getInt(16) / 1000.0;
-            int bOff = mb.getInt(20);
-            int eOff = mb.getInt(24);
-            System.out.printf("%nVerify CKLM v2: magic=0x%08X ver=%d count=%d range=[%.3f, %.3f] size=%.2f MB%n",
-                magic, ver, count, minSc, maxSc, outFile.length() / 1048576.0);
-            for (String p : probes) {
-                long h = fnv1a64WithDomain(p);
-                int bucket = (int) ((h >>> 48) & 0xFFFFL);
-                int targetKey = (int) ((h >>> 24) & 0xFFFFFFL);
-                int lo = mb.getInt(bOff + bucket * 4);
-                int hi = mb.getInt(bOff + (bucket + 1) * 4) - 1;
-                String found = "None";
-                while (lo <= hi) {
-                    int mid = (lo + hi) >>> 1;
-                    int val32 = mb.getInt(eOff + mid * 4);
-                    int midKey = val32 >>> 7;
-                    if (midKey < targetKey) {
-                        lo = mid + 1;
-                    } else if (midKey > targetKey) {
-                        hi = mid - 1;
-                    } else {
-                        int s7 = val32 & 0x7F;
-                        double sc = minSc + ((s7 - 1) / 126.0) * (maxSc - minSc);
-                        found = String.format("%.4f (q=%d)", sc, s7);
-                        break;
-                    }
-                }
-                System.out.printf("  %-8s -> %s%n", p, found);
-            }
-        }
+    private static void writeLeLong(DataOutputStream dos, long v) throws IOException {
+        writeLeInt(dos, (int) v);
+        writeLeInt(dos, (int) (v >>> 32));
     }
 
     public static void main(String[] args) throws Exception {
         if (args.length < 2) {
-            System.err.println("Usage: BuildCollocationLm <input.gram> <output.bin>");
+            System.err.println("Usage: BuildCollocationLm <input.gram> <output.bin> [builtin|60m|full]");
             System.exit(1);
         }
         File inFile = new File(args[0]);
         File outFile = new File(args[1]);
+        String preset = args.length >= 3 ? args[2].toLowerCase() : "builtin";
+        int capLen3;
+        int capLen4;
+        int capLen5;
+        switch (preset) {
+            case "builtin":
+                capLen3 = 2_400_000;
+                capLen4 = 7_900_000;
+                capLen5 = 0;
+                break;
+            case "60m":
+                capLen3 = 10_000_000;
+                capLen4 = 23_400_000;
+                capLen5 = 0;
+                break;
+            case "full":
+                capLen3 = 10_000_000;
+                capLen4 = 99_999_999;
+                capLen5 = 99_999_999;
+                break;
+            default:
+                throw new IllegalArgumentException("Unknown preset: " + preset + " (expected builtin|60m|full)");
+        }
+        int[] caps = {100_000, 200_000, capLen3, capLen4, capLen5};
+        int maxWinLen = capLen5 > 0 ? 5 : 4;
+
         long t0 = System.currentTimeMillis();
-
         try (RandomAccessFile raf = new RandomAccessFile(inFile, "r")) {
-            long fileLen = raf.length();
-            MappedByteBuffer mb = raf.getChannel().map(FileChannel.MapMode.READ_ONLY, 0, fileLen);
+            MappedByteBuffer mb = raf.getChannel().map(FileChannel.MapMode.READ_ONLY, 0, raf.length());
             mb.order(ByteOrder.LITTLE_ENDIAN);
-
-            byte[] fmtBytes = new byte[32];
-            mb.get(0, fmtBytes);
-            String fmt = new String(fmtBytes, StandardCharsets.US_ASCII);
-            if (!fmt.startsWith("Rime::Grammar/1.0")) {
-                throw new IllegalStateException("Unexpected format header: " + fmt);
-            }
-            int checksum = mb.getInt(32);
             daSize = mb.getInt(36);
-            int relOff = mb.getInt(40);
-            int daStart = 40 + relOff;
-            long expectedEnd = (long) daStart + (long) daSize * 4L;
-            System.out.printf("Loaded header: checksum=0x%08X daSize=%d relOff=%d daStart=%d diff=%d%n",
-                checksum, daSize, relOff, daStart, fileLen - expectedEnd);
-            if (fileLen != expectedEnd) {
-                throw new IllegalStateException("File length mismatch: diff=" + (fileLen - expectedEnd));
-            }
-
+            int daStart = 40 + mb.getInt(40);
             da = new int[daSize];
             mb.position(daStart);
             mb.asIntBuffer().get(da);
         }
-        System.out.printf("Read DoubleArray in %.2fs%n", (System.currentTimeMillis() - t0) / 1000.0);
-
-        long t1 = System.currentTimeMillis();
         dfs(0, 0);
         da = null;
-        System.out.printf("Traversed trie in %.2fs: totalLeaves=%d skippedDecode=%d skippedFilter=%d rawScore=[%d, %d]%n",
-            (System.currentTimeMillis() - t1) / 1000.0,
-            totalLeaves, skippedDecode, skippedFilter, minObservedRawScore, maxObservedRawScore);
-        System.out.printf("Sentence-end subcounts: 1$=%d 2$=%d 3$=%d 4$=%d%n",
-            endSubCounts[1], endSubCounts[2], endSubCounts[3], endSubCounts[4]);
+        System.out.printf("Traversed %d leaves in %.2fs (preset=%s)%n",
+            totalLeaves, (System.currentTimeMillis() - t0) / 1000.0, preset);
 
         int[] thresholds = new int[NUM_STRATA];
         int totalCap = 0;
         for (int s = 0; s < NUM_STRATA; s++) {
-            thresholds[s] = findThresholdRawScore(strata[s], STRATA_CAPS[s]);
-            int keepEst = Math.min(strata[s].size, STRATA_CAPS[s]);
-            totalCap += keepEst;
-            System.out.printf("Stratum %-5s: total=%d cap=%d thresholdScore=%.4f%n",
-                STRATA_NAMES[s], strata[s].size, STRATA_CAPS[s], thresholds[s] / 10000.0);
+            thresholds[s] = findThresholdRawScore(strata[s], caps[s]);
+            int keep = Math.min(strata[s].size, caps[s]);
+            totalCap += keep;
+            System.out.printf("  %-5s: total=%d keep=%d th=%.4f%n",
+                STRATA_NAMES[s], strata[s].size, keep, thresholds[s] == Integer.MAX_VALUE ? 99.0 : thresholds[s] / 10000.0);
         }
 
-        long[] selHash = new long[totalCap];
-        int[] selScore = new int[totalCap];
-        int[] bucketCounts = new int[BUCKET_COUNT];
-        int selCount = 0;
-        int minKeptRaw = Integer.MAX_VALUE;
-        int maxKeptRaw = 0;
-
+        long[] keys = new long[totalCap];
+        byte[] s5Arr = new byte[totalCap];
+        int n = 0;
         for (int s = 0; s < NUM_STRATA; s++) {
             Stratum st = strata[s];
-            int cap = STRATA_CAPS[s];
+            int cap = caps[s];
             int th = thresholds[s];
+            if (cap <= 0) {
+                strata[s] = null;
+                continue;
+            }
             int added = 0;
             for (int i = 0; i < st.size; i++) {
-                int sc = st.scores[i];
-                if (sc > th) {
-                    long h = st.hashes[i];
-                    selHash[selCount] = h;
-                    selScore[selCount] = sc;
-                    bucketCounts[(int) ((h >>> 48) & 0xFFFFL)]++;
-                    if (sc < minKeptRaw) minKeptRaw = sc;
-                    if (sc > maxKeptRaw) maxKeptRaw = sc;
-                    selCount++;
+                if (st.scores[i] > th) {
+                    keys[n] = st.hashes[i];
+                    s5Arr[n] = (byte) quantizeScore5(s, st.scores[i]);
+                    n++;
                     added++;
                 }
             }
             if (added < cap) {
                 for (int i = 0; i < st.size && added < cap; i++) {
-                    int sc = st.scores[i];
-                    if (sc == th) {
-                        long h = st.hashes[i];
-                        selHash[selCount] = h;
-                        selScore[selCount] = sc;
-                        bucketCounts[(int) ((h >>> 48) & 0xFFFFL)]++;
-                        if (sc < minKeptRaw) minKeptRaw = sc;
-                        if (sc > maxKeptRaw) maxKeptRaw = sc;
-                        selCount++;
+                    if (st.scores[i] == th) {
+                        keys[n] = st.hashes[i];
+                        s5Arr[n] = (byte) quantizeScore5(s, st.scores[i]);
+                        n++;
                         added++;
                     }
                 }
             }
-            System.out.printf("  Selected %-5s: %d%n", STRATA_NAMES[s], added);
             strata[s] = null;
         }
 
-        // Clamp quantization range to [10.0, 21.0] (covers 99.9% of real collocations) for 2x finer 7-bit step (~0.0873 vs ~0.1724)
-        int minScoreX1000 = 10_000;
-        int maxScoreX1000 = 21_000;
-        double qMin = minScoreX1000 / 1000.0;
-        double qMax = maxScoreX1000 / 1000.0;
-        double qSpan = Math.max(qMax - qMin, 1e-6);
+        int arity = 3;
+        int segmentLength = 1 << (int) Math.floor(Math.log(Math.max(n, 2)) / Math.log(3.33) + 2.25);
+        if (segmentLength > 262144) segmentLength = 262144;
+        int segmentLengthMask = segmentLength - 1;
+        double sizeFactor = Math.max(1.13, 0.875 + 0.25 * Math.max(1.0, Math.log(1_000_000.0) / Math.log(Math.max(n, 2))));
+        int capacity = (int) Math.round(n * sizeFactor);
+        int initSegmentCount = (capacity + segmentLength - 1) / segmentLength - (arity - 1);
+        if (initSegmentCount < 1) initSegmentCount = 1;
+        int arrayLength = (initSegmentCount + arity - 1) * segmentLength;
+        int segmentCount = (arrayLength + segmentLength - 1) / segmentLength;
+        if (segmentCount <= arity - 1) segmentCount = 1;
+        else segmentCount -= (arity - 1);
+        arrayLength = (segmentCount + arity - 1) * segmentLength;
+        int segmentCountLength = segmentCount * segmentLength;
+        long sclLong = segmentCountLength;
 
-        int[] bucketOffsets = new int[BUCKET_COUNT + 1];
-        for (int b = 0; b < BUCKET_COUNT; b++) {
-            bucketOffsets[b + 1] = bucketOffsets[b] + bucketCounts[b];
-        }
-        int[] writePos = Arrays.copyOf(bucketOffsets, BUCKET_COUNT);
-        int[] packed = new int[selCount];
+        byte[] t2count = new byte[arrayLength];
+        long[] t2hash = new long[arrayLength];
+        short[] t2val = new short[arrayLength];
+        int[] alone = new int[arrayLength];
+        long[] reverseOrder = new long[n + 1];
+        short[] reverseVal = new short[n + 1];
+        byte[] reverseH = new byte[n];
 
-        for (int i = 0; i < selCount; i++) {
-            long h = selHash[i];
-            int b = (int) ((h >>> 48) & 0xFFFFL);
-            int key24 = (int) ((h >>> 24) & 0xFFFFFFL);
-            double sc = selScore[i] / 10000.0;
-            if (sc < qMin) sc = qMin;
-            if (sc > qMax) sc = qMax;
-            int score7 = (int) Math.round(1.0 + ((sc - qMin) / qSpan) * 126.0);
-            if (score7 < 1) score7 = 1;
-            if (score7 > 127) score7 = 127;
-            // Bit 31 is always 0 -> signed sort orders by key24 ASC, score7 ASC
-            packed[writePos[b]++] = (key24 << 7) | (score7 & 0x7F);
-        }
+        long seed = 0x726b2b9d438b9d4dL;
+        boolean peeled = false;
+        for (int attempt = 0; attempt < 32; attempt++) {
+            Arrays.fill(t2count, (byte) 0);
+            Arrays.fill(t2hash, 0L);
+            Arrays.fill(t2val, (short) 0);
 
-        // Free temporary selection buffers
-        selHash = null;
-        selScore = null;
+            boolean overflow = false;
+            for (int i = 0; i < n; i++) {
+                long hash = mix64(keys[i] + seed);
+                int h0 = hashToH0(hash, sclLong);
+                int h1 = (h0 + segmentLength) ^ ((int) (hash >>> 18) & segmentLengthMask);
+                int h2 = (h0 + segmentLength * 2) ^ ((int) hash & segmentLengthMask);
+                int fp11 = (int) (mix64(hash) >>> 53);
+                short payload = (short) ((fp11 << 5) | (s5Arr[i] & 0x1F));
 
-        // Sort each bucket and deduplicate any identical key24 (keep highest score7)
-        int[] finalBucketOffsets = new int[BUCKET_COUNT + 1];
-        int outPos = 0;
-        int dedupCount = 0;
-        for (int b = 0; b < BUCKET_COUNT; b++) {
-            finalBucketOffsets[b] = outPos;
-            int start = bucketOffsets[b];
-            int end = bucketOffsets[b + 1];
-            if (end > start) {
-                if (end - start > 1) {
-                    Arrays.sort(packed, start, end);
-                }
-                for (int i = start; i < end; i++) {
-                    int cur = packed[i];
-                    if (i + 1 < end && (packed[i + 1] >>> 7) == (cur >>> 7)) {
-                        dedupCount++;
-                        continue; // next element shares key24 and has >= score7
+                t2hash[h0] ^= hash; t2val[h0] ^= payload;
+                if (++t2count[h0] == 0) { overflow = true; break; }
+                t2hash[h1] ^= hash; t2val[h1] ^= payload;
+                if (++t2count[h1] == 0) { overflow = true; break; }
+                t2hash[h2] ^= hash; t2val[h2] ^= payload;
+                if (++t2count[h2] == 0) { overflow = true; break; }
+            }
+            if (overflow) {
+                seed = mix64(seed + attempt + 1);
+                continue;
+            }
+
+            int qSize = 0;
+            for (int i = 0; i < arrayLength; i++) {
+                if (t2count[i] == 1) alone[qSize++] = i;
+            }
+
+            int stackSize = 0;
+            while (qSize > 0) {
+                int index = alone[--qSize];
+                if (t2count[index] == 1) {
+                    long hash = t2hash[index];
+                    short payload = t2val[index];
+                    int h0 = hashToH0(hash, sclLong);
+                    int h1 = (h0 + segmentLength) ^ ((int) (hash >>> 18) & segmentLengthMask);
+                    int h2 = (h0 + segmentLength * 2) ^ ((int) hash & segmentLengthMask);
+                    byte found;
+                    if (index == h0) {
+                        found = 0;
+                        t2hash[h1] ^= hash; t2val[h1] ^= payload; if (--t2count[h1] == 1) alone[qSize++] = h1;
+                        t2hash[h2] ^= hash; t2val[h2] ^= payload; if (--t2count[h2] == 1) alone[qSize++] = h2;
+                    } else if (index == h1) {
+                        found = 1;
+                        t2hash[h0] ^= hash; t2val[h0] ^= payload; if (--t2count[h0] == 1) alone[qSize++] = h0;
+                        t2hash[h2] ^= hash; t2val[h2] ^= payload; if (--t2count[h2] == 1) alone[qSize++] = h2;
+                    } else {
+                        found = 2;
+                        t2hash[h0] ^= hash; t2val[h0] ^= payload; if (--t2count[h0] == 1) alone[qSize++] = h0;
+                        t2hash[h1] ^= hash; t2val[h1] ^= payload; if (--t2count[h1] == 1) alone[qSize++] = h1;
                     }
-                    packed[outPos++] = cur;
+                    t2count[index] = 0;
+                    reverseOrder[stackSize] = hash;
+                    reverseVal[stackSize] = payload;
+                    reverseH[stackSize] = found;
+                    stackSize++;
                 }
             }
+            if (stackSize == n) {
+                peeled = true;
+                break;
+            }
+            seed = mix64(seed + attempt + 1);
         }
-        finalBucketOffsets[BUCKET_COUNT] = outPos;
-        int finalCount = outPos;
+        if (!peeled) throw new IllegalStateException("Binary Fuse peeling failed after 32 attempts");
+
+        t2count = null; t2hash = null; t2val = null; alone = null;
+
+        short[] fingerprints = new short[arrayLength];
+        for (int i = n - 1; i >= 0; i--) {
+            long hash = reverseOrder[i];
+            short payload = reverseVal[i];
+            byte found = reverseH[i];
+            int h0 = hashToH0(hash, sclLong);
+            int h1 = (h0 + segmentLength) ^ ((int) (hash >>> 18) & segmentLengthMask);
+            int h2 = (h0 + segmentLength * 2) ^ ((int) hash & segmentLengthMask);
+            if (found == 0) fingerprints[h0] = (short) (payload ^ fingerprints[h1] ^ fingerprints[h2]);
+            else if (found == 1) fingerprints[h1] = (short) (payload ^ fingerprints[h0] ^ fingerprints[h2]);
+            else fingerprints[h2] = (short) (payload ^ fingerprints[h0] ^ fingerprints[h1]);
+        }
+
+        for (int i = 0; i < n; i++) {
+            long hash = mix64(keys[i] + seed);
+            int h0 = hashToH0(hash, sclLong);
+            int h1 = (h0 + segmentLength) ^ ((int) (hash >>> 18) & segmentLengthMask);
+            int h2 = (h0 + segmentLength * 2) ^ ((int) hash & segmentLengthMask);
+            int v = (fingerprints[h0] ^ fingerprints[h1] ^ fingerprints[h2]) & 0xFFFF;
+            int expectedFp = (int) (mix64(hash) >>> 53);
+            if ((v >>> 5) != expectedFp || (v & 0x1F) != (s5Arr[i] & 0x1F)) {
+                throw new IllegalStateException("Self-verification failed at i=" + i);
+            }
+        }
 
         outFile.getParentFile().mkdirs();
         try (DataOutputStream dos = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(outFile), 1 << 20))) {
-            writeLeInt(dos, MAGIC_CKLM);
+            writeLeInt(dos, MAGIC_CKBF);
             writeLeInt(dos, VERSION);
-            writeLeInt(dos, finalCount);
-            writeLeInt(dos, minScoreX1000);
-            writeLeInt(dos, maxScoreX1000);
-            writeLeInt(dos, BUCKET_TABLE_OFF);
-            writeLeInt(dos, ENTRIES_OFF);
+            writeLeInt(dos, n);
+            writeLeInt(dos, arrayLength);
+            writeLeLong(dos, seed);
+            writeLeInt(dos, segmentLength);
+            writeLeInt(dos, segmentCount);
+            writeLeInt(dos, segmentCountLength);
+            writeLeInt(dos, maxWinLen);
+            writeLeInt(dos, HEADER_SIZE);
             writeLeInt(dos, 0);
-            for (int b = 0; b <= BUCKET_COUNT; b++) {
-                writeLeInt(dos, finalBucketOffsets[b]);
+            for (int s = 0; s < NUM_STRATA; s++) {
+                writeLeInt(dos, STRATUM_MIN_X1000[s]);
+                writeLeInt(dos, STRATUM_MAX_X1000[s]);
             }
-            for (int i = 0; i < finalCount; i++) {
-                writeLeInt(dos, packed[i]);
+            writeLeInt(dos, 0);
+            writeLeInt(dos, 0);
+            for (int i = 0; i < arrayLength; i++) {
+                int v = fingerprints[i] & 0xFFFF;
+                dos.writeByte(v & 0xFF);
+                dos.writeByte((v >>> 8) & 0xFF);
             }
         }
-
-        System.out.printf("Wrote %s (CKLM v2): %d entries (deduped=%d), scoreRange=[%.3f, %.3f], size=%.2f MB (total %.2fs)%n",
-            outFile.getPath(), finalCount, dedupCount, qMin, qMax, outFile.length() / 1048576.0,
-            (System.currentTimeMillis() - t0) / 1000.0);
-
-        verifyOutput(outFile);
+        System.out.printf("Wrote %s (CKBF v1): entries=%d size=%.2f MB (total %.2fs)%n",
+            outFile.getPath(), n, outFile.length() / 1048576.0, (System.currentTimeMillis() - t0) / 1000.0);
     }
 }

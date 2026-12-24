@@ -731,24 +731,8 @@ object ExtensionDictManager {
         return null
     }
 
-    internal fun buildMirrorCandidates(urlStr: String): List<String> {
-        val out = ArrayList<String>(4)
-        // For raw.githubusercontent.com/<user>/<repo>/<branch>/<path>, jsDelivr CDN works reliably inside China without VPN
-        val rawPrefix = "https://raw.githubusercontent.com/"
-        if (urlStr.startsWith(rawPrefix)) {
-            val rest = urlStr.removePrefix(rawPrefix)
-            val segs = rest.split('/', limit = 4)
-            if (segs.size == 4) {
-                out.add("https://cdn.jsdelivr.net/gh/${segs[0]}/${segs[1]}@${segs[2]}/${segs[3]}")
-            }
-        }
-        if (urlStr.startsWith("https://github.com/") || urlStr.startsWith(rawPrefix)) {
-            out.add("https://ghfast.top/$urlStr")
-            out.add("https://gh-proxy.com/$urlStr")
-        }
-        out.add(urlStr)
-        return out.distinct()
-    }
+    internal fun buildMirrorCandidates(urlStr: String): List<String> =
+        com.padkeyext.data.prefs.GithubMirrorRouter.buildUrlCandidates(urlStr)
 
     private fun downloadTextWithMirrors(urlStr: String): String {
         val candidates = buildMirrorCandidates(urlStr)

@@ -710,7 +710,7 @@ object SymbolRepository {
             val autoAlias = if (safeShortAlias || !isAutoSymbolAliasEligibleInChineseMode(clean)) {
                 null
             } else {
-                autoAllSymbolsDirectMap[clean]
+                autoAllSymbolsDirectMap[clean] ?: SymbolPackManager.matchExtraDirectSymbols(clean).ifEmpty { null }
             }
             englishAlias ?: chineseAlias ?: autoAlias
         }
@@ -748,13 +748,9 @@ object SymbolRepository {
         val pinnedEntries = pinnedSymbols.map { sym ->
             CustomLexiconStore.lookupCustomEntryBySymbol(sym)
                 ?: bySymbolMap[sym]
+                ?: SymbolPackManager.lookupExtraSymbol(sym)
                 ?: SymbolAssetsIndex.lookupBySymbol(sym)
-                ?: SymbolEntry(
-                    symbol = sym,
-                    name = "置顶",
-                    category = CAT_FREQUENT,
-                    aliases = emptyList()
-                )
+                ?: SymbolEntry(sym, "置顶", CAT_FREQUENT, emptyList())
         }
         val pinnedSet = pinnedSymbols.toHashSet()
         val usedEntries = usageMap.values
@@ -763,13 +759,9 @@ object SymbolRepository {
             .map { usage ->
                 CustomLexiconStore.lookupCustomEntryBySymbol(usage.symbol)
                     ?: bySymbolMap[usage.symbol]
+                    ?: SymbolPackManager.lookupExtraSymbol(usage.symbol)
                     ?: SymbolAssetsIndex.lookupBySymbol(usage.symbol)
-                    ?: SymbolEntry(
-                        symbol = usage.symbol,
-                        name = "常用·${usage.useCount}次",
-                        category = CAT_FREQUENT,
-                        aliases = emptyList()
-                    )
+                    ?: SymbolEntry(usage.symbol, "常用·${usage.useCount}次", CAT_FREQUENT, emptyList())
             }
             .take(24)
 
@@ -795,7 +787,8 @@ object SymbolRepository {
         now: Long = System.currentTimeMillis(),
         limit: Int = 24
     ): List<SymbolEntry> {
-        val pool = CustomLexiconStore.mergeCuratedSymbols(vSymbolPool)
+        val extraSyms = SymbolPackManager.extraSymbols.value
+        val pool = CustomLexiconStore.mergeCuratedSymbols(if (extraSyms.isEmpty()) vSymbolPool else vSymbolPool + extraSyms)
         val trimmed = query.trim().lowercase()
         val noSpaces = trimmed.replace(" ", "")
         if (trimmed.isEmpty()) {
@@ -906,12 +899,15 @@ object SymbolRepository {
                 CAT_FREQUENT -> return getFrequentSymbols(usageMap, now, pinnedSymbols)
                 CAT_EMOJI -> CustomLexiconStore.mergeEmojiEntries(SymbolAssetsIndex.emojiEntries)
                 CAT_KAOMOJI -> CustomLexiconStore.mergeKaomojiEntries(SymbolAssetsIndex.kaomojiEntries)
-                CAT_MATH -> CustomLexiconStore.mergeCuratedSymbols(allSymbols.filter { it.category == activeTabIndex }).map { it.withPinyin() }
+                CAT_MATH -> CustomLexiconStore.mergeCuratedSymbols(
+                    allSymbols.filter { it.category == activeTabIndex } + SymbolPackManager.extraSymbolsForCategory(activeTabIndex)
+                ).map { it.withPinyin() }
                 CAT_CUSTOM -> CustomLexiconStore.buildCustomPanelEntries()
                 else -> {
                     val hidden = CustomLexiconStore.hiddenSymbols.value
                     val customMap = CustomLexiconStore.customSymbols.value.associateBy { it.symbol }
-                    allSymbols.filter { it.category == activeTabIndex && it.symbol !in hidden }
+                    (allSymbols.filter { it.category == activeTabIndex } + SymbolPackManager.extraSymbolsForCategory(activeTabIndex))
+                        .filter { it.symbol !in hidden }
                         .map { entry ->
                             val ov = customMap[entry.symbol]
                             if (ov != null) entry.copy(name = ov.name, aliases = ov.triggers, subGroup = ov.subGroup) else entry
@@ -925,7 +921,9 @@ object SymbolRepository {
         val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
         val noSpaces = trimmed.replace(" ", "")
 
-        val searchableCurated = CustomLexiconStore.buildCustomPanelEntries() + CustomLexiconStore.mergeCuratedSymbols(allSymbols)
+        val extraSyms = SymbolPackManager.extraSymbols.value
+        val searchableCurated = CustomLexiconStore.buildCustomPanelEntries() +
+            CustomLexiconStore.mergeCuratedSymbols(if (extraSyms.isEmpty()) allSymbols else allSymbols + extraSyms)
         val curatedMatches = searchableCurated.mapNotNull { entry ->
             val matchScore = computeMatchScore(entry, trimmed, noSpaces, tokens)
             if (matchScore <= 0.0) return@mapNotNull null

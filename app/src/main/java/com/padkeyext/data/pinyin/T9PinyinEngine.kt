@@ -33,8 +33,8 @@ data class CompactKeySpec(
  */
 object T9PinyinEngine {
 
-    private const val BEAM_WIDTH = 32
-    private const val MAX_SPAN_CANDS = 10
+    private const val BEAM_WIDTH = 40
+    private const val MAX_SPAN_CANDS = 12
 
     val digitLabels: Map<Char, String> = mapOf(
         '2' to "ABC",
@@ -439,15 +439,15 @@ object T9PinyinEngine {
             settings.hidePersonNameCandidates &&
                 word !in customPersonNameSet &&
                 ChinesePersonNameFilter.isLikelyPersonName(word, weight)
+        val hasLm = PinyinCollocationLm.isLoaded()
         val wordEdgesFrom = Array<List<SpanWord>>(n) { emptyList() }
-        val pathBuf = ArrayList<List<T9Edge>>(48)
+        val pathBuf = ArrayList<List<T9Edge>>(96)
         val dfsAcc = ArrayList<T9Edge>(4)
         val perEndBest = HashMap<Int, HashMap<String, Pair<Double, String>>>(16)
 
         for (i in 0 until n) {
             pathBuf.clear()
-            dfsAcc.clear()
-            collectCompactFullPaths(edgesFrom, n, pathBuf, dfsAcc, i, 0)
+            collectCompactFullPaths(edgesFrom, n, pathBuf, i)
             if (i == 0 && n <= 4) {
                 dfsAcc.clear()
                 collectCompactInitialPaths(edgesFrom, n, pathBuf, dfsAcc, i, 0)
@@ -496,7 +496,7 @@ object T9PinyinEngine {
                                         normWt,
                                         fuzzyPenalty + demote,
                                         exactMultiSyllableBonus = false
-                                    )
+                                    ) + if (hasLm && len in 3..4) PinyinCollocationLm.wordCoherenceBonus(extWord) else 0.0
                                     record(end, extWord, pyJoined, sc)
                                 }
                             }
@@ -516,7 +516,9 @@ object T9PinyinEngine {
                                     dw.weight,
                                     fuzzyPenalty + demote,
                                     exactMultiSyllableBonus = dw.syllableCount >= 2 && fuzzyPenalty == 0.0
-                                )
+                                ) + if (hasLm && dw.syllableCount in 3..4 && fuzzyPenalty == 0.0) {
+                                    PinyinCollocationLm.wordCoherenceBonus(dw.word)
+                                } else 0.0
                                 record(end, dw.word, pyJoined, sc)
                             }
                     }
@@ -573,23 +575,42 @@ object T9PinyinEngine {
         return wordEdgesFrom
     }
 
-    /** DFS helpers for [buildCompactWordEdges] (extracted verbatim from the former local functions). */
+    /** Depth-layered BFS path collector so later syllable branches at [pos] are never starved. */
     private fun collectCompactFullPaths(
         edgesFrom: Array<MutableList<T9Edge>>,
         n: Int,
         pathBuf: MutableList<List<T9Edge>>,
-        dfsAcc: MutableList<T9Edge>,
-        pos: Int,
-        depth: Int
+        pos: Int
     ) {
-        if (pathBuf.size >= 120) return
-        if (depth > 0) pathBuf.add(ArrayList(dfsAcc))
-        if (depth >= 4 || pos >= n) return
-        for (edge in edgesFrom[pos]) {
-            if (!edge.isFull) continue
-            dfsAcc.add(edge)
-            collectCompactFullPaths(edgesFrom, n, pathBuf, dfsAcc, edge.end, depth + 1)
-            dfsAcc.removeAt(dfsAcc.lastIndex)
+        val d1 = ArrayList<List<T9Edge>>(12)
+        for (e in edgesFrom[pos]) {
+            if (e.isFull) {
+                val p = listOf(e)
+                d1.add(p)
+                pathBuf.add(p)
+            }
+        }
+        if (d1.isEmpty()) return
+        var frontier: List<List<T9Edge>> = d1
+        val depthCaps = intArrayOf(0, 0, 72, 72, 56)
+        for (depth in 2..4) {
+            val cap = depthCaps[depth]
+            val next = ArrayList<List<T9Edge>>(cap)
+            for (prefix in frontier) {
+                val nextPos = prefix.last().end
+                if (nextPos >= n) continue
+                var taken = 0
+                for (e in edgesFrom[nextPos]) {
+                    if (!e.isFull) continue
+                    val p = ArrayList<T9Edge>(depth).apply { addAll(prefix); add(e) }
+                    next.add(p)
+                    pathBuf.add(p)
+                    if (++taken >= 5 || next.size >= cap) break
+                }
+                if (next.size >= cap) break
+            }
+            if (next.isEmpty()) break
+            frontier = next
         }
     }
 
@@ -619,6 +640,7 @@ object T9PinyinEngine {
         secondaryContextWord: String
     ): Array<MutableList<BeamNode>> {
         val n = input.n
+        val hasLm = PinyinCollocationLm.isLoaded()
         val beams = Array<MutableList<BeamNode>>(n + 1) { ArrayList() }
         beams[0].add(BeamNode(text = "", pinyinPath = "", lastWord = contextWord, score = 0.0))
 
@@ -639,9 +661,17 @@ object T9PinyinEngine {
             }
 
             for (st in pruned) {
+                val lmPrev = if (pos == 0) contextWord else st.text
                 for (edge in edges) {
-                    val bg = if (st.lastWord.isNotEmpty()) {
+                    val bg = if (edge.word.isEmpty()) {
+                        0.0
+                    } else if (pos == 0) {
                         PinyinBigramIndex.contextualBigramBonus(contextWord, secondaryContextWord, edge.word)
+                    } else if (st.lastWord.isNotEmpty()) {
+                        PinyinBigramIndex.bigramBonus(st.lastWord, edge.word)
+                    } else 0.0
+                    val lm = if (hasLm && edge.word.isNotEmpty()) {
+                        PinyinCollocationLm.transitionBonus(lmPrev, edge.word, isSentenceEnd = (edge.end == n))
                     } else 0.0
                     val nextPy = if (st.pinyinPath.isEmpty()) edge.pinyinPath else "${st.pinyinPath}'${edge.pinyinPath}"
                     val nextList = beams[edge.end]
@@ -650,7 +680,7 @@ object T9PinyinEngine {
                             text = st.text + edge.word,
                             pinyinPath = nextPy,
                             lastWord = if (edge.word.isNotEmpty()) edge.word else st.lastWord,
-                            score = st.score + edge.score + bg
+                            score = st.score + edge.score + bg + lm
                         )
                     )
                     if (n > 1 && nextList.size > BEAM_WIDTH * 4) {
@@ -815,61 +845,8 @@ object T9PinyinEngine {
     }
 
 
-    private val commonShortEnglishTokens: Map<String, Int> = mapOf(
-        "po" to 920_000, "ok" to 950_000, "pc" to 880_000, "ui" to 860_000, "ux" to 820_000,
-        "id" to 890_000, "ai" to 940_000, "os" to 850_000, "go" to 910_000, "no" to 930_000,
-        "up" to 900_000, "hi" to 900_000, "to" to 870_000, "do" to 870_000, "so" to 860_000,
-        "we" to 850_000, "me" to 860_000, "my" to 850_000, "by" to 830_000, "vs" to 840_000,
-        "qq" to 900_000, "tv" to 840_000, "op" to 830_000, "gg" to 840_000, "bg" to 800_000,
-        "ps" to 840_000, "pr" to 800_000, "pm" to 790_000, "am" to 790_000, "jk" to 810_000,
-        "cd" to 780_000, "hd" to 800_000, "ip" to 830_000, "tv" to 820_000, "mv" to 800_000,
-        "app" to 910_000, "bug" to 890_000, "pdf" to 860_000, "gif" to 860_000, "jpg" to 840_000,
-        "png" to 840_000, "cpu" to 860_000, "gpu" to 860_000, "ram" to 820_000, "usb" to 850_000,
-        "ime" to 840_000, "apk" to 860_000, "api" to 860_000, "url" to 840_000, "vip" to 860_000,
-        "lol" to 840_000, "wtf" to 820_000, "omg" to 820_000, "bgm" to 840_000, "cos" to 820_000
-    )
-
-    private val keyLetters14: Map<Char, String> by lazy {
-        layout14Rows.flatten().associate { it.keyChar to it.letters }
-    }
-
-    private val keyLetters18: Map<Char, String> by lazy {
-        layout18Rows.flatten().associate { it.keyChar to it.letters }
-    }
-
-    internal fun matchCompactEnglishCandidates(seq: String, layout: ChineseKeyLayout): List<String> {
-        val keyMap = if (layout == ChineseKeyLayout.COMPACT_14) keyLetters14 else keyLetters18
-        val slots = ArrayList<String>(seq.length)
-        var combos = 1
-        for (ch in seq) {
-            val letters = keyMap[ch] ?: return emptyList()
-            slots.add(letters)
-            combos *= letters.length
-            if (combos > 256) return emptyList()
-        }
-        val hits = ArrayList<Pair<String, Int>>(6)
-        val buf = CharArray(slots.size)
-        fun dfs(idx: Int) {
-            if (idx == slots.size) {
-                val word = String(buf)
-                val builtInScore = commonShortEnglishTokens[word] ?: 0
-                val dictFreq = com.padkeyext.data.english.EnglishDictIndex.frequencyOf(word)
-                val score = maxOf(builtInScore, dictFreq)
-                if (score > 0 && (word.length >= 3 || builtInScore > 0 || dictFreq >= 120_000)) {
-                    hits.add(word to score)
-                }
-                return
-            }
-            for (c in slots[idx]) {
-                buf[idx] = c
-                dfs(idx + 1)
-            }
-        }
-        dfs(0)
-        if (hits.isEmpty()) return emptyList()
-        hits.sortByDescending { it.second }
-        return hits.map { it.first }.distinct()
-    }
+    internal fun matchCompactEnglishCandidates(seq: String, layout: ChineseKeyLayout): List<String> =
+        T9CompactEnglishAssist.match(seq, layout)
 
     private fun rawLenForCleanTokens(rawKeys: String, targetCount: Int, profile: CompactProfile): Int {
         var seen = 0

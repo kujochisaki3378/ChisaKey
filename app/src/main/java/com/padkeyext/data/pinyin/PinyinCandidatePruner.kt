@@ -12,7 +12,8 @@ internal object PinyinCandidatePruner {
     internal data class ScoredFullCandidate(
         val candidate: ImeCandidate,
         val score: Double,
-        val isComposedOrMutated: Boolean
+        val isComposedOrMutated: Boolean,
+        val isUncollocatedGlue: Boolean = false
     )
 
     private val GRASSROOTS_ADMIN_SUFFIXES = arrayOf(
@@ -85,11 +86,14 @@ internal object PinyinCandidatePruner {
 
         var fullLengthAdded = 0
         var composedAdded = 0
+        var uncollocatedGlueAdded = 0
+        val uncollocatedGlueCap = if (hasDirectMatch) 1 else 3
         val overflow = ArrayList<ImeCandidate>(12)
         for (item in scoredFull) {
             if (fullLengthAdded >= fullLengthCap) break
             if (item.isComposedOrMutated && isMultiSyllable) {
-                if (composedAdded >= composedPrePrefixCap || bestScore - item.score > composedGapDrop) {
+                val glueCapHit = item.isUncollocatedGlue && uncollocatedGlueAdded >= uncollocatedGlueCap
+                if (glueCapHit || composedAdded >= composedPrePrefixCap || bestScore - item.score > composedGapDrop) {
                     if (overflow.size < 12 && (rawInvalid == 0 || bestScore - item.score <= 6.8)) {
                         overflow.add(item.candidate)
                     }
@@ -98,6 +102,7 @@ internal object PinyinCandidatePruner {
                 if (addUnique(item.candidate)) {
                     fullLengthAdded++
                     composedAdded++
+                    if (item.isUncollocatedGlue) uncollocatedGlueAdded++
                 }
             } else {
                 if (addUnique(item.candidate)) {
@@ -131,6 +136,7 @@ internal object PinyinCandidatePruner {
         userWordsByCode: Map<String, List<UserWordEntity>>,
         isFilteredPersonName: (String, Int) -> Boolean,
         recordDemotedName: (ImeCandidate) -> Unit,
+        flushDemotedBeforeSingleChars: () -> Unit,
         addUnique: (ImeCandidate) -> Boolean,
         out: List<ImeCandidate>
     ) {
@@ -237,6 +243,9 @@ internal object PinyinCandidatePruner {
             emitPrefixesForSegmentation(rawSeg, rawInput, isRawFallback = true, minTake = 2, maxTake = 4)
         }
         emitPrefixesForSegmentation(primarySyllables, rawInput, isRawFallback = false, minTake = 2, maxTake = 4)
+
+        // Place demoted person names alongside multi-char words (strictly behind top-3, NEVER buried behind 150 single chars!)
+        flushDemotedBeforeSingleChars()
 
         // 2. Single-syllable / raw leading-consonant escape hatch (takeCount == 1).
         if (primaryVariant != clean) {

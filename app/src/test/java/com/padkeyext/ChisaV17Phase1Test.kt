@@ -509,8 +509,8 @@ class ChisaV17Phase1Test {
             assertTrue("Expected 只有神知道的世界 for 8-char abbr 'zyszddsj', got ${cands8Abbr.take(5)}", "只有神知道的世界" in cands8Abbr.take(5))
 
             val mirrors = ExtensionDictManager.buildMirrorCandidates("https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/game.dict.yaml")
-            assertTrue("Expected jsDelivr CDN mirror first", mirrors.first().startsWith("https://cdn.jsdelivr.net/gh/gaboolic/rime-frost@master/"))
-            assertTrue("Expected ghfast mirror fallback", mirrors.any { it.startsWith("https://ghfast.top/") })
+            assertTrue("Expected jsDelivr CDN mirror first, got ${mirrors.first()}", mirrors.first().contains(".jsdelivr.net/gh/gaboolic/rime-frost@master/"))
+            assertTrue("Expected gh-proxy.org mirror fallback", mirrors.any { it.startsWith("https://gh-proxy.org/") })
         } finally {
             ExtensionDictManager.setEntriesForTest(emptyMap(), emptyMap())
         }

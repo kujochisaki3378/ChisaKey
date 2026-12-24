@@ -131,7 +131,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsQuickSearchEntry> = listOf(
     SettingsQuickSearchEntry("应用屏蔽 / 直通列表（Moonlight 串流 / Termux 终端 / 密码管理器）", "屏蔽 直通 moonlight termux parsec steam 串流 终端 密码 pingbi zhitong", "hardware"),
     // ── 词库与备份 ──
     SettingsQuickSearchEntry("扩展专业词库（白霜 / 万象 / 萌娘 / 搜狗直导）与 Tier-3 权重归一化", "专业词库 ext dict 扩展 词库 tier-3 归一化 权重 白霜 万象 萌娘 搜狗 ciku", "lexicon"),
-    SettingsQuickSearchEntry("本地导入词库（.scel / .yaml）与一键清空本地导入词库", "本地 导入 词库 scel yaml 清空 bendi daoru", "lexicon"),
+    SettingsQuickSearchEntry("本地导入词库（.scel / .yaml）& 高阶语言模型（Rime .gram 外挂下载/导入）", "本地 导入 词库 scel yaml 清空 语言模型 语法模型 gram 万象 外挂 yuyanmoxing moxing bendi daoru", "lexicon"),
     SettingsQuickSearchEntry("自定义词条与自动学习词条 & 选择性配置导出与备份恢复", "词条 自定义 学习 导出 导入 备份 恢复 选择性 cikao beifen", "lexicon")
 )
 

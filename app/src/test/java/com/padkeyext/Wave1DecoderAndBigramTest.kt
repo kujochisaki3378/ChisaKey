@@ -121,10 +121,23 @@ class Wave1DecoderAndBigramTest {
     fun a5_personNameFilterDemotesToTailAndExtPrefixIncludesGuanyu() {
         val settings = PadKeySettings(hidePersonNameCandidates = true, customPersonNames = emptyList())
 
-        // Direct exact lookup: filtered person name is demoted strictly behind top-3, NOT hard-deleted.
+        // Direct exact lookup with soft person-name penalty:
+        // 1) When a normal everyday word shares the pinyin (e.g. `wangming` -> `网名`), the normal word stays #1.
+        val wm = PinyinEngine.queryAll("wangming", emptyMap(), settings).candidates.map { it.text }
+        assertEquals("Everyday word '网名' must beat soft-penalized person names: ${wm.take(8)}", "网名", wm.firstOrNull())
+
+        // 2) When no normal whole word exists (e.g. `zhugeliang`), well-known `诸葛亮` beats zero-collocation
+        //    Frankenstein glue (`逐个两`, `祝格里昂`) instead of being buried, and uncollocated glue is capped!
         val zgl = PinyinEngine.queryAll("zhugeliang", emptyMap(), settings).candidates.map { it.text }
-        assertFalse("Filtered '诸葛亮' must stay out of top-3: ${zgl.take(5)}", zgl.take(3).contains("诸葛亮"))
-        assertTrue("Filtered '诸葛亮' should still be reachable at the tail: $zgl", zgl.contains("诸葛亮"))
+        val zglIdx = zgl.indexOf("诸葛亮")
+        assertTrue(
+            "Well-known '诸葛亮' must surface promptly (top-5) ahead of Frankenstein glue: idx=$zglIdx, top12=${zgl.take(12)}",
+            zglIdx in 0..4
+        )
+        assertFalse(
+            "Uncollocated Frankenstein split '祝格里昂' must not flood top-5: ${zgl.take(5)}",
+            zgl.take(5).contains("祝格里昂")
+        )
 
         // Multi-word sentence: filtered person name still stays excluded from sentence DAGs.
         val sentence = PinyinEngine.queryAll("wohezhugelianghenhao", emptyMap(), settings).candidates.map { it.text }
@@ -149,5 +162,66 @@ class Wave1DecoderAndBigramTest {
 
         val afterGood = EnglishEngine.queryNextWordPredictions("good ").map { it.text.lowercase() }
         assertEquals("Conversational seed 'morning' stays #1 after 'good'", "morning", afterGood.firstOrNull())
+    }
+
+    @Test
+    fun rimeGramMmapParserValidatesAndLooksUpDoubleArray() {
+        // 1. Rejects truncated / invalid magic headers
+        val badBuf = java.nio.ByteBuffer.allocate(64).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        assertTrue(PinyinCollocationLm.parseMappedGram(badBuf) == null)
+
+        // 2. Minimal valid synthetic Rime::Grammar/1.0 Double-Array containing "a$" -> 12.3456
+        val daSize = 128
+        val daStart = 44
+        val buf = java.nio.ByteBuffer.allocate(daStart + daSize * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val magic = "Rime::Grammar/1.0".toByteArray(Charsets.US_ASCII)
+        for (i in magic.indices) buf.put(i, magic[i])
+        buf.putInt(36, daSize)
+        buf.putInt(40, 4)
+        // root node=0 -> offset=1 (base=1)
+        buf.putInt(daStart + 0 * 4, 1 shl 10)
+        // 'a' (0x61 = 97): nxt = 1 ^ 97 = 96, label=97, offset=2 (base=96^2=98)
+        buf.putInt(daStart + 96 * 4, (2 shl 10) or 97)
+        // '$' (0x24 = 36): nxt = 98 ^ 36 = 70, label=36, HAS_LEAF(0x100), offset=3 (base=70^3=69)
+        buf.putInt(daStart + 70 * 4, (3 shl 10) or 0x100 or 36)
+        // leaf at 69: IS_LEAF | 123456
+        buf.putInt(daStart + 69 * 4, Int.MIN_VALUE or 123456)
+
+        val gram = PinyinCollocationLm.parseMappedGram(buf)
+        assertTrue("Synthetic valid .gram must parse", gram != null)
+        assertEquals(12.3456, gram!!.lookup("a$"), 1e-4)
+        assertEquals(12.3456, gram.lookupConcat("", 0, 0, "a", 0, 1, appendDollar = true), 1e-4)
+        assertEquals(0.0, gram.lookup("b$"), 1e-9)
+
+        // 3. Built-in CKBF v1 (Binary Fuse 16) asset validates and looks up collocations with O(1) XOR
+        val builtInLm = locateAsset("pinyin_lm.bin")
+        assertTrue(
+            "Built-in CKBF v1 pinyin_lm.bin must validate > 10M entries",
+            (PinyinCollocationLm.validateExternalLmFile(builtInLm) ?: 0) >= 10_000_000
+        )
+        assertTrue("Built-in CKBF v1 must recall '人工智能' > 17.5", PinyinCollocationLm.lookupScore("人工智能") > 17.5)
+        assertTrue("Built-in CKBF v1 must recall '的$' > 14.0", PinyinCollocationLm.lookupScore("的$") > 14.0)
+
+        // 4. If local wanxiang-lts-zh-hans.gram is present (dev machine), verify live mmap & cleanup
+        val localGram = listOf(
+            File("benchmark/competitors/downloads/wanxiang-lts-zh-hans.gram"),
+            File("../benchmark/competitors/downloads/wanxiang-lts-zh-hans.gram")
+        ).firstOrNull { it.isFile }
+        if (localGram != null) {
+            try {
+                assertTrue("validateGramFile must accept local wanxiang .gram", (PinyinCollocationLm.validateGramFile(localGram) ?: 0) > 1_000_000)
+                assertTrue(PinyinCollocationLm.loadExternalGram(localGram))
+                assertTrue(PinyinCollocationLm.isExternalGramLoaded())
+                assertTrue("Expected '周边餐馆' > 17.0 in wanxiang .gram", PinyinCollocationLm.lookupScore("周边餐馆") > 17.0)
+                assertTrue("Expected '最佳导演奖' > 20.0 in wanxiang .gram", PinyinCollocationLm.lookupScore("最佳导演奖") > 20.0)
+                assertTrue(
+                    "Expected cross-boundary bonus for 周边|餐馆",
+                    PinyinCollocationLm.transitionBonus("周边", "餐馆", isSentenceEnd = false) > 3.5
+                )
+            } finally {
+                PinyinCollocationLm.clearExternalGram()
+                assertFalse(PinyinCollocationLm.isExternalGramLoaded())
+            }
+        }
     }
 }

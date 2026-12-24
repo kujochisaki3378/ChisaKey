@@ -1,9 +1,9 @@
 {
-  "version": "1.8.0",
-  "tag": "v1.8.0",
-  "title": "ChisaKey v1.8.0",
-  "notes": "词库架构全面升级（CKLM v2 + 45 万全量词库）、符号分组与 V 模式统一重构、26/18/14/9 键及双拼输入体验优化。",
-  "apk_name": "ChisaKey-v1.8.0-release.apk",
-  "apk_url": "https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.0/ChisaKey-v1.8.0-release.apk",
-  "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.0"
+  "version": "1.8.1",
+  "tag": "v1.8.1",
+  "title": "ChisaKey v1.8.1",
+  "notes": "• 内置语言模型升级 CKBF v1 (Binary Fuse 16，1,038 万条搭配，体积几乎不变，P50 提速 21%)\n• 新增可选外挂 60M / 130M 高阶语言模型与原生 .gram 零 GC 挂载，支持国内免代理断点续传\n• 全链路免代理国内镜像路由（更新检查 / APK / 模型 / 词库 / 符号包免代理直连）\n• 新增按需下载的 Emoji 与符号扩展包（270 面全球国旗、Unicode 16/17 新表情、现代颜文字、科研数学符号）\n• 9/14/18 键解码引擎大修（Top-1 提升 +5~18 pp），优化人名排序、机械拼词与长按字母弹窗",
+  "apk_name": "ChisaKey-v1.8.1-release.apk",
+  "apk_url": "https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.1/ChisaKey-v1.8.1-release.apk",
+  "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.1"
 }

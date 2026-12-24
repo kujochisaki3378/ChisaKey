@@ -308,7 +308,7 @@ object PinyinFuzzyCorrector {
 
         // Polite / frequent ni <-> nin association (你 <-> 您); explicit `nin` must never be hijacked by `ni`
         if (syl == "ni") addIfValid("nin", -0.55)
-        if (syl == "nin") addIfValid("ni", -3.00)
+        if (syl == "nin") addIfValid("ni", -3.80)
 
         // Retroflex: zh <-> z, ch <-> c, sh <-> s (calibrated so exact spelling stays #1 for common words)
         if (settings.fuzzyRetroflex) {

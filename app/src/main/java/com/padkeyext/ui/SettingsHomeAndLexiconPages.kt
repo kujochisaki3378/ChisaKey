@@ -463,6 +463,9 @@ internal fun SettingsLexiconAndBackupPage(
     // 0. On-Demand Specialty Domain Dictionary Packs Store (keeps base APK <10 MB!)
     SettingsExtDictPacksCard()
 
+    // 0.5 Optional External Rime .gram Full Language Model (0 MB APK overhead, zero-GC mmap)
+    SettingsExternalGramCard()
+
     // Selective Export & Merge Import Card
     Card(
         modifier = Modifier.fillMaxWidth(),

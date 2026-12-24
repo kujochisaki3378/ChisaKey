@@ -214,6 +214,7 @@ class PadKeyImeService : InputMethodService() {
             PinyinCollocationLm.ensureLoaded(applicationContext)
             EnglishDictIndex.ensureLoaded(applicationContext)
             SymbolAssetsIndex.ensureLoaded(applicationContext)
+            com.padkeyext.data.symbol.SymbolPackManager.init(applicationContext)
             // JapaneseDictIndex (~280K entries) is loaded lazily only when user switches to Japanese,
             // saving ~100 MB of JVM heap and preventing OOM/lag on phones!
             // RadicalDictIndex (u-mode 132K char lookup) is loaded lazily on first u-mode / radical search.

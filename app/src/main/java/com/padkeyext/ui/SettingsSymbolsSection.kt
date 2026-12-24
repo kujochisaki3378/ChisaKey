@@ -403,7 +403,10 @@ fun SettingsSymbolsSection(
             }
         }
 
-        // ──────────────────── 2. 分组内容与 V 模式管理（统一 4 字段） ────────────────────
+        // ──────────────────── 2. Emoji 与符号扩展包（按需下载） ────────────────────
+        SettingsSymbolPacksCard()
+
+        // ──────────────────── 3. 分组内容与 V 模式管理（统一 4 字段） ────────────────────
         SettingsSymbolGroupContentCard(
             selectedGroupKey = selectedContentGroupKey,
             onSelectGroupKey = { selectedContentGroupKey = it },

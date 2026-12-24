@@ -8,6 +8,7 @@ import com.padkeyext.data.pinyin.PinyinDictIndex
 import com.padkeyext.data.pinyin.PinyinEngine
 import com.padkeyext.data.pinyin.PinyinFuzzyCorrector
 import com.padkeyext.data.pinyin.PinyinSegmenter
+import com.padkeyext.data.pinyin.ShuangpinEngine
 import com.padkeyext.data.pinyin.ShuangpinScheme
 import com.padkeyext.data.pinyin.T9PinyinEngine
 import com.padkeyext.data.prefs.ChineseKeyLayout
@@ -433,6 +434,21 @@ class ChisaBenchmarkRunnerTest {
 
         val settings = settingsForProfile(profile)
         resetEngineState()
+        val gramSpec = System.getenv("CHISA_BENCH_GRAM")?.trim().orEmpty()
+        if (gramSpec.isNotEmpty()) {
+            val gramFile = resolveInput(gramSpec)
+            require(PinyinCollocationLm.loadExternalGram(gramFile)) {
+                "Failed to load CHISA_BENCH_GRAM: ${gramFile.absolutePath}"
+            }
+            val scaleSpec = System.getenv("CHISA_BENCH_GRAM_SCALE")?.trim().orEmpty()
+            if (scaleSpec.isNotEmpty()) {
+                PinyinCollocationLm.gramScaleOverrideForTest = scaleSpec.toDouble()
+            }
+            println(
+                "Loaded CHISA_BENCH_GRAM: ${gramFile.absolutePath} " +
+                    "(scale=${PinyinCollocationLm.gramScaleOverrideForTest ?: PinyinCollocationLm.GRAM_COLLOCATION_SCALE})"
+            )
+        }
         val extDictSpec = System.getenv("CHISA_BENCH_EXT_DICT")?.trim().orEmpty()
         if (extDictSpec.isNotEmpty()) {
             val loadedExt = loadExternalExtDictFiles(extDictSpec)
@@ -520,9 +536,38 @@ class ChisaBenchmarkRunnerTest {
 
             printSummary(report, outputFile)
         } finally {
+            PinyinCollocationLm.gramScaleOverrideForTest = null
+            PinyinCollocationLm.clearExternalGram()
             ExtensionDictManager.setEntriesForTest(emptyMap())
             resetEngineState()
         }
+    }
+
+    private val shuangpinInverseCache = HashMap<ShuangpinScheme, Map<String, String>>()
+
+    private fun encodeFullPinyinToShuangpin(fullInput: String, scheme: ShuangpinScheme): String {
+        if (scheme == ShuangpinScheme.OFF) return fullInput
+        val inv = shuangpinInverseCache.getOrPut(scheme) {
+            val map = LinkedHashMap<String, String>(512)
+            for (c1 in 'a'..'z') {
+                for (c2 in 'a'..'z') {
+                    val syl = ShuangpinEngine.decodePair(c1, c2, scheme)
+                    if (syl != null && syl !in map) {
+                        map[syl] = "$c1$c2"
+                    }
+                }
+            }
+            map
+        }
+        val clean = fullInput.lowercase().replace("'", "")
+        val segs = PinyinSegmenter.segment(clean)
+        if (segs.isEmpty()) return fullInput
+        val sb = StringBuilder(segs.size * 2)
+        for (seg in segs) {
+            val pair = inv[seg]
+            if (pair != null) sb.append(pair) else sb.append(seg)
+        }
+        return sb.toString()
     }
 
     private fun queryCandidatesRaw(
@@ -538,10 +583,15 @@ class ChisaBenchmarkRunnerTest {
         } else {
             settings
         }
+        val effectiveInput = if (scheme != ShuangpinScheme.OFF && case.scheme == null) {
+            encodeFullPinyinToShuangpin(case.input, scheme)
+        } else {
+            case.input
+        }
         val context = case.context
         return when (layoutForId(layoutId)) {
             ChineseKeyLayout.QWERTY_26 ->
-                PinyinEngine.queryAll(case.input, emptyMap(), effectiveSettings, FIXED_NOW, context).candidates
+                PinyinEngine.queryAll(effectiveInput, emptyMap(), effectiveSettings, FIXED_NOW, context).candidates
 
             ChineseKeyLayout.T9_9 ->
                 T9PinyinEngine.queryForLayout(

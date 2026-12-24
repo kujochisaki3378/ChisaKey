@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -41,6 +42,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -176,17 +178,18 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
     fun triggerUpdateCheck() {
         if (checkingUpdate) return
         checkingUpdate = true
-        updateStatusHint = "正在检查 GitHub 最新版本..."
+        updateStatusHint = "正在通过国内加速节点检查更新..."
         shellScope.launch {
             val res = AppUpdateChecker.checkLatestRelease(currentVersionName)
             checkingUpdate = false
             res.fold(
                 onSuccess = { info ->
+                    val via = if (info.sourceLabel.isNotBlank()) " · ${info.sourceLabel}" else ""
                     if (info.hasUpdate) {
                         availableRelease = info
-                        updateStatusHint = "发现新版本 v${info.latestVersion}"
+                        updateStatusHint = "发现新版本 v${info.latestVersion}$via"
                     } else {
-                        updateStatusHint = "已是最新版本 (v${info.currentVersion})"
+                        updateStatusHint = "已是最新版本 (v${info.currentVersion})$via"
                     }
                 },
                 onFailure = { err ->
@@ -209,14 +212,17 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
     // Never eagerly load 280K Japanese / 196K English JVM objects in Settings Activity to avoid phone OOM/jank!
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
+            com.padkeyext.data.prefs.GithubMirrorRouter.init(context)
             PinyinDictIndex.ensureLoaded(context)
             ExtensionDictManager.init(context)
+            com.padkeyext.data.pinyin.ExternalGramManager.init(context)
         }
     }
     LaunchedEffect(currentNav) {
         if (currentNav == SettingsNav.SYMBOLS || currentNav == SettingsNav.LEXICON) {
             withContext(Dispatchers.IO) {
                 SymbolAssetsIndex.ensureLoaded(context)
+                com.padkeyext.data.symbol.SymbolPackManager.init(context)
             }
         }
     }
@@ -281,6 +287,8 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
     }
 
     availableRelease?.let { rel ->
+        val primaryMirror = rel.mirrorApkDownloadUrl.ifBlank { rel.apkDownloadUrl }
+        val backupMirror = rel.backupMirrorApkUrl.ifBlank { rel.apkDownloadUrl }
         AlertDialog(
             onDismissRequest = { availableRelease = null },
             title = { Text("发现新版本 v${rel.latestVersion}") },
@@ -290,7 +298,8 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "当前版本：v${rel.currentVersion} → 最新版本：v${rel.latestVersion}",
+                        text = "当前版本：v${rel.currentVersion} → 最新版本：v${rel.latestVersion}" +
+                            if (rel.sourceLabel.isNotBlank()) "（${rel.sourceLabel}）" else "",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -298,15 +307,32 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                         text = rel.releaseNotes.take(900),
                         style = MaterialTheme.typography.bodySmall
                     )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        OutlinedButton(onClick = {
+                            availableRelease = null
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(backupMirror)))
+                            }
+                        }) { Text("备用镜像 (EdgeOne)") }
+                        OutlinedButton(onClick = {
+                            availableRelease = null
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rel.apkDownloadUrl)))
+                            }
+                        }) { Text("GitHub 直连") }
+                    }
                 }
             },
             confirmButton = {
                 Button(onClick = {
                     availableRelease = null
                     runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rel.apkDownloadUrl)))
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(primaryMirror)))
                     }
-                }) { Text("下载更新 (APK)") }
+                }) { Text("国内镜像下载 (免代理)") }
             },
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {

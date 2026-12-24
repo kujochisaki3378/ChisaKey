@@ -29,7 +29,7 @@ EXPECTED_GZIP_ASSETS = (
 
 EXPECTED_MMAP_ASSETS = {
     "pinyin_dict.bin": (b"CKPD", 4, 16.5),
-    "pinyin_lm.bin": (b"CKLM", 2, 23.0),
+    "pinyin_lm.bin": (b"CKBF", 1, 23.0),
     "pinyin_bigram.bin": (b"CKBG", 1, 2.0),
 }
 

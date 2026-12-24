@@ -214,6 +214,7 @@ internal fun FullWidthAbcRows(
     }
 
     // Unified zero-gap, true multi-touch rollover container for rows 1..3 (all 26 letters!)
+    Box(modifier = Modifier.fillMaxWidth()) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -397,14 +398,6 @@ internal fun FullWidthAbcRows(
                 )
             }
         }
-        activePicker?.let { pk ->
-            val approxHalfPopupPx = with(density) { if (pk.nearRightEdge) 88.dp.roundToPx() else 28.dp.roundToPx() }
-            SoftLetterLongPressPickerPopup(
-                subLabel = formatSubLabelDisplay(pk.subSymbol), upperLabel = pk.upperLabel,
-                selectUppercase = pk.selectUppercase, nearRightEdge = pk.nearRightEdge, palette = palette,
-                offset = IntOffset((pk.anchorXInGridPx - approxHalfPopupPx).coerceAtLeast(0), pk.anchorYInGridPx + pickerOffsetYPx)
-            )
-        }
 
         Row(
             modifier = Modifier
@@ -422,7 +415,7 @@ internal fun FullWidthAbcRows(
                     weight = 1f,
                     palette = palette,
                     pressedProvider = { pressedLetters[ch] == true },
-                    popupEnabled = popupEnabled,
+                    popupEnabled = popupEnabled && activePicker == null,
                     onPositioned = { coords -> registerBounds("ch_$ch", ch, coords) }
                 )
             }
@@ -451,7 +444,7 @@ internal fun FullWidthAbcRows(
                     weight = 1f,
                     palette = palette,
                     pressedProvider = { pressedLetters[ch] == true },
-                    popupEnabled = popupEnabled,
+                    popupEnabled = popupEnabled && activePicker == null,
                     onPositioned = { coords -> registerBounds("ch_$ch", ch, coords) }
                 )
             }
@@ -466,6 +459,15 @@ internal fun FullWidthAbcRows(
                 onPositioned = { coords -> registerBounds("fn_bksp", null, coords) }
             )
         }
+    }
+    activePicker?.let { pk ->
+        val approxHalfPopupPx = with(density) { if (pk.nearRightEdge) 88.dp.roundToPx() else 28.dp.roundToPx() }
+        SoftLetterLongPressPickerPopup(
+            subLabel = formatSubLabelDisplay(pk.subSymbol), upperLabel = pk.upperLabel,
+            selectUppercase = pk.selectUppercase, nearRightEdge = pk.nearRightEdge, palette = palette,
+            offset = IntOffset((pk.anchorXInGridPx - approxHalfPopupPx).coerceAtLeast(0), pk.anchorYInGridPx + pickerOffsetYPx)
+        )
+    }
     }
 
     SoftCustomBottomRow(

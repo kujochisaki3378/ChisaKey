@@ -93,12 +93,20 @@ internal object PinyinLatticeDecoder {
         val isFuzzySingleChar: Boolean = false
     )
 
+    internal data class LatticeSentence(
+        val text: String,
+        val score: Double,
+        val isUncollocatedGlue: Boolean
+    )
+
     private data class BeamState(
         val text: String,
         val lastWord: String,
         val lastWordId: Int,
         val lastCharId: Int,
-        val score: Double
+        val score: Double,
+        val wordCount: Int = 0,
+        val collocatedTransitions: Int = 0
     )
 
     /**
@@ -115,7 +123,29 @@ internal object PinyinLatticeDecoder {
         contextWord: String = "",
         customPersonNameSet: Set<String> = emptySet(),
         secondaryContextWord: String = ""
-    ): List<Pair<String, Double>> {
+    ): List<Pair<String, Double>> = composeLatticeSentencesDetailed(
+        rawInput = rawInput,
+        settings = settings,
+        now = now,
+        beamWidth = beamWidth,
+        maxResults = maxResults,
+        allowPhraseCalibration = allowPhraseCalibration,
+        contextWord = contextWord,
+        customPersonNameSet = customPersonNameSet,
+        secondaryContextWord = secondaryContextWord
+    ).map { it.text to it.score }
+
+    fun composeLatticeSentencesDetailed(
+        rawInput: String,
+        settings: PadKeySettings,
+        now: Long = System.currentTimeMillis(),
+        beamWidth: Int = LATTICE_BEAM_WIDTH,
+        maxResults: Int = LATTICE_MAX_SENTENCE_RESULTS,
+        allowPhraseCalibration: Boolean = true,
+        contextWord: String = "",
+        customPersonNameSet: Set<String> = emptySet(),
+        secondaryContextWord: String = ""
+    ): List<LatticeSentence> {
         val lattice = PinyinSegmenter.buildSyllableLattice(rawInput)
         val n = lattice.length
         if (n == 0) return emptyList()
@@ -505,7 +535,9 @@ internal object PinyinLatticeDecoder {
                             lastWord = edge.word,
                             lastWordId = edge.wordId,
                             lastCharId = edge.lastCharId,
-                            score = edge.score + totalLmBonus
+                            score = edge.score + totalLmBonus,
+                            wordCount = 1,
+                            collocatedTransitions = if (totalLmBonus > 0.0) 1 else 0
                         )
                     )
                     if (nextList.size > beamWidth * 4) {
@@ -578,7 +610,9 @@ internal object PinyinLatticeDecoder {
                             lastWord = edge.word,
                             lastWordId = edge.wordId,
                             lastCharId = edge.lastCharId,
-                            score = state.score + edge.score + totalLmBonus + uncollocatedFuzzyPenalty
+                            score = state.score + edge.score + totalLmBonus + uncollocatedFuzzyPenalty,
+                            wordCount = state.wordCount + 1,
+                            collocatedTransitions = state.collocatedTransitions + if (totalLmBonus > 0.0) 1 else 0
                         )
                     )
                     if (nextList.size > beamWidth * 4) {
@@ -592,20 +626,24 @@ internal object PinyinLatticeDecoder {
         val finalBeam = beams[n]
         if (finalBeam.isEmpty()) return emptyList()
         finalBeam.sortByDescending { it.score }
-        val results = ArrayList<Pair<String, Double>>(maxResults)
+        val rawResults = ArrayList<LatticeSentence>(maxResults)
         val seenOut = HashSet<String>(maxResults * 2)
         for (st in finalBeam) {
             if (st.text.isNotEmpty() && seenOut.add(st.text)) {
-                results.add(st.text to st.score)
-                if (results.size >= maxResults) break
+                val isGlue = (hasLm || hasBigram) && st.wordCount >= 2 && st.collocatedTransitions == 0
+                rawResults.add(LatticeSentence(st.text, st.score, isGlue))
+                if (rawResults.size >= maxResults) break
             }
         }
         val isNoisyInvalidInput = primaryInvalidCount > 0 &&
             !hasIncompleteTrailingPrefix &&
             !PinyinSegmenter.isValidMixedSegmentation(primarySeg)
-        return PinyinCandidatePruner.pruneLatticeSentences(
-            results = results,
+        val kept = PinyinCandidatePruner.pruneLatticeSentences(
+            results = rawResults.map { it.text to it.score },
             isMutatedOrInvalid = !allowPhraseCalibration || isNoisyInvalidInput
         )
+        if (kept.size == rawResults.size) return rawResults
+        val keptTexts = kept.mapTo(HashSet(kept.size)) { it.first }
+        return rawResults.filter { it.text in keptTexts }
     }
 }

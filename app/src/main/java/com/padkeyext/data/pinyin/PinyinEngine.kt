@@ -489,8 +489,17 @@ object PinyinEngine {
         // Mutated (typo-corrected) codes get at most 2 full Lattice DAG runs to keep each keystroke cheap.
         var mutatedLatticeRuns = 0
 
-        fun addScored(candidate: ImeCandidate, score: Double, isComposedOrMutated: Boolean = false) {
-            scoredFull.add(PinyinCandidatePruner.ScoredFullCandidate(candidate, score, isComposedOrMutated))
+        fun addScored(
+            candidate: ImeCandidate,
+            score: Double,
+            isComposedOrMutated: Boolean = false,
+            isUncollocatedGlue: Boolean = false
+        ) {
+            scoredFull.add(
+                PinyinCandidatePruner.ScoredFullCandidate(
+                    candidate, score, isComposedOrMutated, isUncollocatedGlue
+                )
+            )
         }
 
         fun recordDemotedName(candidate: ImeCandidate) {
@@ -769,16 +778,13 @@ object PinyinEngine {
         if (q.clean.length >= 2) {
             ExtensionDictManager.lookup(q.clean).take(16).forEach { (extWord, extWeight) ->
                 val cand = ImeCandidate(text = extWord, consumedLength = q.rawInput.length)
-                if (q.isFilteredPersonName(extWord, extWeight)) {
-                    q.recordDemotedName(cand)
-                    return@forEach
-                }
+                val namePenalty = if (q.isFilteredPersonName(extWord, extWeight)) -2.8 else 0.0
                 val demote = demotionPenalty(q.clean, extWord, q.now)
                 val ctxBg = if (q.contextWord.isNotEmpty()) {
                     contextualTransitionBonus(q.contextWord, q.secondaryContextWord, extWord) * 1.20
                 } else 0.0
                 val normWt = ExtensionDictManager.normalizedExtWeight(extWord, extWeight)
-                val sc = dictChunkScore(normWt, ctxBg + demote, exactMultiSyllableBonus = false)
+                val sc = dictChunkScore(normWt, namePenalty + ctxBg + demote, exactMultiSyllableBonus = false)
                 q.addScored(cand, sc)
             }
         }
@@ -838,20 +844,19 @@ object PinyinEngine {
                         .take(fullTakeLimit + 6)
                         .forEach { dw ->
                             val cand = ImeCandidate(text = dw.word, consumedLength = q.rawInput.length)
-                            if (q.isFilteredPersonName(dw.word, dw.weight)) {
-                                if (isExactCode) q.recordDemotedName(cand)
-                                return@forEach
-                            }
-                            if (exactNonFilteredIdx >= fullTakeLimit) return@forEach
-                            val idx = exactNonFilteredIdx++
+                            val isPersonName = q.isFilteredPersonName(dw.word, dw.weight)
+                            if (isPersonName && !isExactCode) return@forEach
+                            if (!isPersonName && exactNonFilteredIdx >= fullTakeLimit) return@forEach
+                            val idx = if (isPersonName) -1 else exactNonFilteredIdx++
                             val demote = demotionPenalty(q.clean, dw.word, q.now)
                             // A single typed syllable must not be silently "split" into a lower-frequency
                             // 2-syllable word (e.g. xian -> xi+an): no bonus and an extra penalty in that case.
                             val isSplitSyllableWord =
                                 syllables.size == 1 && !q.rawHasApostrophe && dw.syllableCount >= 2
-                            // Anchor for exact rank-#1 match so fuzzy never hijacks exact top-1,
-                            // unless the user just backspaced/rejected this word (`demote < 0`).
-                            val exactBonus = if (isSplitSyllableWord) {
+                            // Exact-code person names stay in the unified ranking with a soft -2.8 penalty
+                            // (no rank-#1 anchor): common words easily beat obscure stranger names, while
+                            // well-known names like `诸葛亮` beat zero-collocation glue like `逐个两`.
+                            val exactBonus = if (isSplitSyllableWord || isPersonName) {
                                 0.0
                             } else {
                                 when {
@@ -861,6 +866,7 @@ object PinyinEngine {
                                     else -> 0.0
                                 }
                             }
+                            val namePenalty = if (isPersonName) -2.8 else 0.0
                             val splitPenalty =
                                 if (isSplitSyllableWord && dw.weight < 15_000) -2.4 else 0.0
                             val ctxBg = if (q.contextWord.isNotEmpty()) {
@@ -870,8 +876,8 @@ object PinyinEngine {
                             } else 0.0
                             val sc = dictChunkScore(
                                 dw.weight,
-                                totalPenalty + exactBonus + splitPenalty + ctxBg + demote,
-                                exactMultiSyllableBonus = !isSplitSyllableWord && dw.syllableCount >= 2
+                                totalPenalty + exactBonus + namePenalty + splitPenalty + ctxBg + demote,
+                                exactMultiSyllableBonus = !isSplitSyllableWord && !isPersonName && dw.syllableCount >= 2
                             )
                             q.addScored(cand, sc, isComposedOrMutated = isMutated)
                         }
@@ -1045,7 +1051,7 @@ object PinyinEngine {
                 }
                 val isThrottledInvalidRaw = !isMutated && inv > 0 && q.minInvalid == 0 && !q.isValidMixed && !q.trailingIncomplete
                 val latticeInput = if (!isMutated && q.rawHasApostrophe) q.rawInput else variantCode
-                val latticeResults = composeLatticeSentences(
+                val latticeResults = PinyinLatticeDecoder.composeLatticeSentencesDetailed(
                     rawInput = latticeInput,
                     settings = q.settings,
                     now = q.now,
@@ -1065,15 +1071,16 @@ object PinyinEngine {
                     customPersonNameSet = q.customPersonNameSet
                 )
                 val invalidRawPenalty = if (isThrottledInvalidRaw) -1.8 * inv else 0.0
-                for ((sentence, beamScore) in latticeResults) {
-                    val demote = demotionPenalty(q.clean, sentence, q.now)
+                for (sent in latticeResults) {
+                    val demote = demotionPenalty(q.clean, sent.text, q.now)
                     q.addScored(
                         ImeCandidate(
-                            text = sentence,
+                            text = sent.text,
                             consumedLength = q.rawInput.length
                         ),
-                        beamScore + typoPenalty + invalidRawPenalty + demote - 0.08,
-                        isComposedOrMutated = true
+                        sent.score + typoPenalty + invalidRawPenalty + demote - 0.08,
+                        isComposedOrMutated = true,
+                        isUncollocatedGlue = sent.isUncollocatedGlue
                     )
                 }
             }
@@ -1133,6 +1140,20 @@ object PinyinEngine {
             }
         }
 
+        // If at least 3 normal full-length candidates already occupy top-3, place full-length demoted
+        // person names (e.g. `诸葛亮`) right alongside the other full-length words instead of burying
+        // them behind 150 single characters. Otherwise defer until right after multi-char prefixes.
+        if (q.out.size >= 3 && q.demotedPersonNames.isNotEmpty()) {
+            val iter = q.demotedPersonNames.iterator()
+            while (iter.hasNext()) {
+                val cand = iter.next()
+                if (cand.consumedLength == q.rawInput.length) {
+                    q.addUnique(cand)
+                    iter.remove()
+                }
+            }
+        }
+
         // 4. Leading syllable prefix chunks (always preserves raw-input escape hatch + ext-dict prefix recall)
         PinyinCandidatePruner.appendStep4PrefixChunks(
             rawInput = q.rawInput,
@@ -1145,6 +1166,12 @@ object PinyinEngine {
             userWordsByCode = userWordsByCode,
             isFilteredPersonName = q::isFilteredPersonName,
             recordDemotedName = q::recordDemotedName,
+            flushDemotedBeforeSingleChars = {
+                if (q.out.size >= 3 && q.demotedPersonNames.isNotEmpty()) {
+                    for (demoted in q.demotedPersonNames) q.addUnique(demoted)
+                    q.demotedPersonNames.clear()
+                }
+            },
             addUnique = q::addUnique,
             out = q.out
         )

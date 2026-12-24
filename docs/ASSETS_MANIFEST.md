@@ -2,12 +2,12 @@
 
 > 所有随包资产均位于 `app/src/main/assets/`，通过 [verify_assets.py](file:///C:/Users/kaoruko/.gemini/antigravity/scratch/PadKeyExt/scripts/verify_assets.py) 自动校验格式、版本、大小与 APK 非压缩存储（`compress_type == 0`，保障 Android `openFd` 零 GC mmap）。
 
-## 1. 资产清单（总计 `44.990 MB`，预算上限 `45.5 MB`）
+## 1. 资产清单（总计 `44.994 MB`，预算上限 `45.5 MB`）
 
 | 文件名 | 格式 | 大小 | SHA-256 前 12 位 | 加载方式 | 来源与协议 | 构建脚本 |
 |---|---|---:|---|---|---|---|
 | `pinyin_dict.bin` | `CKPD v4`（8B 键表） | `15.858 MB` | `93e73bcbcb59` | `openFd` mmap（零 GC） | `amzxyz/rime-wanxiang-data` `full50`（CC-BY-4.0） | `py scripts/build_pinyin_mmap.py --wanxiang-dir <dir> --tier full50 --skip-bigram`（旧 v3 无损重打包：`--repack-v3-to-v4`） |
-| `pinyin_lm.bin` | `CKLM v2`（4B/条） | `22.371 MB` | `d572e34091cc` | `openFd` mmap（零 GC） | `wanxiang-lts-zh-hans.gram`（CC-BY-4.0） | `java -Xmx4g -Xss16m scripts/BuildCollocationLm.java <input.gram> app/src/main/assets/pinyin_lm.bin` |
+| `pinyin_lm.bin` | `CKBF v1`（Binary Fuse 16，2.26B/条，1,038 万条） | `22.375 MB` | `023165f65ea8` | `openFd` mmap（零 GC O(1)） | `wanxiang-lts-zh-hans.gram`（CC-BY-4.0） | `java -Xmx5g -Xss16m scripts/BuildCollocationLm.java <input.gram> app/src/main/assets/pinyin_lm.bin builtin` |
 | `pinyin_bigram.bin` | `CKBG v1` | `1.733 MB` | `60a0972ead09` | `openFd` mmap（零 GC） | 内置高频语法规则 + 万象词表 | `py scripts/build_pinyin_mmap.py` |
 | `english_dict.bin` | `gzip` | `0.663 MB` | `c0368cfe754b` | 流式解压 | 英文词频词典 | 随包维护 |
 | `english_bigram.bin` | `gzip` | `0.155 MB` | `07edb45be132` | 流式解压 | `wolfgarbe/SymSpell`（MIT，16K 触发词 / 64K 搭配） | `py scripts/build_english_bigram.py` |
