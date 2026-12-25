@@ -1,10 +1,8 @@
 package com.padkeyext.ime
 
 
-import android.content.ClipData
-import android.content.ClipDescription
 import android.content.ClipboardManager
-import android.content.Intent
+import android.content.ComponentCallbacks2
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Rect
@@ -18,86 +16,55 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
 import android.util.Log
-import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
-import android.widget.Toast
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
-import androidx.compose.ui.unit.dp
 import com.padkeyext.data.db.AppDatabase
-import com.padkeyext.data.db.ClipEntity
 import com.padkeyext.data.db.SymbolUsageEntity
-import com.padkeyext.data.db.UserWordEntity
 import com.padkeyext.data.english.EnglishDictIndex
-import com.padkeyext.data.pinyin.PinyinCollocationLm
 import com.padkeyext.data.english.EnglishEngine
-import com.padkeyext.data.input.SmartInputHelper
 import com.padkeyext.data.japanese.JapaneseDictIndex
-import com.padkeyext.data.japanese.JapaneseEngine
-import com.padkeyext.data.japanese.RomajiConverter
 import com.padkeyext.data.pinyin.CloudPinyinClient
 import com.padkeyext.data.pinyin.ImeCandidate
 import com.padkeyext.data.pinyin.PinyinBigramIndex
+import com.padkeyext.data.pinyin.PinyinCollocationLm
 import com.padkeyext.data.pinyin.PinyinDictIndex
-import com.padkeyext.data.pinyin.ChemFormulaEngine
 import com.padkeyext.data.pinyin.PinyinEngine
-import com.padkeyext.data.pinyin.ShuangpinEngine
-import com.padkeyext.data.pinyin.T9PinyinEngine
-import com.padkeyext.data.pinyin.VModeEngine
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.CandidatePositionMode
-import com.padkeyext.data.prefs.ChineseKeyLayout
-import com.padkeyext.data.prefs.HwSoftKeyboardPolicy
 import com.padkeyext.data.prefs.InputLanguage
 import com.padkeyext.data.prefs.PadKeySettings
-import com.padkeyext.data.prefs.PostDeleteMode
-import com.padkeyext.data.pinyin.ShuangpinScheme
 import com.padkeyext.data.symbol.CustomLexiconStore
-import com.padkeyext.data.symbol.CustomSymbolRecord
 import com.padkeyext.data.symbol.RadicalDictIndex
 import com.padkeyext.data.symbol.SymbolAssetsIndex
-import com.padkeyext.data.symbol.SymbolEntry
 import com.padkeyext.data.symbol.SymbolRepository
-import com.padkeyext.ui.ClipboardEditActivity
-import com.padkeyext.ui.MainActivity
-import com.padkeyext.model.ClipPreviewItem
-import com.padkeyext.model.OverlayUiState
 import com.padkeyext.model.PanelMode
-import com.padkeyext.model.formatRelativeTime
 import com.padkeyext.overlay.ComposeLifecycleOwner
 import com.padkeyext.overlay.CursorRectF
 import com.padkeyext.overlay.FloatingImeBarManager
 import com.padkeyext.overlay.OverlayWindowManager
-import com.padkeyext.ui.overlay.OverlayCallbacks
-import com.padkeyext.ui.overlay.OverlayPanel
-import com.padkeyext.ui.overlay.computeSymbolColumns
 import com.padkeyext.ui.theme.PadKeyExtTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * Full physical-keyboard Android system InputMethodService (Route A):
@@ -209,20 +176,23 @@ class PadKeyImeService : InputMethodService() {
         hwRouter.refreshHardwareKeyboardState()
 
         serviceScope.launch {
-            PinyinDictIndex.ensureLoaded(applicationContext)
-            PinyinBigramIndex.ensureLoaded(applicationContext)
-            PinyinCollocationLm.ensureLoaded(applicationContext)
-            EnglishDictIndex.ensureLoaded(applicationContext)
-            SymbolAssetsIndex.ensureLoaded(applicationContext)
-            com.padkeyext.data.symbol.SymbolPackManager.init(applicationContext)
-            // JapaneseDictIndex (~280K entries) is loaded lazily only when user switches to Japanese,
-            // saving ~100 MB of JVM heap and preventing OOM/lag on phones!
-            // RadicalDictIndex (u-mode 132K char lookup) is loaded lazily on first u-mode / radical search.
-            refreshCachesFromDb()
-            try {
-                PinyinBigramIndex.loadUserBigrams(database.userBigramDao().getRecentBigrams())
-            } catch (_: Exception) {
+            coroutineScope {
+                launch { PinyinDictIndex.ensureLoaded(applicationContext) }
+                launch {
+                    PinyinBigramIndex.ensureLoaded(applicationContext)
+                    try {
+                        PinyinBigramIndex.loadUserBigrams(database.userBigramDao().getRecentBigrams())
+                    } catch (_: Exception) {
+                    }
+                }
+                launch { PinyinCollocationLm.ensureLoaded(applicationContext) }
+                launch { EnglishDictIndex.ensureLoaded(applicationContext) }
+                launch { SymbolAssetsIndex.ensureLoaded(applicationContext) }
+                launch { com.padkeyext.data.symbol.SymbolPackManager.init(applicationContext) }
             }
+            // JapaneseDictIndex (~280K entries) & RadicalDictIndex (u-mode 132K) load lazily on demand
+            // and are released asynchronously under memory pressure in onTrimMemory().
+            refreshCachesFromDb()
             clipboard.captureLiveClipboardInternal()
         }
         clipboard.observeAllClips()
@@ -1174,6 +1144,29 @@ class PadKeyImeService : InputMethodService() {
         _uiState.update { it.copy(softKeyboardHeightLevel = next) }
         window?.window?.decorView?.requestLayout()
         syncImeWindowChrome()
+    }
+
+    private fun isUsingRadicalIndex(state: ImeUiState): Boolean =
+        radicalDictLoading ||
+            (state.inputLanguage == InputLanguage.CHINESE && state.composingRaw.startsWith("u", ignoreCase = true)) ||
+            (state.overlayState.mode == PanelMode.SYMBOL && state.overlayState.activeTabIndex == SymbolRepository.CAT_RADICAL)
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level < ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) return
+        val st = _uiState.value
+        val canReleaseJa = st.inputLanguage != InputLanguage.JAPANESE && JapaneseDictIndex.loadedCount.value > 0
+        val canReleaseRad = !isUsingRadicalIndex(st) && RadicalDictIndex.loadedCount.value > 0
+        if (!canReleaseJa && !canReleaseRad) return
+        serviceScope.launch(Dispatchers.IO) {
+            val latest = _uiState.value
+            if (latest.inputLanguage != InputLanguage.JAPANESE && JapaneseDictIndex.loadedCount.value > 0) {
+                JapaneseDictIndex.release()
+            }
+            if (!isUsingRadicalIndex(latest) && RadicalDictIndex.loadedCount.value > 0) {
+                RadicalDictIndex.release()
+            }
+        }
     }
 
     override fun onDestroy() {

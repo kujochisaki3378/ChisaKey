@@ -68,6 +68,8 @@ object RadicalDictIndex {
     private val _loadedCount = MutableStateFlow(0)
     val loadedCount: StateFlow<Int> = _loadedCount.asStateFlow()
 
+    fun isLoaded(): Boolean = isLoaded
+
     private val numericRegex = Regex("^([234])([a-z]+)$")
     private val prefixNumRegex = Regex("^(shuang|san|shan|si|shi)([a-z]+)$")
 
@@ -90,6 +92,24 @@ object RadicalDictIndex {
                     Log.e(TAG, "Failed to load $ASSET_NAME", e)
                 }
             }
+        }
+    }
+
+    /**
+     * Releases all in-memory radical-pinyin index collections so GC can reclaim heap under memory
+     * pressure. Subsequent calls to [ensureLoaded] transparently reload the dictionary.
+     */
+    fun release() {
+        synchronized(loadLock) {
+            if (!isLoaded && _loadedCount.value == 0) return
+            isLoaded = false
+            records = emptyList()
+            exactMap = emptyMap()
+            prefix2Map = emptyMap()
+            charToPinyin = emptyMap()
+            plainPinyinMap = emptyMap()
+            _loadedCount.value = 0
+            Log.i(TAG, "Released radical dictionary index")
         }
     }
 

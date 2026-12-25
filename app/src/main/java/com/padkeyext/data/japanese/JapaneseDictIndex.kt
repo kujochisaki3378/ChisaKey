@@ -60,6 +60,8 @@ object JapaneseDictIndex {
     private val _loadedCount = MutableStateFlow(0)
     val loadedCount: StateFlow<Int> = _loadedCount.asStateFlow()
 
+    fun isLoaded(): Boolean = isLoaded && isConnLoaded && isSingleKanjiLoaded
+
     suspend fun ensureLoaded(context: Context) {
         if (isLoaded && isConnLoaded && isSingleKanjiLoaded) return
         withContext(Dispatchers.IO) {
@@ -102,6 +104,29 @@ object JapaneseDictIndex {
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * Releases all in-memory Japanese lexicon tables (reading map, sorted keys, POS connection
+     * matrix, single-kanji table) so GC can reclaim heap under memory pressure.
+     * Subsequent calls to [ensureLoaded] transparently reload all assets.
+     */
+    fun release() {
+        synchronized(loadLock) {
+            if (!isLoaded && !isConnLoaded && !isSingleKanjiLoaded && _loadedCount.value == 0) {
+                return
+            }
+            isLoaded = false
+            isConnLoaded = false
+            isSingleKanjiLoaded = false
+            readingMap = emptyMap()
+            sortedReadings = emptyArray()
+            connPosCount = 0
+            connMatrix = ShortArray(0)
+            singleKanjiMap = emptyMap()
+            _loadedCount.value = 0
+            Log.i(TAG, "Released Japanese dictionary indices")
         }
     }
 
@@ -234,7 +259,8 @@ object JapaneseDictIndex {
     fun lookupPrefix(prefix: String, limit: Int = 12): List<JapaneseEntry> {
         if (prefix.length < 2) return emptyList()
         val keys = sortedReadings
-        if (keys.isEmpty()) return emptyList()
+        val map = readingMap
+        if (keys.isEmpty() || map.isEmpty()) return emptyList()
 
         val start = lowerBound(keys, prefix)
         if (start >= keys.size || !keys[start].startsWith(prefix)) return emptyList()
@@ -244,7 +270,7 @@ object JapaneseDictIndex {
         val collected = ArrayList<JapaneseEntry>(limit * 2)
         val maxReadings = minOf(endExclusive, start + 64)
         for (i in start until maxReadings) {
-            val list = readingMap[keys[i]] ?: continue
+            val list = map[keys[i]] ?: continue
             for (e in list) {
                 collected.add(e)
                 if (collected.size >= limit * 4) break
