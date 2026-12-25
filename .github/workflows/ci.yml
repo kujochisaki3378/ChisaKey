@@ -33,8 +33,11 @@ jobs:
       - name: Verify binary assets
         run: python3 scripts/verify_assets.py
 
-      - name: Unit tests, AndroidTest compile & Lint
-        run: ./gradlew testDebugUnitTest compileDebugAndroidTestKotlin lintDebug --console=plain
+      - name: Unit tests
+        run: ./gradlew testDebugUnitTest --console=plain
+
+      - name: AndroidTest compile & Lint
+        run: ./gradlew compileDebugAndroidTestKotlin lintDebug --console=plain
 
       - name: Pinyin B0 Regression Gate
         env:

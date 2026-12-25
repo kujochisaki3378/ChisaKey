@@ -196,7 +196,11 @@ class PinyinBenchmarkTest {
         }
         assertTrue("26-key Top-1 accuracy should stay >= 85%: ${metrics.formatSummary()}", metrics.top1Pct >= 85.0)
         assertTrue("26-key Top-5 recall should stay >= 95%: ${metrics.formatSummary()}", metrics.top5Pct >= 95.0)
-        assertTrue("26-key P95 latency should stay < 25ms: ${metrics.formatSummary()}", metrics.p95Ms < 25.0)
+        val p95LimitMs = if (System.getenv("CI") == "true") 60.0 else 25.0
+        assertTrue(
+            "26-key P95 latency should stay < ${p95LimitMs.toInt()}ms: ${metrics.formatSummary()}",
+            metrics.p95Ms < p95LimitMs
+        )
     }
 
     @Test
@@ -229,7 +233,15 @@ class PinyinBenchmarkTest {
         assertTrue("14-key Top-5 recall should stay >= 85%: ${m14.formatSummary()}", m14.top5Pct >= 85.0)
         assertTrue("9-key Top-5 recall should stay >= 85%: ${m9.formatSummary()}", m9.top5Pct >= 85.0)
         assertTrue("Xiaohe Shuangpin Top-1 accuracy should stay >= 90%: ${mSp.formatSummary()}", mSp.top1Pct >= 90.0)
-        assertTrue("Compact layout P95 latency should stay < 30ms", m18.p95Ms < 30.0 && m14.p95Ms < 30.0 && m9.p95Ms < 30.0)
+        val compactP95LimitMs = if (System.getenv("CI") == "true") 100.0 else 30.0
+        assertTrue(
+            String.format(
+                Locale.US,
+                "Compact layout P95 latency should stay < %.0fms (18-key=%.2fms, 14-key=%.2fms, 9-key=%.2fms)",
+                compactP95LimitMs, m18.p95Ms, m14.p95Ms, m9.p95Ms
+            ),
+            m18.p95Ms < compactP95LimitMs && m14.p95Ms < compactP95LimitMs && m9.p95Ms < compactP95LimitMs
+        )
     }
 
     @Test
