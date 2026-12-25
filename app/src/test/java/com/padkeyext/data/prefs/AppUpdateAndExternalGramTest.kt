@@ -1,6 +1,7 @@
 package com.padkeyext.data.prefs
 
 import com.padkeyext.data.pinyin.ExternalGramManager
+import com.padkeyext.data.pinyin.PinyinCollocationLm
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -26,6 +27,7 @@ class AppUpdateAndExternalGramTest {
     @After
     fun tearDown() {
         GithubMirrorRouter.setCustomMirrorPrefixForTest("")
+        PinyinCollocationLm.clearExternalGram()
     }
 
     @Test
@@ -401,6 +403,83 @@ class AppUpdateAndExternalGramTest {
             running.set(false)
             runCatching { server.close() }
             serverThread.join(2000)
+        }
+    }
+
+    @Test
+    fun externalGramHotSwapUsesVersionedFilesWithoutOverwritingOldMmapAndCleansUpOnNextInit() {
+        fun makeValidCkbfBytes(seedByte: Byte, entryCount: Int, size: Int = 16384): ByteArray {
+            val out = ByteArray(size) { i -> ((i * 29 + seedByte.toInt()) and 0xFF).toByte() }
+            val buf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+            buf.putInt(0, 0x46424B43) // "CKBF"
+            buf.putInt(4, 1) // version 1
+            buf.putInt(8, entryCount)
+            val arrayLen = (size - 96) / 2
+            buf.putInt(12, arrayLen)
+            buf.putInt(24, 4)
+            buf.putInt(28, arrayLen / 4 - 2)
+            buf.putInt(32, (arrayLen / 4 - 2) * 4)
+            buf.putInt(36, 4)
+            buf.putInt(40, 96)
+            return out
+        }
+
+        val dir = java.nio.file.Files.createTempDirectory("ck_ext_lm_swap_").toFile()
+        try {
+            val v1Bytes = makeValidCkbfBytes(seedByte = 11, entryCount = 100)
+            val v2Bytes = makeValidCkbfBytes(seedByte = 22, entryCount = 200)
+            val v3Bytes = makeValidCkbfBytes(seedByte = 33, entryCount = 300)
+
+            val tmp1 = File(dir, "import1.tmp").apply { writeBytes(v1Bytes) }
+            val (file1, count1) = ExternalGramManager.commitValidatedLmFile(
+                dir = dir, tmp = tmp1, displayName = "pack-v1.ckbf", packId = "ckbf_60m", nowMs = 1000L
+            )
+            assertEquals("external_1000.lm", file1.name)
+            assertEquals(100, count1)
+            assertEquals(file1.absolutePath, PinyinCollocationLm.externalGramPath())
+            assertEquals(file1.name, ExternalGramManager.readMeta(File(dir, "external.meta")).activeFileName)
+
+            // Hot-swap to v2: must write to a separate versioned file and NEVER overwrite file1 in place
+            val tmp2 = File(dir, "import2.tmp").apply { writeBytes(v2Bytes) }
+            val (file2, count2) = ExternalGramManager.commitValidatedLmFile(
+                dir = dir, tmp = tmp2, displayName = "pack-v2.ckbf", packId = "ckbf_full", nowMs = 2000L
+            )
+            assertEquals("external_2000.lm", file2.name)
+            assertEquals(200, count2)
+            assertTrue("Old mmap-backed file must stay intact on disk during live hot-swap", file1.isFile)
+            assertArrayEquals("Old mmap-backed file bytes must NOT be overwritten in place", v1Bytes, file1.readBytes())
+            assertArrayEquals(v2Bytes, file2.readBytes())
+            assertEquals(file2.absolutePath, PinyinCollocationLm.externalGramPath())
+            assertEquals(file2.name, ExternalGramManager.readMeta(File(dir, "external.meta")).activeFileName)
+
+            // Same-millisecond collision must still allocate a distinct filename without overwriting file2
+            val tmp3 = File(dir, "import3.tmp").apply { writeBytes(v3Bytes) }
+            val (file3, _) = ExternalGramManager.commitValidatedLmFile(
+                dir = dir, tmp = tmp3, displayName = "pack-v3.ckbf", packId = "local", nowMs = 2000L
+            )
+            assertTrue("Collision must allocate a distinct versioned file", file3.name != file2.name && file3.name.startsWith("external_2000_"))
+            assertArrayEquals("Previous active file must remain untouched on same-ms swap", v2Bytes, file2.readBytes())
+            assertEquals(file3.absolutePath, PinyinCollocationLm.externalGramPath())
+
+            // Simulate next process startup init(): stale files (and legacy external.lm) are cleaned up, active file kept
+            val legacyLm = File(dir, "external.lm").apply { writeBytes(v1Bytes) }
+            PinyinCollocationLm.clearExternalGram()
+            val activeMeta = ExternalGramManager.readMeta(File(dir, "external.meta"))
+            assertEquals(file3.name, activeMeta.activeFileName)
+            assertEquals(file3.absolutePath, ExternalGramManager.resolveActiveLmFile(dir, activeMeta).absolutePath)
+            ExternalGramManager.cleanupStaleLmFiles(dir, activeFileName = file3.name)
+
+            assertTrue("Active versioned file must be preserved", file3.isFile)
+            assertFalse("Legacy external.lm should be cleaned on next startup", legacyLm.exists())
+            // On Windows JVM, recently mmapped files can occasionally resist immediate delete until GC;
+            // verify at least meta/active resolution points strictly to file3 and no overwrite occurred.
+            if (!System.getProperty("os.name").orEmpty().lowercase().contains("win")) {
+                assertFalse("Stale file1 should be cleaned up", file1.exists())
+                assertFalse("Stale file2 should be cleaned up", file2.exists())
+            }
+        } finally {
+            PinyinCollocationLm.clearExternalGram()
+            dir.deleteRecursively()
         }
     }
 }

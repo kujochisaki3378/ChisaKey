@@ -19,6 +19,7 @@ class SymbolPacksAndMirrorRouterTest {
         GithubMirrorRouter.setCustomMirrorPrefixForTest("")
         SymbolAssetsIndex.setExternalPackEntries(emptyList(), emptyList())
         SymbolPackManager.setExtraSymbolsForTest(emptyList())
+        reloadBuiltInEmojiAsset()
     }
 
     @Test
@@ -140,6 +141,28 @@ class SymbolPacksAndMirrorRouterTest {
 
         val sameVer = AppUpdateChecker.parseStaticManifest(json, "1.8.1", "国内 CDN (Gcore)")
         assertFalse(sameVer.hasUpdate)
+    }
+
+    @Test
+    fun tearDownReloadRestoresRealEmojiDictAfterStubOverride() {
+        val stubTsv = "🧪\t测试\tceshi\tsymbols\n"
+        SymbolAssetsIndex.loadEmojiFromStreamForTest(gzipBytes(stubTsv).inputStream())
+        assertEquals(1, SymbolAssetsIndex.emojiEntries.size)
+
+        reloadBuiltInEmojiAsset()
+        assertTrue(
+            "Expected real emoji_dict.bin restored with > 1000 entries, got ${SymbolAssetsIndex.emojiEntries.size}",
+            SymbolAssetsIndex.emojiEntries.size > 1000
+        )
+        assertTrue(SymbolAssetsIndex.matchEmojisForPinyin("kaixin").isNotEmpty())
+    }
+
+    private fun reloadBuiltInEmojiAsset() {
+        val asset = listOf(
+            File("src/main/assets/emoji_dict.bin"),
+            File("app/src/main/assets/emoji_dict.bin")
+        ).first { it.isFile }
+        asset.inputStream().use { SymbolAssetsIndex.loadEmojiFromStreamForTest(it) }
     }
 
     private fun gzipBytes(text: String): ByteArray {

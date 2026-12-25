@@ -11,6 +11,7 @@ import android.widget.Toast
 import com.padkeyext.data.japanese.RomajiConverter
 import com.padkeyext.data.pinyin.ChemFormulaEngine
 import com.padkeyext.data.pinyin.PinyinEngine
+import com.padkeyext.data.pinyin.ShuangpinEngine
 import com.padkeyext.data.pinyin.VModeEngine
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.HwSoftKeyboardPolicy
@@ -732,27 +733,24 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
                 return true
             }
         } else if (!event.isShiftPressed) {
-            if (keyCode in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z) {
-                if (state.composingRaw.length >= 48) return true
-                val ch = ('a' + (keyCode - KeyEvent.KEYCODE_A))
-                val cursor = state.composingCursor.coerceIn(0, state.composingRaw.length)
-                val next = state.composingRaw.substring(0, cursor) + ch + state.composingRaw.substring(cursor)
-                updateComposing(next, cursor + 1)
-                return true
+            val appendCh: Char? = when {
+                keyCode in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> 'a' + (keyCode - KeyEvent.KEYCODE_A)
+                state.inputLanguage == InputLanguage.CHINESE && keyCode == KeyEvent.KEYCODE_APOSTROPHE -> '\''
+                state.inputLanguage == InputLanguage.CHINESE && keyCode == KeyEvent.KEYCODE_SEMICOLON &&
+                    ShuangpinEngine.shouldAcceptSemicolon(
+                        state.composingRaw, state.composingCursor, AppPrefs.settings.value.shuangpinScheme
+                    ) -> ';'
+                state.inputLanguage == InputLanguage.CHINESE && state.composingRaw.startsWith("u") &&
+                    keyCode in KeyEvent.KEYCODE_2..KeyEvent.KEYCODE_4 -> '0' + (keyCode - KeyEvent.KEYCODE_0)
+                else -> null
             }
-            if (state.inputLanguage == InputLanguage.CHINESE && keyCode == KeyEvent.KEYCODE_APOSTROPHE) {
+            if (appendCh != null) {
                 if (state.composingRaw.length >= 48) return true
                 val cursor = state.composingCursor.coerceIn(0, state.composingRaw.length)
-                val next = state.composingRaw.substring(0, cursor) + '\'' + state.composingRaw.substring(cursor)
-                updateComposing(next, cursor + 1)
-                return true
-            }
-            if (state.inputLanguage == InputLanguage.CHINESE && state.composingRaw.startsWith("u") && keyCode in KeyEvent.KEYCODE_2..KeyEvent.KEYCODE_4) {
-                if (state.composingRaw.length >= 48) return true
-                val digit = ('0' + (keyCode - KeyEvent.KEYCODE_0))
-                val cursor = state.composingCursor.coerceIn(0, state.composingRaw.length)
-                val next = state.composingRaw.substring(0, cursor) + digit + state.composingRaw.substring(cursor)
-                updateComposing(next, cursor + 1)
+                updateComposing(
+                    state.composingRaw.substring(0, cursor) + appendCh + state.composingRaw.substring(cursor),
+                    cursor + 1
+                )
                 return true
             }
         }

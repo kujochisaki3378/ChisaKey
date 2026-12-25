@@ -65,6 +65,8 @@ object ExternalGramManager {
     private const val TAG = "PadKeyExtExternalGram"
     private const val LM_DIR_NAME = "lm"
     private const val LM_FILE_NAME = "external.lm"
+    private const val VERSIONED_LM_PREFIX = "external_"
+    private const val VERSIONED_LM_SUFFIX = ".lm"
     private const val LEGACY_GRAM_FILE_NAME = "external.gram"
     private const val LEGACY_GRAM_TMP_NAME = "external.gram.tmp"
     private const val IMPORT_TMP_NAME = "external.import.tmp"
@@ -137,23 +139,56 @@ object ExternalGramManager {
     private fun partMetaFile(context: Context): File = File(lmDir(context), PART_META_NAME)
     private fun metaFile(context: Context): File = File(lmDir(context), META_FILE_NAME)
 
-    private data class InstalledMeta(val displayName: String, val enabled: Boolean, val packId: String)
+    internal data class InstalledMeta(
+        val displayName: String, val enabled: Boolean, val packId: String, val activeFileName: String = LM_FILE_NAME
+    )
 
-    private fun readMeta(file: File): InstalledMeta {
-        if (!file.isFile) return InstalledMeta("external.lm", enabled = true, packId = "")
+    internal fun readMeta(file: File): InstalledMeta {
+        if (!file.isFile) return InstalledMeta("external.lm", true, "", LM_FILE_NAME)
         return runCatching {
-            val parts = file.readText(Charsets.UTF_8).trim().split('\t')
-            val name = parts.getOrNull(0)?.takeIf { it.isNotBlank() } ?: "external.lm"
-            val enabled = parts.getOrNull(1)?.toBooleanStrictOrNull() ?: true
-            val packId = parts.getOrNull(2).orEmpty()
-            InstalledMeta(name, enabled, packId)
-        }.getOrDefault(InstalledMeta("external.lm", enabled = true, packId = ""))
+            val p = file.readText(Charsets.UTF_8).trim().split('\t')
+            val name = p.getOrNull(0)?.takeIf { it.isNotBlank() } ?: "external.lm"
+            val active = p.getOrNull(3)?.trim()?.let { File(it).name }?.takeIf { it.isNotEmpty() } ?: LM_FILE_NAME
+            InstalledMeta(name, p.getOrNull(1)?.toBooleanStrictOrNull() ?: true, p.getOrNull(2).orEmpty(), active)
+        }.getOrDefault(InstalledMeta("external.lm", true, "", LM_FILE_NAME))
     }
 
-    private fun writeMeta(file: File, displayName: String, enabled: Boolean, packId: String) {
+    internal fun writeMeta(
+        file: File, displayName: String, enabled: Boolean, packId: String, activeFileName: String = LM_FILE_NAME
+    ) {
         val cleanName = displayName.replace('\t', ' ').replace('\n', ' ').trim().ifEmpty { "external.lm" }
         val cleanPack = packId.replace('\t', ' ').replace('\n', ' ').trim()
-        file.writeText("$cleanName\t$enabled\t$cleanPack", Charsets.UTF_8)
+        val cleanFile = File(activeFileName.replace('\t', ' ').replace('\n', ' ').trim()).name.ifEmpty { LM_FILE_NAME }
+        file.parentFile?.mkdirs()
+        file.writeText("$cleanName\t$enabled\t$cleanPack\t$cleanFile", Charsets.UTF_8)
+    }
+
+    internal fun isVersionedLmFileName(name: String): Boolean =
+        name.startsWith(VERSIONED_LM_PREFIX) && name.endsWith(VERSIONED_LM_SUFFIX)
+
+    internal fun allocateVersionedLmFile(dir: File, nowMs: Long = System.currentTimeMillis()): File {
+        dir.mkdirs()
+        var candidate = File(dir, "$VERSIONED_LM_PREFIX$nowMs$VERSIONED_LM_SUFFIX")
+        var seq = 1
+        while (candidate.exists()) candidate = File(dir, "${VERSIONED_LM_PREFIX}${nowMs}_${seq++}$VERSIONED_LM_SUFFIX")
+        return candidate
+    }
+
+    internal fun resolveActiveLmFile(dir: File, meta: InstalledMeta): File {
+        val byMeta = File(dir, File(meta.activeFileName).name.ifEmpty { LM_FILE_NAME })
+        if (byMeta.isFile) return byMeta
+        val defaultFile = File(dir, LM_FILE_NAME)
+        return if (defaultFile.isFile) defaultFile else byMeta
+    }
+
+    internal fun cleanupStaleLmFiles(dir: File, activeFileName: String?) {
+        val loadedName = PinyinCollocationLm.externalGramPath()?.let { File(it).name }
+        dir.listFiles()?.forEach { f ->
+            val n = f.name
+            if (f.isFile && (n == LM_FILE_NAME || n == LEGACY_GRAM_FILE_NAME || isVersionedLmFileName(n)) &&
+                n != activeFileName && n != loadedName
+            ) f.delete()
+        }
     }
 
     internal fun readPartialMeta(file: File): PartialDownloadMeta {
@@ -278,48 +313,49 @@ object ExternalGramManager {
      */
     fun init(context: Context) {
         synchronized(lock) {
+            val dir = lmDir(context)
             if (!_state.value.isBusy) {
                 legacyTmpFile(context).delete()
                 importTmpFile(context).delete()
             }
-            val out = lmFile(context)
+            val mFile = metaFile(context)
+            val meta = readMeta(mFile)
+            var out = resolveActiveLmFile(dir, meta)
             val legacy = legacyGramFile(context)
             if (!out.isFile && legacy.isFile) {
-                legacy.renameTo(out)
+                val migrated = lmFile(context)
+                if (legacy.renameTo(migrated)) out = migrated
             }
-            val mFile = metaFile(context)
             val (partId, partBytes) = readPartialInfo(context)
             if (out.isFile) {
                 val count = PinyinCollocationLm.validateExternalLmFile(out)
                 if (count == null) {
-                    Log.w(TAG, "Removing corrupted external LM file")
+                    Log.w(TAG, "Removing corrupted external LM file: ${out.name}")
                     PinyinCollocationLm.clearExternalGram()
                     out.delete()
                     mFile.delete()
+                    cleanupStaleLmFiles(dir, activeFileName = null)
                     publishIdle(context, installed = false, partialPackId = partId, partialBytes = partBytes)
                 } else {
-                    val meta = readMeta(mFile)
-                    if (meta.enabled && !PinyinCollocationLm.isExternalGramLoaded()) {
+                    if (meta.enabled && PinyinCollocationLm.externalGramPath() != out.absolutePath) {
                         PinyinCollocationLm.loadExternalGram(out)
                     } else if (!meta.enabled && PinyinCollocationLm.isExternalGramLoaded()) {
                         PinyinCollocationLm.clearExternalGram()
                     }
+                    cleanupStaleLmFiles(dir, activeFileName = out.name)
                     publishIdle(
-                        context = context,
-                        installed = true,
+                        context = context, installed = true,
                         enabled = meta.enabled && PinyinCollocationLm.isExternalGramLoaded(),
-                        packId = meta.packId,
-                        displayName = meta.displayName,
-                        fileSizeBytes = out.length(),
-                        entryCount = count,
-                        partialPackId = partId,
-                        partialBytes = partBytes
+                        packId = meta.packId, displayName = meta.displayName,
+                        fileSizeBytes = out.length(), entryCount = count,
+                        partialPackId = partId, partialBytes = partBytes
                     )
                 }
             } else {
                 if (PinyinCollocationLm.isExternalGramLoaded()) {
                     PinyinCollocationLm.clearExternalGram()
                 }
+                cleanupStaleLmFiles(dir, activeFileName = null)
                 publishIdle(context, installed = false, partialPackId = partId, partialBytes = partBytes)
             }
         }
@@ -327,18 +363,19 @@ object ExternalGramManager {
 
     fun setEnabled(context: Context, enabled: Boolean) {
         synchronized(lock) {
+            val dir = lmDir(context)
             if (!_state.value.isBusy) {
                 legacyTmpFile(context).delete()
                 importTmpFile(context).delete()
             }
-            val out = lmFile(context)
             val mFile = metaFile(context)
+            val meta = readMeta(mFile)
+            val out = resolveActiveLmFile(dir, meta)
             if (!out.isFile) {
                 PinyinCollocationLm.clearExternalGram()
                 publishIdle(context, installed = false, statusMessage = "未安装外挂语言模型")
                 return
             }
-            val meta = readMeta(mFile)
             val count = PinyinCollocationLm.validateExternalLmFile(out)
             if (count == null) {
                 PinyinCollocationLm.clearExternalGram()
@@ -347,7 +384,7 @@ object ExternalGramManager {
                 publishIdle(context, installed = false, statusMessage = "外挂模型文件损坏，已清理并回退内置模型")
                 return
             }
-            writeMeta(mFile, meta.displayName, enabled, meta.packId)
+            writeMeta(mFile, meta.displayName, enabled, meta.packId, out.name)
             val active = if (enabled) {
                 PinyinCollocationLm.loadExternalGram(out)
             } else {
@@ -355,13 +392,9 @@ object ExternalGramManager {
                 false
             }
             publishIdle(
-                context = context,
-                installed = true,
-                enabled = active,
-                packId = meta.packId,
-                displayName = meta.displayName,
-                fileSizeBytes = out.length(),
-                entryCount = count,
+                context = context, installed = true, enabled = active,
+                packId = meta.packId, displayName = meta.displayName,
+                fileSizeBytes = out.length(), entryCount = count,
                 statusMessage = if (active) {
                     "已启用外挂语言模型：${meta.displayName}（已即时生效）"
                 } else {
@@ -373,9 +406,9 @@ object ExternalGramManager {
 
     fun deleteInstalled(context: Context) {
         synchronized(lock) {
+            val dir = lmDir(context)
             PinyinCollocationLm.clearExternalGram()
-            lmFile(context).delete()
-            legacyGramFile(context).delete()
+            cleanupStaleLmFiles(dir, activeFileName = null)
             legacyTmpFile(context).delete()
             importTmpFile(context).delete()
             metaFile(context).delete()
@@ -747,55 +780,53 @@ object ExternalGramManager {
         )
     }
 
-    private fun installValidatedTmp(
-        context: Context,
-        tmp: File,
-        displayName: String,
-        packId: String,
-        expectedSha256: String = ""
-    ) {
+    internal fun commitValidatedLmFile(
+        dir: File, tmp: File, displayName: String, packId: String,
+        expectedSha256: String = "", nowMs: Long = System.currentTimeMillis()
+    ): Pair<File, Int> {
         val count = PinyinCollocationLm.validateExternalLmFile(tmp)
             ?: throw IntegrityCheckException("不是有效的 .ckbf 或 Rime .gram 模型文件，或下载不完整")
         verifyOptionalSha256(tmp, expectedSha256)
         synchronized(lock) {
-            PinyinCollocationLm.clearExternalGram()
-            val out = lmFile(context)
-            if (out.exists()) out.delete()
+            val out = allocateVersionedLmFile(dir, nowMs)
             if (!tmp.renameTo(out)) {
-                tmp.copyTo(out, overwrite = true)
+                tmp.copyTo(out, overwrite = false)
                 tmp.delete()
             }
-            legacyGramFile(context).delete()
-            writeMeta(metaFile(context), displayName, enabled = true, packId = packId)
-            val mounted = PinyinCollocationLm.loadExternalGram(out)
-            if (!mounted) {
+            val mFile = File(dir, META_FILE_NAME)
+            val prevMetaText = if (mFile.isFile) runCatching { mFile.readText(Charsets.UTF_8) }.getOrNull() else null
+            writeMeta(mFile, displayName, enabled = true, packId = packId, activeFileName = out.name)
+            if (!PinyinCollocationLm.loadExternalGram(out)) {
+                if (prevMetaText != null) mFile.writeText(prevMetaText, Charsets.UTF_8) else mFile.delete()
+                out.delete()
                 throw IOException("文件头校验通过但 mmap 挂载失败")
             }
-            publishIdle(
-                context = context,
-                installed = true,
-                enabled = true,
-                packId = packId,
-                displayName = displayName,
-                fileSizeBytes = out.length(),
-                entryCount = count,
-                partialPackId = "",
-                partialBytes = 0L,
-                statusMessage = "已安装并挂载 $displayName（${formatMb(out.length())} · 零 GC mmap 已即时生效）"
-            )
+            return out to count
         }
+    }
+
+    private fun installValidatedTmp(
+        context: Context, tmp: File, displayName: String, packId: String, expectedSha256: String = ""
+    ) {
+        val (out, count) = commitValidatedLmFile(lmDir(context), tmp, displayName, packId, expectedSha256)
+        publishIdle(
+            context = context, installed = true, enabled = true, packId = packId, displayName = displayName,
+            fileSizeBytes = out.length(), entryCount = count, partialPackId = "", partialBytes = 0L,
+            statusMessage = "已安装并挂载 $displayName（${formatMb(out.length())} · 零 GC mmap 已即时生效）"
+        )
     }
 
     private fun restoreIdleWithMessage(context: Context, msg: String) {
         synchronized(lock) {
+            val dir = lmDir(context)
             if (!_state.value.isBusy) {
                 legacyTmpFile(context).delete()
                 importTmpFile(context).delete()
             }
-            val out = lmFile(context)
+            val meta = readMeta(metaFile(context))
+            val out = resolveActiveLmFile(dir, meta)
             val (partId, partBytes) = readPartialInfo(context)
             if (out.isFile) {
-                val meta = readMeta(metaFile(context))
                 val count = PinyinCollocationLm.validateExternalLmFile(out) ?: 0
                 publishIdle(
                     context = context,

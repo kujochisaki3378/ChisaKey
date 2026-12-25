@@ -132,6 +132,39 @@ object ShuangpinEngine {
     }
 
     /**
+     * Returns true when `';'` should be appended into `composingRaw` as the MSPY/SOGOU `ing` final
+     * rather than committed as a Chinese semicolon `；`.
+     */
+    fun shouldAcceptSemicolon(
+        composingRaw: String,
+        cursorPos: Int,
+        scheme: ShuangpinScheme
+    ): Boolean {
+        if (scheme != ShuangpinScheme.MSPY && scheme != ShuangpinScheme.SOGOU) return false
+        if (composingRaw.isEmpty()) return false
+        if (composingRaw[0] in '2'..'9') return false
+        if (PinyinEngine.isUrlOrEmailRaw(composingRaw)) return false
+        val isExplicitVMode = composingRaw.startsWith("v", ignoreCase = true) && (
+            (composingRaw.length >= 2 && composingRaw[1].isDigit()) ||
+                (ChemFormulaEngine.isChemModeRaw(composingRaw) &&
+                    composingRaw.length >= 3 &&
+                    composingRaw.substring(2).any { !it.isLetter() })
+            )
+        if (isExplicitVMode) return false
+        if (composingRaw.startsWith("u") && composingRaw.any { it in '2'..'4' }) return false
+
+        val cursor = cursorPos.coerceIn(0, composingRaw.length)
+        if (cursor == 0) return false
+        val prefix = composingRaw.substring(0, cursor)
+        if (prefix.last() == '\'') return false
+        val lastSpan = decode(prefix, scheme).spans.lastOrNull() ?: return false
+        if (lastSpan.rawEnd != prefix.length || lastSpan.rawEnd - lastSpan.rawStart != 1) return false
+        val initialKey = prefix[lastSpan.rawStart]
+        if (initialKey !in 'a'..'z' && initialKey !in 'A'..'Z') return false
+        return decodePair(initialKey, ';', scheme) != null
+    }
+
+    /**
      * Decodes a 2-key Shuangpin pair `(k1, k2)` into a canonical full-pinyin syllable, or null if invalid.
      */
     fun decodePair(k1: Char, k2: Char, scheme: ShuangpinScheme): String? {

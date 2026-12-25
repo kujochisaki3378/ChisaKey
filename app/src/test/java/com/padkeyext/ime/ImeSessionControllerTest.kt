@@ -7,6 +7,7 @@ import com.padkeyext.data.pinyin.PinyinCollocationLm
 import com.padkeyext.data.pinyin.PinyinDictIndex
 import com.padkeyext.data.pinyin.PinyinEngine
 import com.padkeyext.data.pinyin.PinyinLexiconEpoch
+import com.padkeyext.data.pinyin.ShuangpinEngine
 import com.padkeyext.data.pinyin.ShuangpinScheme
 import com.padkeyext.data.prefs.ChineseKeyLayout
 import com.padkeyext.data.prefs.InputLanguage
@@ -326,6 +327,61 @@ class ImeSessionControllerTest {
         session.updateComposing("nihk") // 自然码: ni=ni, hk=hao
         assertEquals("你好", state.value.candidates.first().text)
         assertTrue("Expected raw shuangpin keys displayed, got ${state.value.composingDisplay}", state.value.composingDisplay.contains("hk"))
+    }
+
+    @Test
+    fun shuangpinMspyAndSogouSemicolonRoutesIngAndIdleCommitsChineseSemicolon() {
+        for (scheme in listOf(ShuangpinScheme.MSPY, ShuangpinScheme.SOGOU)) {
+            val (state, host, session) = newSession(
+                settings = PadKeySettings(shuangpinScheme = scheme, shuangpinDisplayRawKeys = false)
+            )
+            // 1. Idle ';' must NOT enter composing -> routes to Chinese semicolon '；'
+            assertFalse(
+                "Idle composing must not absorb ';' for $scheme",
+                ShuangpinEngine.shouldAcceptSemicolon(state.value.composingRaw, state.value.composingCursor, scheme)
+            )
+            host.commitDirectText("；")
+            assertEquals("；", host.committed.toString())
+
+            // 2. Composing initial 'j' accepts ';' -> 'j;' decodes to 'jing'
+            session.updateComposing("j")
+            assertTrue(
+                "Initial 'j' must accept ';' as 'ing' final for $scheme",
+                ShuangpinEngine.shouldAcceptSemicolon(state.value.composingRaw, state.value.composingCursor, scheme)
+            )
+            session.updateComposing("j;")
+            assertEquals("jing", state.value.composingDisplay)
+            assertTrue("Expected candidates for j; (jing) under $scheme", state.value.candidates.isNotEmpty())
+            assertEquals("jing", session.resolveCanonicalPinyinCode("j;", state.value, isFullComposing = true))
+
+            // Already paired 'j;' is NOT at initial position -> next ';' falls back to punctuation
+            assertFalse(
+                "Completed syllable 'j;' must not absorb another ';' for $scheme",
+                ShuangpinEngine.shouldAcceptSemicolon(state.value.composingRaw, state.value.composingCursor, scheme)
+            )
+
+            val topWord = state.value.candidates.first().text
+            session.commitCandidateAt(0)
+            assertEquals("；$topWord", host.committed.toString())
+            assertTrue("Expected canonical 'jing' learned for $scheme", host.learnedWords.contains("jing" to topWord))
+
+            // 3. Multi-syllable 'bzj;' (MSPY/SOGOU: z=ei, ;=ing) -> "bei'jing" -> 北京
+            session.updateComposing("bzj")
+            assertTrue(ShuangpinEngine.shouldAcceptSemicolon("bzj", 3, scheme))
+            session.updateComposing("bzj;")
+            assertEquals("bei'jing", state.value.composingDisplay)
+            assertEquals("北京", state.value.candidates.first().text)
+
+            // 4. Guards: non-ing initial, non-MSPY/SOGOU schemes, u/v/url modes must NOT absorb ';'
+            assertFalse(ShuangpinEngine.shouldAcceptSemicolon("a", 1, scheme))
+            assertFalse(ShuangpinEngine.shouldAcceptSemicolon("v1j", 3, scheme))
+            assertFalse(ShuangpinEngine.shouldAcceptSemicolon("a@b.j", 5, scheme))
+            assertFalse(ShuangpinEngine.shouldAcceptSemicolon("u2j", 3, scheme))
+            assertFalse(ShuangpinEngine.shouldAcceptSemicolon("j", 0, scheme))
+        }
+        assertFalse(ShuangpinEngine.shouldAcceptSemicolon("j", 1, ShuangpinScheme.XIAOHE))
+        assertFalse(ShuangpinEngine.shouldAcceptSemicolon("j", 1, ShuangpinScheme.ZIRANMA))
+        assertFalse(ShuangpinEngine.shouldAcceptSemicolon("j", 1, ShuangpinScheme.OFF))
     }
 
     // --- 4. Mixed CN/EN & URL/email ---

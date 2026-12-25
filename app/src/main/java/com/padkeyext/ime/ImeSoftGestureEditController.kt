@@ -11,6 +11,7 @@ import com.padkeyext.data.input.SmartInputHelper
 import com.padkeyext.data.pinyin.ChemFormulaEngine
 import com.padkeyext.data.pinyin.PinyinBigramIndex
 import com.padkeyext.data.pinyin.PinyinEngine
+import com.padkeyext.data.pinyin.ShuangpinEngine
 import com.padkeyext.data.pinyin.VModeEngine
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.InputLanguage
@@ -212,6 +213,15 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
             }
             if (state.composingRaw.startsWith("u") && ch in '2'..'4') {
                 insertComposingChar(ch)
+                return
+            }
+            if (ch == ';' && ShuangpinEngine.shouldAcceptSemicolon(
+                    state.composingRaw,
+                    state.composingCursor,
+                    AppPrefs.settings.value.shuangpinScheme
+                )
+            ) {
+                insertComposingChar(';')
                 return
             }
             if (ch in 'a'..'z' || (ch == '\'' && state.composingRaw.isNotEmpty())) {
