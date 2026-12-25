@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -31,6 +33,8 @@ import com.padkeyext.data.prefs.SoftLetterLongPressMode
 @Composable
 internal fun EqualWidthSplitAbcKeyboard(
     config: SoftAbcSplitConfig,
+    isComposingActiveState: State<Boolean>,
+    composingRawProvider: () -> String,
     softInputActions: ImeSoftInputActions,
     layoutPanelActions: ImeLayoutAndPanelActions,
     gestureActions: SoftAbcGestureActions
@@ -40,7 +44,6 @@ internal fun EqualWidthSplitAbcKeyboard(
     val showExtraMidlineKeys = config.showExtraMidlineKeys
     val showNumberRow = config.showNumberRow
     val enableSpatialGuard = config.enableSpatialGuard
-    val composingRaw = config.composingRaw
     val palette = config.palette
     val punct = config.punct
     val inputLanguage = config.inputLanguage
@@ -83,29 +86,40 @@ internal fun EqualWidthSplitAbcKeyboard(
     val onOpenSymbol = layoutPanelActions.onOpenSymbol
     val onToggleChineseMode = layoutPanelActions.onToggleChineseMode
     val isUpper = inputLanguage == InputLanguage.CHINESE || shiftMode != SoftShiftMode.OFF
-    val shiftIcon = when (shiftMode) {
-        SoftShiftMode.OFF -> "⇧"
-        SoftShiftMode.SINGLE -> "⬆"
-        SoftShiftMode.LOCKED -> "⇪"
-    }
     val isCnPinyin = inputLanguage == InputLanguage.CHINESE
-    val isCnComposing = isCnPinyin && composingRaw.isNotEmpty()
-    val latestComposing by rememberUpdatedState(composingRaw)
+    val latestComposingRawProvider by rememberUpdatedState(composingRawProvider)
+    val latestIsCnPinyin by rememberUpdatedState(isCnPinyin)
+    val latestEnableSpatialGuard by rememberUpdatedState(enableSpatialGuard)
+    val latestOnLetterTap by rememberUpdatedState(onLetterTap)
 
-    fun guardedTap(ch: Char, posture: TouchPosture, tx: Float, ty: Float, w: Int, h: Int) {
-        val resolved = SoftTouchSpatialGuard.resolveLetterTap(
-            tappedChar = ch,
-            tapX = tx,
-            tapY = ty,
-            keyWidthPx = w,
-            keyHeightPx = h,
-            posture = posture,
-            composingRaw = latestComposing,
-            isChinesePinyinMode = isCnPinyin,
-            enabled = enableSpatialGuard
-        )
-        onLetterTap(resolved)
+    val guardedTap: (Char, TouchPosture, Float, Float, Int, Int) -> Unit = remember {
+        { ch, posture, tx, ty, w, h ->
+            val resolved = SoftTouchSpatialGuard.resolveLetterTap(
+                tappedChar = ch,
+                tapX = tx,
+                tapY = ty,
+                keyWidthPx = w,
+                keyHeightPx = h,
+                posture = posture,
+                composingRaw = latestComposingRawProvider(),
+                isChinesePinyinMode = latestIsCnPinyin,
+                enabled = latestEnableSpatialGuard
+            )
+            latestOnLetterTap(resolved)
+        }
     }
+    val onInsertApostrophe = remember(onLetterTap) { { onLetterTap('\'') } }
+    val numLeft = remember { listOf("1", "2", "3", "4", "5") }
+    val numRight = remember { listOf("6", "7", "8", "9", "0") }
+    val leftR2 = remember { listOf('a', 's', 'd', 'f', 'g') }
+    val rightR2 = remember(inputLanguage) {
+        if (inputLanguage == InputLanguage.JAPANESE) {
+            listOf('g', 'h', 'j', 'k', 'l', 'ー')
+        } else {
+            listOf('g', 'h', 'j', 'k', 'l')
+        }
+    }
+    val rightR3 = remember { listOf('v', 'b', 'n', 'm') }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -119,20 +133,26 @@ internal fun EqualWidthSplitAbcKeyboard(
         val canFitExtra = showExtraMidlineKeys && centerGap >= (keyUnit * 2 + keyGap * 4 + 14.dp)
         val staggerIndent = keyUnit * 0.40f
         val modKeyW = (coreWingW - keyUnit * 4 - keyGap * 4).coerceAtLeast(keyUnit * 1.15f)
-        val leftR1 = if (canFitExtra) {
-            listOf('q' to "1", 'w' to "2", 'e' to "3", 'r' to "4", 't' to "5", 'y' to "6")
-        } else {
-            listOf('q' to "1", 'w' to "2", 'e' to "3", 'r' to "4", 't' to "5")
+        val leftR1 = remember(canFitExtra) {
+            if (canFitExtra) {
+                listOf('q' to "1", 'w' to "2", 'e' to "3", 'r' to "4", 't' to "5", 'y' to "6")
+            } else {
+                listOf('q' to "1", 'w' to "2", 'e' to "3", 'r' to "4", 't' to "5")
+            }
         }
-        val rightR1 = if (canFitExtra) {
-            listOf('t' to "5", 'y' to "6", 'u' to "7", 'i' to "8", 'o' to "9", 'p' to "0")
-        } else {
-            listOf('y' to "6", 'u' to "7", 'i' to "8", 'o' to "9", 'p' to "0")
+        val rightR1 = remember(canFitExtra) {
+            if (canFitExtra) {
+                listOf('t' to "5", 'y' to "6", 'u' to "7", 'i' to "8", 'o' to "9", 'p' to "0")
+            } else {
+                listOf('y' to "6", 'u' to "7", 'i' to "8", 'o' to "9", 'p' to "0")
+            }
         }
-        val leftR3 = if (canFitExtra) {
-            listOf('z', 'x', 'c', 'v', 'b')
-        } else {
-            listOf('z', 'x', 'c', 'v')
+        val leftR3 = remember(canFitExtra) {
+            if (canFitExtra) {
+                listOf('z', 'x', 'c', 'v', 'b')
+            } else {
+                listOf('z', 'x', 'c', 'v')
+            }
         }
 
         Column(
@@ -143,7 +163,7 @@ internal fun EqualWidthSplitAbcKeyboard(
                 val numRowH = (keyHeight * 0.72f).coerceAtLeast(32.dp)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Row(horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-                        listOf("1", "2", "3", "4", "5").forEach { d ->
+                        numLeft.forEach { d ->
                             SoftKeyCap(
                                 label = d,
                                 height = numRowH,
@@ -156,7 +176,7 @@ internal fun EqualWidthSplitAbcKeyboard(
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-                        listOf("6", "7", "8", "9", "0").forEach { d ->
+                        numRight.forEach { d ->
                             SoftKeyCap(
                                 label = d,
                                 height = numRowH,
@@ -240,7 +260,7 @@ internal fun EqualWidthSplitAbcKeyboard(
                     modifier = Modifier.padding(start = staggerIndent),
                     horizontalArrangement = Arrangement.spacedBy(keyGap)
                 ) {
-                    listOf('a', 's', 'd', 'f', 'g').forEachIndexed { idx, ch ->
+                    leftR2.forEachIndexed { idx, ch ->
                         val sub = resolveSoftSub(ch.toString(), punct.abcR2[idx], customFlickMap)
                         SoftKeyCap(
                             label = if (isUpper) ch.uppercaseChar().toString() else ch.toString(),
@@ -273,11 +293,6 @@ internal fun EqualWidthSplitAbcKeyboard(
                     modifier = Modifier.padding(end = if (inputLanguage == InputLanguage.JAPANESE) 0.dp else staggerIndent),
                     horizontalArrangement = Arrangement.spacedBy(keyGap)
                 ) {
-                    val rightR2 = if (inputLanguage == InputLanguage.JAPANESE) {
-                        listOf('g', 'h', 'j', 'k', 'l', 'ー')
-                    } else {
-                        listOf('g', 'h', 'j', 'k', 'l')
-                    }
                     rightR2.forEachIndexed { idx, ch ->
                         val sub = if (ch == 'ー') "" else resolveSoftSub(ch.toString(), punct.abcR2[idx + 4], customFlickMap)
                         SoftKeyCap(
@@ -313,17 +328,19 @@ internal fun EqualWidthSplitAbcKeyboard(
             // Row 3: Wide Shift + Z X C V (+ optional inward B) | V B N M + Wide Backspace
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Row(horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-                    SoftKeyCap(
-                        label = if (isCnComposing) "分词" else shiftIcon,
+                    SoftShiftOrSegmentKey(
+                        isComposingActiveState = isComposingActiveState,
+                        isChineseMode = isCnPinyin,
+                        shiftMode = shiftMode,
                         height = keyHeight,
                         weight = 1f,
                         fixedWidth = modKeyW,
-                        kind = if (!isCnComposing && shiftMode != SoftShiftMode.OFF) SoftKeyKind.ENTER else SoftKeyKind.FN,
                         palette = palette,
-                        onTap = { if (isCnComposing) onLetterTap('\'') else onShiftTap() },
-                        onLongPress = if (!isCnComposing) onShiftLongPress else null,
-                        onLongPressStateChange = onLongPressStateChange,
-                        onPressedChanged = { held -> if (!isCnComposing) onShiftPressedChanged(held) else if (!held) onShiftPressedChanged(false) }
+                        onInsertApostrophe = onInsertApostrophe,
+                        onShiftTap = onShiftTap,
+                        onShiftLongPress = onShiftLongPress,
+                        onShiftPressedChanged = onShiftPressedChanged,
+                        onLongPressStateChange = onLongPressStateChange
                     )
                     leftR3.forEachIndexed { idx, ch ->
                         val sub = resolveSoftSub(ch.toString(), punct.abcR3[idx], customFlickMap)
@@ -355,7 +372,7 @@ internal fun EqualWidthSplitAbcKeyboard(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-                    listOf('v', 'b', 'n', 'm').forEachIndexed { idx, ch ->
+                    rightR3.forEachIndexed { idx, ch ->
                         val sub = resolveSoftSub(ch.toString(), punct.abcR3[idx + 3], customFlickMap)
                         SoftKeyCap(
                             label = if (isUpper) ch.uppercaseChar().toString() else ch.toString(),

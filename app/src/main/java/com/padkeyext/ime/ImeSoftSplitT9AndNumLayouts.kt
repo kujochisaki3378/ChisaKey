@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,9 +31,8 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun SplitT9LeftHalf(
     config: T9LayoutConfig,
-    composingRaw: String,
-    syllableOptions: List<String>,
-    lockedSyllables: List<String> = emptyList(),
+    composingState: State<SoftKeyboardComposingState>,
+    isComposingActiveState: State<Boolean>,
     spaceIsSelectRole: Boolean = false,
     softInputActions: ImeSoftInputActions,
     layoutPanelActions: ImeLayoutAndPanelActions,
@@ -77,78 +77,15 @@ internal fun SplitT9LeftHalf(
             .height(top3Height),
         horizontalArrangement = Arrangement.spacedBy(keyGap)
     ) {
-        LazyColumn(
-            modifier = Modifier
-                .weight(1.25f)
-                .fillMaxHeight()
-                .clip(shape)
-                .background(palette.fnBg.copy(alpha = 0.85f))
-                .padding(3.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            if (composingRaw.isNotEmpty() && (lockedSyllables.isNotEmpty() || syllableOptions.isNotEmpty())) {
-                itemsIndexed(lockedSyllables) { idx, syl ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.enterBg)
-                            .clickable { onT9SelectSyllable("__unlock__:$idx") },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "✓ $syl",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = palette.enterText,
-                            maxLines = 1,
-                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                        )
-                    }
-                }
-                items(syllableOptions) { syl ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.keyBg.copy(alpha = 0.72f))
-                            .clickable { onT9SelectSyllable(syl) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = syl,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.keyText,
-                            maxLines = 1,
-                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                        )
-                    }
-                }
-            } else {
-                items(quickPuncts) { sym ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.keyBg.copy(alpha = 0.65f))
-                            .clickable { onText(sym) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = sym,
-                            fontSize = 14.sp,
-                            color = palette.keyText,
-                            maxLines = 1,
-                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                        )
-                    }
-                }
-            }
-        }
+        SoftT9SyllableOrPunctColumn(
+            composingState = composingState,
+            weight = 1.25f,
+            palette = palette,
+            quickPuncts = quickPuncts,
+            compactStyle = true,
+            onT9SelectSyllable = onT9SelectSyllable,
+            onText = onText
+        )
 
         Column(
             modifier = Modifier
@@ -160,25 +97,35 @@ internal fun SplitT9LeftHalf(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
                     rowSpecs.forEach { (digitCh, defLbl, defSub) ->
                         val sub = resolveSoftSub("t9_$digitCh", defSub, customFlickMap)
-                        SoftKeyCap(
-                            label = if (digitCh == '1') (if (composingRaw.isNotEmpty()) "分词" else defLbl) else defLbl,
-                            subTop = formatSubLabelDisplay(sub),
-                            height = keyHeight,
-                            weight = 1f,
-                            kind = if (digitCh == '1') SoftKeyKind.FN else SoftKeyKind.CHAR,
-                            palette = palette,
-                            enableFlickUp = enableFlick && sub.isNotEmpty(),
-                            onTap = {
-                                if (digitCh == '1') {
-                                    if (composingRaw.isNotEmpty()) onT9Digit('\'') else onText("@")
-                                } else {
-                                    onT9Digit(digitCh)
-                                }
-                            },
-                            onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
-                            onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
-                            onLongPressStateChange = onLongPressStateChange
-                        )
+                        if (digitCh == '1') {
+                            SoftT9Key1(
+                                isComposingActiveState = isComposingActiveState,
+                                defLbl = defLbl,
+                                sub = sub,
+                                height = keyHeight,
+                                palette = palette,
+                                enableFlick = enableFlick,
+                                enableLongPress = enableLongPress,
+                                onT9Digit = onT9Digit,
+                                onText = onText,
+                                onSubSymbol = onSubSymbol,
+                                onLongPressStateChange = onLongPressStateChange
+                            )
+                        } else {
+                            SoftKeyCap(
+                                label = defLbl,
+                                subTop = formatSubLabelDisplay(sub),
+                                height = keyHeight,
+                                weight = 1f,
+                                kind = SoftKeyKind.CHAR,
+                                palette = palette,
+                                enableFlickUp = enableFlick && sub.isNotEmpty(),
+                                onTap = { onT9Digit(digitCh) },
+                                onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
+                                onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
+                                onLongPressStateChange = onLongPressStateChange
+                            )
+                        }
                     }
                 }
             }
@@ -232,7 +179,7 @@ internal fun SplitT9LeftHalf(
 @Composable
 internal fun SplitT9RightHalf(
     config: T9LayoutConfig,
-    composingRaw: String,
+    isComposingActiveState: State<Boolean>,
     spaceIsSelectRole: Boolean = false,
     softInputActions: ImeSoftInputActions,
     layoutPanelActions: ImeLayoutAndPanelActions,
@@ -290,25 +237,35 @@ internal fun SplitT9RightHalf(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
                     rowSpecs.forEach { (digitCh, defLbl, defSub) ->
                         val sub = resolveSoftSub("t9_$digitCh", defSub, customFlickMap)
-                        SoftKeyCap(
-                            label = if (digitCh == '1') (if (composingRaw.isNotEmpty()) "分词" else defLbl) else defLbl,
-                            subTop = formatSubLabelDisplay(sub),
-                            height = keyHeight,
-                            weight = 1f,
-                            kind = if (digitCh == '1') SoftKeyKind.FN else SoftKeyKind.CHAR,
-                            palette = palette,
-                            enableFlickUp = enableFlick && sub.isNotEmpty(),
-                            onTap = {
-                                if (digitCh == '1') {
-                                    if (composingRaw.isNotEmpty()) onT9Digit('\'') else onText("@")
-                                } else {
-                                    onT9Digit(digitCh)
-                                }
-                            },
-                            onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
-                            onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
-                            onLongPressStateChange = onLongPressStateChange
-                        )
+                        if (digitCh == '1') {
+                            SoftT9Key1(
+                                isComposingActiveState = isComposingActiveState,
+                                defLbl = defLbl,
+                                sub = sub,
+                                height = keyHeight,
+                                palette = palette,
+                                enableFlick = enableFlick,
+                                enableLongPress = enableLongPress,
+                                onT9Digit = onT9Digit,
+                                onText = onText,
+                                onSubSymbol = onSubSymbol,
+                                onLongPressStateChange = onLongPressStateChange
+                            )
+                        } else {
+                            SoftKeyCap(
+                                label = defLbl,
+                                subTop = formatSubLabelDisplay(sub),
+                                height = keyHeight,
+                                weight = 1f,
+                                kind = SoftKeyKind.CHAR,
+                                palette = palette,
+                                enableFlickUp = enableFlick && sub.isNotEmpty(),
+                                onTap = { onT9Digit(digitCh) },
+                                onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
+                                onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
+                                onLongPressStateChange = onLongPressStateChange
+                            )
+                        }
                     }
                 }
             }
@@ -332,23 +289,19 @@ internal fun SplitT9RightHalf(
                 )
             }
             Row(Modifier.fillMaxWidth()) {
-                if (composingRaw.isNotEmpty()) {
-                    SoftKeyCap("重输", height = keyHeight, weight = 1f, kind = SoftKeyKind.FN, palette = palette, onTap = onT9Clear)
-                } else {
-                    SoftKeyCap(
-                        label = punct.comma,
-                        subTop = "？",
-                        height = keyHeight,
-                        weight = 1f,
-                        kind = SoftKeyKind.FN,
-                        palette = palette,
-                        enableFlickUp = enableFlick,
-                        onTap = { onText(punct.comma) },
-                        onLongPress = if (enableLongPress) ({ onSubSymbol("？", false) }) else null,
-                        onFlickUp = { onSubSymbol("？", true) },
-                        onLongPressStateChange = onLongPressStateChange
-                    )
-                }
+                SoftT9ClearOrCommaKey(
+                    isComposingActiveState = isComposingActiveState,
+                    commaLabel = punct.comma,
+                    height = keyHeight,
+                    palette = palette,
+                    enableFlick = enableFlick,
+                    enableLongPress = enableLongPress,
+                    alwaysLongPressQuestion = false,
+                    onT9Clear = onT9Clear,
+                    onText = onText,
+                    onSubSymbol = onSubSymbol,
+                    onLongPressStateChange = onLongPressStateChange
+                )
             }
             Row(Modifier.fillMaxWidth()) {
                 SoftKeyCap(

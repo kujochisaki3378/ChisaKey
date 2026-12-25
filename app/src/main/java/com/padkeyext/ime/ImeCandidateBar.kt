@@ -40,11 +40,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -291,61 +293,18 @@ fun ImeRootView(
     layoutPanelActions: ImeLayoutAndPanelActions = ImeLayoutAndPanelActions(),
     inlineLexiconActions: ImeInlineLexiconActions = ImeInlineLexiconActions()
 ) {
-    // Wave A2: source every callback from the immutable action bundles; the body below is unchanged.
     val onSelectCandidate = candidateActions.onSelectCandidate
-    val onDismissSuggestions = candidateActions.onDismissSuggestions
-    val onForgetCandidate = candidateActions.onForgetCandidate
-    val onPinCandidateTop = candidateActions.onPinCandidateTop
-    val onDemoteSymbolCandidate = candidateActions.onDemoteSymbolCandidate
-    val onBlockSymbolCandidate = candidateActions.onBlockSymbolCandidate
-    val onEditSymbolCandidate = candidateActions.onEditSymbolCandidate
     val onPrevPage = candidateActions.onPrevPage
     val onNextPage = candidateActions.onNextPage
-    val onSoftChar = softInputActions.onChar
-    val onSoftText = softInputActions.onText
-    val onSoftPairSymbol = softInputActions.onPairSymbol
-    val onSoftBackspace = softInputActions.onBackspace
-    val onSoftBackspaceSwipePreview = softInputActions.onBackspaceSwipePreview
-    val onSoftBackspaceSwipeCommit = softInputActions.onBackspaceSwipeCommit
-    val onSoftUndo = softInputActions.onUndo
-    val onUndoClipboardPaste = softInputActions.onUndoClipboardPaste
-    val onSoftSpace = softInputActions.onSpace
-    val onSoftEnter = softInputActions.onEnter
-    val onSoftCursorMove = softInputActions.onCursorMove
     val onSetComposingCursor = softInputActions.onSetComposingCursor
-    val onSetComposingRaw = softInputActions.onSetComposingRaw
-    val onSetSoft123Page = softInputActions.onSet123Page
-    val onSoftSelectionDrag = softInputActions.onSelectionDrag
-    val onSoftSelectionDragEnd = softInputActions.onSelectionDragEnd
-    val onCommitRecentClip = softInputActions.onCommitRecentClip
-    val onDismissRecentClip = softInputActions.onDismissRecentClip
-    val onSoftEditAction = softInputActions.onEditAction
-    val onT9Digit = softInputActions.onT9Digit
-    val onT9SelectSyllable = softInputActions.onT9SelectSyllable
-    val onT9Clear = softInputActions.onT9Clear
-    val onToggleT9 = softInputActions.onToggleT9
     val onContentBoundsChanged = layoutPanelActions.onContentBoundsChanged
     val onToggleChineseMode = layoutPanelActions.onToggleChineseMode
     val onToggleJapaneseMode = layoutPanelActions.onToggleJapaneseMode
     val onOpenClipboard = layoutPanelActions.onOpenClipboard
     val onOpenSymbol = layoutPanelActions.onOpenSymbol
-    val onOpenEmoji = layoutPanelActions.onOpenEmoji
     val onSwitchIme = layoutPanelActions.onSwitchIme
-    val onToggleIdleExpanded = layoutPanelActions.onToggleIdleExpanded
     val onTogglePositionMode = layoutPanelActions.onTogglePositionMode
     val onSummonSoftKeyboard = layoutPanelActions.onSummonSoftKeyboard
-    val onToggleSoftSplit = layoutPanelActions.onToggleSplit
-    val onToggleSoftNumpadSide = layoutPanelActions.onToggleNumpadSide
-    val onAdjustSoftSplitWidth = layoutPanelActions.onAdjustSplitWidth
-    val onToggleSoftFloating = layoutPanelActions.onToggleFloating
-    val onCycleSoftFloatingAlign = layoutPanelActions.onCycleFloatingAlign
-    val onCycleSoftHeight = layoutPanelActions.onCycleHeight
-    val onSoftFloatingSettled = layoutPanelActions.onSoftFloatingSettled
-    val onSoftDismiss = layoutPanelActions.onDismiss
-    val onCycleInlineLexiconCategory = inlineLexiconActions.onCycleCategory
-    val onSelectInlineLexiconField = inlineLexiconActions.onSelectField
-    val onSaveInlineLexiconDraft = inlineLexiconActions.onSaveDraft
-    val onCancelInlineLexiconDraft = inlineLexiconActions.onCancelDraft
     val showOverlay = state.showInlineOverlay && state.overlayState.mode != PanelMode.NONE
     val showInlineBar = !state.useFloatingImeBar && !state.showSoftKeyboard
     val isFloatingSoft = state.showSoftKeyboard && state.softKeyboardFloating && !showOverlay
@@ -359,6 +318,29 @@ fun ImeRootView(
     var measuredSoftHeightPx by remember(orientation, state.softKeyboardFloating) { mutableIntStateOf(0) }
     val lockedDockedHeightDp = remember(measuredSoftHeightPx, density) {
         if (measuredSoftHeightPx > 0) with(density) { measuredSoftHeightPx.toDp() } else null
+    }
+
+    val latestState = rememberUpdatedState(state)
+    val softLayoutState = state.toSoftKeyboardLayoutState()
+    val softComposingState = remember {
+        derivedStateOf { latestState.value.toSoftKeyboardComposingState() }
+    }
+    val latestFloatingAlign by rememberUpdatedState(state.softKeyboardFloatingAlign)
+    val softLayoutPanelActions = remember(layoutPanelActions) {
+        layoutPanelActions.copy(
+            onFloatingDrag = { dx, dy ->
+                val availW = (rootSizePx.width - cardSizePx.width).coerceAtLeast(0).toFloat()
+                val availH = (rootSizePx.height - cardSizePx.height).coerceAtLeast(0).toFloat()
+                val (minX, maxX) = when (latestFloatingAlign) {
+                    0 -> 0f to availW
+                    1 -> (-availW / 2f) to (availW / 2f)
+                    else -> (-availW) to 0f
+                }
+                floatOffsetX = (floatOffsetX + dx).coerceIn(minX, maxX)
+                floatOffsetY = (floatOffsetY + dy).coerceIn(-availH, 0f)
+            },
+            onFloatingDragEnd = layoutPanelActions.onSoftFloatingSettled
+        )
     }
 
     LaunchedEffect(state.softKeyboardFloating, state.softKeyboardFloatingAlign) {
@@ -436,30 +418,11 @@ fun ImeRootView(
                         }
                     ) {
                     ImeSoftKeyboard(
-                        state = state,
+                        layoutState = softLayoutState,
+                        composingState = softComposingState,
                         candidateActions = candidateActions,
                         softInputActions = softInputActions,
-                        layoutPanelActions = layoutPanelActions.copy(
-                            onToggleSplit = onToggleSoftSplit,
-                            onToggleNumpadSide = onToggleSoftNumpadSide,
-                            onAdjustSplitWidth = onAdjustSoftSplitWidth,
-                            onToggleFloating = onToggleSoftFloating,
-                            onCycleFloatingAlign = onCycleSoftFloatingAlign,
-                            onCycleHeight = onCycleSoftHeight,
-                            onFloatingDrag = { dx, dy ->
-                                val availW = (rootSizePx.width - cardSizePx.width).coerceAtLeast(0).toFloat()
-                                val availH = (rootSizePx.height - cardSizePx.height).coerceAtLeast(0).toFloat()
-                                val (minX, maxX) = when (state.softKeyboardFloatingAlign) {
-                                    0 -> 0f to availW
-                                    1 -> (-availW / 2f) to (availW / 2f)
-                                    else -> (-availW) to 0f
-                                }
-                                floatOffsetX = (floatOffsetX + dx).coerceIn(minX, maxX)
-                                floatOffsetY = (floatOffsetY + dy).coerceIn(-availH, 0f)
-                            },
-                            onFloatingDragEnd = onSoftFloatingSettled,
-                            onDismiss = onSoftDismiss
-                        ),
+                        layoutPanelActions = softLayoutPanelActions,
                         inlineLexiconActions = inlineLexiconActions
                     )
                     }

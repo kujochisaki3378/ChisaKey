@@ -34,7 +34,7 @@ import com.padkeyext.data.pinyin.ShuangpinScheme
  */
 @Composable
 internal fun SoftPinnedPinyinRow(
-    state: ImeUiState,
+    state: SoftKeyboardComposingState,
     palette: ResolvedKeyboardPalette,
     shuangpinScheme: ShuangpinScheme,
     shuangpinDisplayRawKeys: Boolean,

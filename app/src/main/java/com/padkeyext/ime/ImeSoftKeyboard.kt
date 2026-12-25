@@ -38,23 +38,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.PlatformTextStyle
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.padkeyext.data.input.SmartInputHelper
-import com.padkeyext.data.pinyin.ChemFormulaEngine
-import com.padkeyext.data.pinyin.ShuangpinScheme
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.ChineseKeyLayout
 import com.padkeyext.data.prefs.CursorGlideMode
 import com.padkeyext.data.prefs.InputLanguage
 import com.padkeyext.data.prefs.SoftCapsLockMode
-import com.padkeyext.data.prefs.SoftKeyboardSettingsSlice
-import com.padkeyext.data.prefs.SoftLetterLongPressMode
-import com.padkeyext.data.prefs.toSoftKeyboardSlice
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.abs
 
 /**
@@ -68,53 +59,25 @@ import kotlin.math.abs
  */
 @Composable
 fun ImeSoftKeyboard(
-    state: ImeUiState,
+    layoutState: SoftKeyboardLayoutState,
+    composingState: State<SoftKeyboardComposingState>,
     candidateActions: ImeCandidateActions = ImeCandidateActions(),
     softInputActions: ImeSoftInputActions = ImeSoftInputActions(),
     layoutPanelActions: ImeLayoutAndPanelActions = ImeLayoutAndPanelActions(),
     inlineLexiconActions: ImeInlineLexiconActions = ImeInlineLexiconActions()
 ) {
-    // Wave A2: source every callback from the immutable action bundles; the body below is unchanged.
     val onChar = softInputActions.onChar
     val onText = softInputActions.onText
     val onPairSymbol = softInputActions.onPairSymbol
     val onBackspace = softInputActions.onBackspace
-    val onBackspaceSwipePreview = softInputActions.onBackspaceSwipePreview
-    val onBackspaceSwipeCommit = softInputActions.onBackspaceSwipeCommit
-    val onUndo = softInputActions.onUndo
-    val onUndoClipboardPaste = softInputActions.onUndoClipboardPaste
-    val onSpace = softInputActions.onSpace
-    val onEnter = softInputActions.onEnter
     val onCursorMove = softInputActions.onCursorMove
-    val onSetComposingCursor = softInputActions.onSetComposingCursor
     val onSetComposingRaw = softInputActions.onSetComposingRaw
     val onSet123Page = softInputActions.onSet123Page
     val onSelectionDrag = softInputActions.onSelectionDrag
     val onSelectionDragEnd = softInputActions.onSelectionDragEnd
-    val onCommitRecentClip = softInputActions.onCommitRecentClip
-    val onDismissRecentClip = softInputActions.onDismissRecentClip
     val onEditAction = softInputActions.onEditAction
-    val onT9Digit = softInputActions.onT9Digit
-    val onT9SelectSyllable = softInputActions.onT9SelectSyllable
-    val onT9Clear = softInputActions.onT9Clear
-    val onToggleT9 = softInputActions.onToggleT9
     val onSelectCandidate = candidateActions.onSelectCandidate
-    val onDismissSuggestions = candidateActions.onDismissSuggestions
-    val onForgetCandidate = candidateActions.onForgetCandidate
-    val onPinCandidateTop = candidateActions.onPinCandidateTop
-    val onDemoteSymbolCandidate = candidateActions.onDemoteSymbolCandidate
-    val onBlockSymbolCandidate = candidateActions.onBlockSymbolCandidate
-    val onEditSymbolCandidate = candidateActions.onEditSymbolCandidate
-    val onPrevPage = candidateActions.onPrevPage
-    val onNextPage = candidateActions.onNextPage
-    val onToggleChineseMode = layoutPanelActions.onToggleChineseMode
     val onToggleJapaneseMode = layoutPanelActions.onToggleJapaneseMode
-    val onToggleSplit = layoutPanelActions.onToggleSplit
-    val onToggleNumpadSide = layoutPanelActions.onToggleNumpadSide
-    val onAdjustSplitWidth = layoutPanelActions.onAdjustSplitWidth
-    val onToggleFloating = layoutPanelActions.onToggleFloating
-    val onCycleFloatingAlign = layoutPanelActions.onCycleFloatingAlign
-    val onCycleHeight = layoutPanelActions.onCycleHeight
     val onFloatingDrag = layoutPanelActions.onFloatingDrag
     val onFloatingDragEnd = layoutPanelActions.onFloatingDragEnd
     val onOpenClipboard = layoutPanelActions.onOpenClipboard
@@ -122,56 +85,64 @@ fun ImeSoftKeyboard(
     val onOpenEmoji = layoutPanelActions.onOpenEmoji
     val onSwitchIme = layoutPanelActions.onSwitchIme
     val onDismiss = layoutPanelActions.onDismiss
-    val onCycleInlineLexiconCategory = inlineLexiconActions.onCycleCategory
-    val onSelectInlineLexiconField = inlineLexiconActions.onSelectField
-    val onSaveInlineLexiconDraft = inlineLexiconActions.onSaveDraft
-    val onCancelInlineLexiconDraft = inlineLexiconActions.onCancelDraft
     val themeSettings by AppPrefs.softKeyboardSettings.collectAsState()
-    val palette = KeyboardThemePresets.resolve(themeSettings, isSystemInDarkTheme())
+    val isDarkTheme = isSystemInDarkTheme()
+    val palette = remember(themeSettings, isDarkTheme) {
+        KeyboardThemePresets.resolve(themeSettings, isDarkTheme)
+    }
     val config = LocalConfiguration.current
     val density = LocalDensity.current
     val view = LocalView.current
 
-    val isFloating = state.softKeyboardFloating
+    val isFloating = layoutState.softKeyboardFloating
     val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
     val isWideScreen = config.screenWidthDp >= 640 && !isFloating
     val isCompactPhone = !isWideScreen && !isFloating
-    val isSplit = isWideScreen && state.softKeyboardSplitLandscape
+    val isSplit = isWideScreen && layoutState.softKeyboardSplitLandscape
     val activeCnLayoutNow = themeSettings.effectiveChineseKeyLayout(isLandscape)
     val showCompactRailNow = themeSettings.effectiveCompactLeftSymbolRail(isLandscape)
 
-    val is123Page = state.isSoft123Page
-    LaunchedEffect(state.inputSessionId, state.isNumericField) {
-        onSet123Page(state.isNumericField)
+    val is123Page = layoutState.isSoft123Page
+    LaunchedEffect(layoutState.inputSessionId, layoutState.isNumericField) {
+        onSet123Page(layoutState.isNumericField)
+    }
+
+    val isComposingActiveState = remember(composingState) {
+        derivedStateOf { composingState.value.composingRaw.isNotEmpty() }
+    }
+    val composingRawProvider: () -> String = remember(composingState) {
+        { composingState.value.composingRaw }
+    }
+    val composingActiveProvider: () -> Boolean = remember(isComposingActiveState) {
+        { isComposingActiveState.value }
     }
 
     // Auto-learning personal finger touch-offset state (strictly disabled on password/incognito fields!)
     // Isolated in SoftTouchAutoLearnHolder so silent offset writes never recompose the keyboard tree.
     val touchAutoLearn = rememberSoftTouchAutoLearnHolder(
-        composingRaw = state.composingRaw,
-        isNoLearningField = state.isNoLearningField,
+        isComposingActiveState = isComposingActiveState,
+        isNoLearningField = layoutState.isNoLearningField,
         enableAutoLearn = themeSettings.enableDynamicKeyHitAutoLearn
     )
-    val recordLetterTouchSample: (Char, Float, Float, KeyHitBounds) -> Unit = { ch, tx, ty, b ->
-        touchAutoLearn.recordLetterTouchSample(ch, tx, ty, b)
+    val recordLetterTouchSample: (Char, Float, Float, KeyHitBounds) -> Unit = remember(touchAutoLearn) {
+        { ch, tx, ty, b -> touchAutoLearn.recordLetterTouchSample(ch, tx, ty, b) }
     }
-    val onTrackedBackspace: () -> Unit = {
-        touchAutoLearn.onBackspacePressed()
-        onBackspace()
+    val onTrackedBackspace: () -> Unit = remember(touchAutoLearn, onBackspace) {
+        {
+            touchAutoLearn.onBackspacePressed()
+            onBackspace()
+        }
     }
     var isEditPanelOpen by remember { mutableStateOf(false) }
     var isCandidateGridExpanded by remember { mutableStateOf(false) }
     var isSelectingInEdit by remember { mutableStateOf(false) }
-    LaunchedEffect(state.composingRaw.isEmpty()) {
-        if (state.composingRaw.isEmpty()) isCandidateGridExpanded = false
-    }
     val autoShiftMode = when {
-        state.inputLanguage != InputLanguage.ENGLISH -> SoftShiftMode.OFF
-        state.englishAutoCapCapsLock -> SoftShiftMode.LOCKED
-        state.englishAutoCapRequested -> SoftShiftMode.SINGLE
+        layoutState.inputLanguage != InputLanguage.ENGLISH -> SoftShiftMode.OFF
+        layoutState.englishAutoCapCapsLock -> SoftShiftMode.LOCKED
+        layoutState.englishAutoCapRequested -> SoftShiftMode.SINGLE
         else -> SoftShiftMode.OFF
     }
-    var manualShiftOverride by remember(state.inputLanguage, state.inputSessionId, autoShiftMode) {
+    var manualShiftOverride by remember(layoutState.inputLanguage, layoutState.inputSessionId, autoShiftMode) {
         mutableStateOf<SoftShiftMode?>(null)
     }
     val shiftMode = manualShiftOverride ?: autoShiftMode
@@ -183,16 +154,16 @@ fun ImeSoftKeyboard(
     var activeSpaceSide by remember { mutableIntStateOf(-1) } // -1 none, 0 left/full space, 1 right space
     var isShiftHeld by remember { mutableStateOf(false) }
     var shiftConsumedBySelect by remember { mutableStateOf(false) }
-    var swipeDeleteSteps by remember { mutableIntStateOf(0) }
+    val swipeDeleteStepsState = remember { mutableIntStateOf(0) }
     var isBackspaceActive by remember { mutableStateOf(false) }
     var isLongPressActive by remember { mutableStateOf(false) }
-    var statusBanner by remember { mutableStateOf("") }
+    val statusBannerState = remember { mutableStateOf("") }
+    val showStatusBanner: (String) -> Unit = remember { { msg -> statusBannerState.value = msg } }
 
     val latestOnCursorMove by rememberUpdatedState(onCursorMove)
     val latestOnSelectionDrag by rememberUpdatedState(onSelectionDrag)
     val latestOnSelectionDragEnd by rememberUpdatedState(onSelectionDragEnd)
     val latestOnEditAction by rememberUpdatedState(onEditAction)
-    val latestOnBackspace by rememberUpdatedState(onBackspace)
     val latestBackspaceActive by rememberUpdatedState(isBackspaceActive)
     val latestLongPressActive by rememberUpdatedState(isLongPressActive)
     val latestSpaceTrackpad by rememberUpdatedState(spaceTrackpadRequested)
@@ -202,11 +173,21 @@ fun ImeSoftKeyboard(
     val latestEnableSplitSpaceSelect by rememberUpdatedState(isSplit && themeSettings.enableSplitSpaceSelect)
     val latestSplitSpaceSelectOnRight by rememberUpdatedState(themeSettings.splitSpaceSelectOnRight)
     val latestCursorGlideMode by rememberUpdatedState(themeSettings.cursorGlideMode)
+    val latestShiftMode by rememberUpdatedState(shiftMode)
+    val latestInputLanguage by rememberUpdatedState(layoutState.inputLanguage)
+    val latestThemeSettings by rememberUpdatedState(themeSettings)
+    val latestIsSplit by rememberUpdatedState(isSplit)
+    val latestIsSelecting2D by rememberUpdatedState(isSelecting2D)
+    val latestIsGlidingCursor by rememberUpdatedState(isGlidingCursor)
 
-    LaunchedEffect(statusBanner) {
-        if (statusBanner.isNotEmpty()) {
-            delay(850L)
-            statusBanner = ""
+    LaunchedEffect(Unit) {
+        snapshotFlow { statusBannerState.value }.collectLatest { banner ->
+            if (banner.isNotEmpty()) {
+                delay(850L)
+                if (statusBannerState.value == banner) {
+                    statusBannerState.value = ""
+                }
+            }
         }
     }
 
@@ -219,7 +200,7 @@ fun ImeSoftKeyboard(
         showBottomChin -> maxOf(navBottom, 6.dp)
         else -> maxOf(navBottom, 10.dp)
     }
-    val keyHeight = when (state.softKeyboardHeightLevel) {
+    val keyHeight = when (layoutState.softKeyboardHeightLevel) {
         0 -> when {
             isFloating -> 38.dp
             isCompactPhone -> 46.dp
@@ -242,7 +223,7 @@ fun ImeSoftKeyboard(
         isSplit -> 10.dp
         else -> 8.dp
     }
-    val halfPct = state.softKeyboardSplitHalfPercent.coerceIn(
+    val halfPct = layoutState.softKeyboardSplitHalfPercent.coerceIn(
         AppPrefs.MIN_SPLIT_HALF_PERCENT,
         AppPrefs.MAX_SPLIT_HALF_PERCENT
     )
@@ -254,14 +235,16 @@ fun ImeSoftKeyboard(
         isSplit && halfPct <= 36 -> 4.dp
         else -> 5.dp
     }
-    val punctPack = punctPackFor(state.inputLanguage)
-    val enterLabel = state.softEnterLabel.ifEmpty { "↵" }
+    val punctPack = punctPackFor(layoutState.inputLanguage)
+    val enterLabel = layoutState.softEnterLabel.ifEmpty { "↵" }
     val enableFlick = themeSettings.enableFlickUpSubLabel
     val letterLongPressMode = themeSettings.softLetterLongPressMode
-    val onLetterLongPressUpper: (Char) -> Unit = { ch ->
-        val up = ch.uppercaseChar()
-        onChar(up)
-        statusBanner = "大写 $up"
+    val onLetterLongPressUpper: (Char) -> Unit = remember(onChar) {
+        { ch ->
+            val up = ch.uppercaseChar()
+            onChar(up)
+            statusBannerState.value = "大写 $up"
+        }
     }
 
     val spaceGlideSlopPx = with(density) { 18.dp.toPx() }
@@ -274,90 +257,134 @@ fun ImeSoftKeyboard(
     val glideStepXPx = with(density) { 14.dp.toPx() }
     val glideStepYPx = with(density) { 22.dp.toPx() }
 
-    val onLetterTap: (Char) -> Unit = { lower ->
-        val out = if (shiftMode != SoftShiftMode.OFF) lower.uppercaseChar() else lower
-        onChar(out)
-        if (shiftMode == SoftShiftMode.SINGLE) {
-            manualShiftOverride = SoftShiftMode.OFF
-        }
-    }
-
-    val onSubSymbolInput: (String, Boolean) -> Unit = { sym, isFlick ->
-        onPairSymbol(sym)
-        statusBanner = if (isFlick) "上滑 $sym" else "长按 $sym"
-    }
-
-    val onShiftTap: () -> Unit = {
-        val nowMs = System.currentTimeMillis()
-        if (shiftConsumedBySelect) {
-            shiftConsumedBySelect = false
-            manualShiftOverride = SoftShiftMode.OFF
-            lastShiftTapMs = 0L
-        } else if (state.inputLanguage == InputLanguage.CHINESE && themeSettings.cnShiftSingleTapCapsLock) {
-            val next = if (shiftMode == SoftShiftMode.OFF) SoftShiftMode.LOCKED else SoftShiftMode.OFF
-            manualShiftOverride = next
-            statusBanner = if (next == SoftShiftMode.LOCKED) "连续大写已开启" else "连续大写已关闭"
-            lastShiftTapMs = 0L
-        } else {
-            val allowDoubleTap = themeSettings.softCapsLockMode != SoftCapsLockMode.LONG_PRESS
-            if (allowDoubleTap && shiftMode == SoftShiftMode.SINGLE && (nowMs - lastShiftTapMs) <= 360L) {
-                manualShiftOverride = SoftShiftMode.LOCKED
-                statusBanner = "大写锁定已开启"
-                lastShiftTapMs = 0L
-            } else {
-                val next = when (shiftMode) {
-                    SoftShiftMode.OFF -> SoftShiftMode.SINGLE
-                    SoftShiftMode.SINGLE -> SoftShiftMode.OFF
-                    SoftShiftMode.LOCKED -> SoftShiftMode.OFF
-                }
-                manualShiftOverride = next
-                lastShiftTapMs = if (next == SoftShiftMode.SINGLE) nowMs else 0L
+    val onLetterTap: (Char) -> Unit = remember(onChar) {
+        { lower ->
+            val curShift = latestShiftMode
+            val out = if (curShift != SoftShiftMode.OFF) lower.uppercaseChar() else lower
+            onChar(out)
+            if (curShift == SoftShiftMode.SINGLE) {
+                manualShiftOverride = SoftShiftMode.OFF
             }
         }
     }
 
-    val onShiftLongPress: () -> Unit = {
-        if (!shiftConsumedBySelect && !isSelecting2D && !isGlidingCursor &&
-            themeSettings.softCapsLockMode != SoftCapsLockMode.DOUBLE_TAP
-        ) {
-            val next = if (shiftMode == SoftShiftMode.LOCKED) SoftShiftMode.OFF else SoftShiftMode.LOCKED
-            manualShiftOverride = next
-            statusBanner = if (next == SoftShiftMode.LOCKED) "大写锁定已开启" else "大写锁定已关闭"
+    val onSubSymbolInput: (String, Boolean) -> Unit = remember(onPairSymbol) {
+        { sym, isFlick ->
+            onPairSymbol(sym)
+            statusBannerState.value = if (isFlick) "上滑 $sym" else "长按 $sym"
         }
     }
 
-    val onShiftPressedChanged: (Boolean) -> Unit = { held ->
-        isShiftHeld = held
-        if (held) {
-            shiftConsumedBySelect = false
-        } else if (shiftConsumedBySelect) {
-            // Do NOT clear shiftConsumedBySelect here: SoftKeyCap invokes onPressedChanged(false)
-            // immediately before onTap(), so onShiftTap() must still see true and stay OFF.
-            manualShiftOverride = SoftShiftMode.OFF
+    val onShiftTap: () -> Unit = remember {
+        {
+            val nowMs = System.currentTimeMillis()
+            val curShift = latestShiftMode
+            val curSettings = latestThemeSettings
+            if (shiftConsumedBySelect) {
+                shiftConsumedBySelect = false
+                manualShiftOverride = SoftShiftMode.OFF
+                lastShiftTapMs = 0L
+            } else if (latestInputLanguage == InputLanguage.CHINESE && curSettings.cnShiftSingleTapCapsLock) {
+                val next = if (curShift == SoftShiftMode.OFF) SoftShiftMode.LOCKED else SoftShiftMode.OFF
+                manualShiftOverride = next
+                statusBannerState.value = if (next == SoftShiftMode.LOCKED) "连续大写已开启" else "连续大写已关闭"
+                lastShiftTapMs = 0L
+            } else {
+                val allowDoubleTap = curSettings.softCapsLockMode != SoftCapsLockMode.LONG_PRESS
+                if (allowDoubleTap && curShift == SoftShiftMode.SINGLE && (nowMs - lastShiftTapMs) <= 360L) {
+                    manualShiftOverride = SoftShiftMode.LOCKED
+                    statusBannerState.value = "大写锁定已开启"
+                    lastShiftTapMs = 0L
+                } else {
+                    val next = when (curShift) {
+                        SoftShiftMode.OFF -> SoftShiftMode.SINGLE
+                        SoftShiftMode.SINGLE -> SoftShiftMode.OFF
+                        SoftShiftMode.LOCKED -> SoftShiftMode.OFF
+                    }
+                    manualShiftOverride = next
+                    lastShiftTapMs = if (next == SoftShiftMode.SINGLE) nowMs else 0L
+                }
+            }
         }
     }
 
-    val onLangLongPress: () -> Unit = {
-        onToggleJapaneseMode()
-        statusBanner = if (state.inputLanguage == InputLanguage.JAPANESE) "已切回中文" else "已切换日语"
-    }
-
-    val onSpaceLongPressForSide: (Int) -> Unit = { side ->
-        activeSpaceSide = side
-        spaceTrackpadRequested = true
-        val useSelect = isSplit && themeSettings.enableSplitSpaceSelect &&
-            ((side == 1) == themeSettings.splitSpaceSelectOnRight)
-        if (useSelect) {
-            isSelecting2D = true
-            isGlidingCursor = false
-        } else {
-            isGlidingCursor = true
-            isSelecting2D = false
+    val onShiftLongPress: () -> Unit = remember {
+        {
+            if (!shiftConsumedBySelect && !latestIsSelecting2D && !latestIsGlidingCursor &&
+                latestThemeSettings.softCapsLockMode != SoftCapsLockMode.DOUBLE_TAP
+            ) {
+                val next = if (latestShiftMode == SoftShiftMode.LOCKED) SoftShiftMode.OFF else SoftShiftMode.LOCKED
+                manualShiftOverride = next
+                statusBannerState.value = if (next == SoftShiftMode.LOCKED) "大写锁定已开启" else "大写锁定已关闭"
+            }
         }
     }
-    val onSpaceLongPress: () -> Unit = { onSpaceLongPressForSide(-1) }
 
-    val langLabel = when (state.inputLanguage) {
+    val onShiftPressedChanged: (Boolean) -> Unit = remember {
+        { held ->
+            isShiftHeld = held
+            if (held) {
+                shiftConsumedBySelect = false
+            } else if (shiftConsumedBySelect) {
+                // Do NOT clear shiftConsumedBySelect here: SoftKeyCap invokes onPressedChanged(false)
+                // immediately before onTap(), so onShiftTap() must still see true and stay OFF.
+                manualShiftOverride = SoftShiftMode.OFF
+            }
+        }
+    }
+
+    val onLangLongPress: () -> Unit = remember(onToggleJapaneseMode) {
+        {
+            val wasJapanese = latestInputLanguage == InputLanguage.JAPANESE
+            onToggleJapaneseMode()
+            statusBannerState.value = if (wasJapanese) "已切回中文" else "已切换日语"
+        }
+    }
+
+    val onSpaceLongPressForSide: (Int) -> Unit = remember {
+        { side ->
+            activeSpaceSide = side
+            spaceTrackpadRequested = true
+            val curSettings = latestThemeSettings
+            val useSelect = latestIsSplit && curSettings.enableSplitSpaceSelect &&
+                ((side == 1) == curSettings.splitSpaceSelectOnRight)
+            if (useSelect) {
+                isSelecting2D = true
+                isGlidingCursor = false
+            } else {
+                isGlidingCursor = true
+                isSelecting2D = false
+            }
+        }
+    }
+    val onSpaceLongPress: () -> Unit = remember(onSpaceLongPressForSide) {
+        { onSpaceLongPressForSide(-1) }
+    }
+    val enterVModeAction: () -> Unit = remember(onSetComposingRaw) { { onSetComposingRaw("v") } }
+    val onInlineLexiconGlideMove: (Int) -> Unit = remember(onCursorMove) { { steps -> onCursorMove(steps, 0) } }
+    val onCursorGlidingChange: (Boolean) -> Unit = remember { { isGlidingCursor = it } }
+    val onToggleEditPanel: () -> Unit = remember {
+        {
+            isEditPanelOpen = !isEditPanelOpen
+            if (!isEditPanelOpen) isSelectingInEdit = false
+        }
+    }
+    val onCollapseCandidateGrid: () -> Unit = remember { { isCandidateGridExpanded = false } }
+    val onSelectExpandedCandidate: (Int) -> Unit = remember(onSelectCandidate) {
+        { idx ->
+            isCandidateGridExpanded = false
+            onSelectCandidate(idx)
+        }
+    }
+    val topBarLocalActions = remember(onEditAction, onToggleEditPanel) {
+        SoftTopBarLocalActions(
+            onToggleCandidateGrid = { isCandidateGridExpanded = !isCandidateGridExpanded },
+            onQuickSelectionAction = { act -> onEditAction(act, false) },
+            onToggleEditPanel = onToggleEditPanel
+        )
+    }
+
+    val langLabel = when (layoutState.inputLanguage) {
         InputLanguage.CHINESE -> "中/EN"
         InputLanguage.ENGLISH -> "EN/中"
         InputLanguage.JAPANESE -> "日/中"
@@ -390,7 +417,7 @@ fun ImeSoftKeyboard(
         LocalSoftSpaceGraphic provides themeSettings.softSpacebarGraphic,
         LocalSoftShiftHeld provides isShiftHeld,
         LocalSoftSelecting2D provides isSelecting2D,
-        LocalSoftComposingActive provides state.composingRaw.isNotEmpty(),
+        LocalSoftComposingActiveProvider provides composingActiveProvider,
         LocalSoftLongPressDelayMs provides themeSettings.softLongPressDelayMs.toLong()
     ) {
     Column(
@@ -430,51 +457,27 @@ fun ImeSoftKeyboard(
         // On wide screen, show inline 4-field editor above SoftTopBar; on compact phone, show it BELOW SoftTopBar
         // so the floating pinyin Popup above SoftTopBar NEVER covers the 触发/本体/备注 input boxes!
         if (!isCompactPhone) {
-            state.inlineLexiconDraft?.let { draft ->
-                InlineLexiconEditorBar(
-                    draft = draft,
-                    isCompactPhone = false,
-                    palette = palette,
-                    onCycleCategory = onCycleInlineLexiconCategory,
-                    onSelectField = onSelectInlineLexiconField,
-                    onGlideMove = { steps -> onCursorMove(steps, 0) },
-                    onSave = onSaveInlineLexiconDraft,
-                    onCancel = onCancelInlineLexiconDraft
-                )
-            }
-        }
-
-        // Optional dedicated pinned pinyin row above candidate strip (independent per orientation)
-        val usePinnedPinyinRow = themeSettings.effectivePinnedPinyinRow(isLandscape) &&
-            state.composingRaw.isNotEmpty() &&
-            !isEditPanelOpen &&
-            !isSelecting2D
-        if (usePinnedPinyinRow) {
-            val effectiveSpScheme = if (state.inputLanguage == InputLanguage.CHINESE) {
-                themeSettings.shuangpinScheme
-            } else {
-                ShuangpinScheme.OFF
-            }
-            SoftPinnedPinyinRow(
-                state = state,
+            SoftInlineLexiconSlot(
+                composingState = composingState,
+                isCompactPhone = false,
                 palette = palette,
-                shuangpinScheme = effectiveSpScheme,
-                shuangpinDisplayRawKeys = themeSettings.shuangpinDisplayRawKeys,
-                isGlidingCursor = isGlidingCursor,
-                onSetComposingCursor = onSetComposingCursor
+                onGlideMove = onInlineLexiconGlideMove,
+                inlineLexiconActions = inlineLexiconActions
             )
         }
 
-        // Top Strip: Cursor 2D trackpad / 2D Selection / Swipe-delete / Candidates + Blue Micro-Trackpad / Recent Clip / Custom Toolbar
-        SoftTopBar(
-            state = state,
+        // Isolated top strip: Pinned Pinyin Row + SoftTopBar (reads high-frequency composingState only here)
+        SoftTopStripSlot(
+            composingState = composingState,
+            statusBannerState = statusBannerState,
+            swipeDeleteStepsState = swipeDeleteStepsState,
+            layoutState = layoutState,
             settings = themeSettings,
             palette = palette,
             screenWidthDp = config.screenWidthDp,
             isLandscape = isLandscape,
             isWideScreen = isWideScreen,
             isCompactPhone = isCompactPhone,
-            hideInlinePinyin = usePinnedPinyinRow,
             showBottomChin = showBottomChin,
             isSplit = isSplit,
             isFloating = isFloating,
@@ -484,109 +487,28 @@ fun ImeSoftKeyboard(
             isGlidingCursor = isGlidingCursor,
             isSelecting2D = isSelecting2D,
             isSelecting2DDelete = isSelecting2DDelete,
-            swipeDeleteSteps = swipeDeleteSteps,
-            statusBanner = statusBanner,
             splitHalfPercent = halfPct,
-            candidateActions = candidateActions.copy(
-                onSelectCandidate = onSelectCandidate,
-                onDismissSuggestions = onDismissSuggestions,
-                onForgetCandidate = { idx ->
-                    onForgetCandidate(idx)
-                    statusBanner = "已忘词删除"
-                },
-                onPinCandidateTop = { idx ->
-                    onPinCandidateTop(idx)
-                    statusBanner = "已置顶为首选"
-                },
-                onDemoteSymbolCandidate = { idx ->
-                    onDemoteSymbolCandidate(idx)
-                    statusBanner = "已降低符号联想频率"
-                },
-                onBlockSymbolCandidate = { idx ->
-                    onBlockSymbolCandidate(idx)
-                    statusBanner = "已屏蔽该符号联想"
-                },
-                onEditSymbolCandidate = onEditSymbolCandidate,
-                onPrevPage = onPrevPage,
-                onNextPage = onNextPage
-            ),
-            softInputActions = softInputActions.copy(
-                onSetComposingCursor = onSetComposingCursor,
-                onUndo = onUndo,
-                onUndoClipboardPaste = onUndoClipboardPaste,
-                onCommitRecentClip = onCommitRecentClip,
-                onDismissRecentClip = onDismissRecentClip,
-                onToggleT9 = onToggleT9
-            ),
-            layoutPanelActions = layoutPanelActions.copy(
-                onToggleSplit = onToggleSplit,
-                onToggleNumpadSide = {
-                    onToggleNumpadSide()
-                    statusBanner = if (state.softKeyboardNumpadLeft) "九宫格已移至右侧" else "九宫格已移至左侧"
-                },
-                onAdjustSplitWidth = { delta ->
-                    onAdjustSplitWidth(delta)
-                    val nextPct = (halfPct + delta).coerceIn(
-                        AppPrefs.MIN_SPLIT_HALF_PERCENT,
-                        AppPrefs.MAX_SPLIT_HALF_PERCENT
-                    )
-                    statusBanner = "单侧宽度 $nextPct%"
-                },
-                onToggleFloating = onToggleFloating,
-                onCycleFloatingAlign = {
-                    onCycleFloatingAlign()
-                    val nextLabel = when ((state.softKeyboardFloatingAlign + 1) % 3) {
-                        0 -> "靠左"
-                        1 -> "居中"
-                        else -> "靠右"
-                    }
-                    statusBanner = "浮窗$nextLabel"
-                },
-                onCycleHeight = {
-                    onCycleHeight()
-                    val nextLabel = when ((state.softKeyboardHeightLevel + 1) % 3) {
-                        0 -> "紧凑"
-                        1 -> "标准"
-                        else -> "舒适"
-                    }
-                    statusBanner = "键高：$nextLabel"
-                },
-                onFloatingDrag = onFloatingDrag,
-                onFloatingDragEnd = onFloatingDragEnd,
-                onOpenClipboard = onOpenClipboard,
-                onOpenEmoji = onOpenEmoji,
-                onSwitchIme = onSwitchIme,
-                onDismiss = onDismiss
-            ),
-            topBarLocalActions = SoftTopBarLocalActions(
-                onToggleCandidateGrid = { isCandidateGridExpanded = !isCandidateGridExpanded },
-                onQuickSelectionAction = { act -> onEditAction(act, false) },
-                onToggleEditPanel = {
-                    isEditPanelOpen = !isEditPanelOpen
-                    if (!isEditPanelOpen) isSelectingInEdit = false
-                }
-            )
+            onShowStatusBanner = showStatusBanner,
+            candidateActions = candidateActions,
+            softInputActions = softInputActions,
+            layoutPanelActions = layoutPanelActions,
+            topBarLocalActions = topBarLocalActions
         )
 
         if (isCompactPhone) {
-            state.inlineLexiconDraft?.let { draft ->
-                InlineLexiconEditorBar(
-                    draft = draft,
-                    isCompactPhone = true,
-                    palette = palette,
-                    onCycleCategory = onCycleInlineLexiconCategory,
-                    onSelectField = onSelectInlineLexiconField,
-                    onGlideMove = { steps -> onCursorMove(steps, 0) },
-                    onSave = onSaveInlineLexiconDraft,
-                    onCancel = onCancelInlineLexiconDraft
-                )
-            }
+            SoftInlineLexiconSlot(
+                composingState = composingState,
+                isCompactPhone = true,
+                palette = palette,
+                onGlideMove = onInlineLexiconGlideMove,
+                inlineLexiconActions = inlineLexiconActions
+            )
         }
 
         val gridRowGap = if (isFloating) 4.dp else if (isCompactPhone) 5.dp else 6.dp
         val activeCnLayoutForHeight = activeCnLayoutNow
         val showNumberRowNow = !isFloating && !is123Page && themeSettings.effectiveShowNumberRow(isLandscape) &&
-            (state.inputLanguage != InputLanguage.CHINESE || activeCnLayoutForHeight != ChineseKeyLayout.T9_9)
+            (layoutState.inputLanguage != InputLanguage.CHINESE || activeCnLayoutForHeight != ChineseKeyLayout.T9_9)
         val numberRowExtraHeight = if (showNumberRowNow) {
             (keyHeight * 0.72f).coerceAtLeast(32.dp) + gridRowGap
         } else {
@@ -619,38 +541,23 @@ fun ImeSoftKeyboard(
                     isSelectingInEdit = false
                 }
             )
-        } else if (isCandidateGridExpanded && state.composingRaw.isNotEmpty() && state.candidates.isNotEmpty()) {
-            ExpandedCandidateGridPanel(
-                candidates = state.candidates,
-                selectedIndex = state.selectedCandidateIndex,
+        } else if (isCandidateGridExpanded) {
+            SoftExpandedCandidateGridSlot(
+                composingState = composingState,
                 height = gridAreaHeight,
                 palette = palette,
-                onSelectCandidate = { idx ->
-                    isCandidateGridExpanded = false
-                    onSelectCandidate(idx)
-                },
-                onCollapse = { isCandidateGridExpanded = false }
+                onSelectCandidate = onSelectExpandedCandidate,
+                onCollapse = onCollapseCandidateGrid
             )
         } else {
         // Place ChemQuickOpsStrip & VModeQuickStrip OUTSIDE the 2D cursor-glide pointerInput container
         // so horizontally scrolling the chemical/V-mode ops bar NEVER triggers cursor glide!
-        val isChemModeActive = ChemFormulaEngine.isChemModeRaw(state.composingRaw)
-        val isVModeStripActive = !isChemModeActive &&
-            state.inputLanguage == InputLanguage.CHINESE &&
-            state.composingRaw.startsWith("v", ignoreCase = true)
-        if (isChemModeActive) {
-            ChemQuickOpsStrip(
-                palette = palette,
-                onInsert = onText,
-                onExit = { onSetComposingRaw("") }
-            )
-        } else if (isVModeStripActive) {
-            VModeQuickStrip(
-                composingRaw = state.composingRaw,
-                palette = palette,
-                onSelectPrefix = onSetComposingRaw
-            )
-        }
+        SoftChemVModeStripSlot(
+            composingState = composingState,
+            palette = palette,
+            onInsert = onText,
+            onSetComposingRaw = onSetComposingRaw
+        )
         // Interactive Key Area:
         // - 2D Cursor trackpad via horizontal swipe OR hold cursor-spacebar
         // - Scheme C: Hold Shift (left thumb) + 2D swipe anywhere on right half -> 2D batch selection
@@ -928,9 +835,8 @@ fun ImeSoftKeyboard(
                     }
                 }
         ) {
-            val enterVModeAction: () -> Unit = { onSetComposingRaw("v") }
             val bodyConfig = SoftKeyboardBodyConfig(
-                state = state,
+                layoutState = layoutState,
                 themeSettings = themeSettings,
                 palette = palette,
                 punctPack = punctPack,
@@ -953,41 +859,71 @@ fun ImeSoftKeyboard(
                 enterLabel = enterLabel,
                 isParentTrackpadActive = isGlidingCursor || isSelecting2D
             )
-            val bodyCallbacks = SoftKeyboardBodyCallbacks(
-                softInputActions = softInputActions,
-                layoutPanelActions = layoutPanelActions,
-                onLetterTap = onLetterTap,
-                onTrackedBackspace = onTrackedBackspace,
-                onSwipeDeleteStepsChange = { swipeDeleteSteps = it },
-                onBackspaceActiveChange = { active ->
-                    isBackspaceActive = active
-                    softInputActions.onBackspaceHoldChange(active)
-                },
-                onLetterLongPressUpper = onLetterLongPressUpper,
-                onRecordTouchSample = recordLetterTouchSample,
-                learnedOffsetsProvider = { touchAutoLearn.currentOffsets() },
-                onSubSymbolInput = onSubSymbolInput,
-                onShiftTap = onShiftTap,
-                onShiftLongPress = onShiftLongPress,
-                onShiftPressedChanged = onShiftPressedChanged,
-                onEnterVMode = enterVModeAction,
-                onSpaceLongPress = onSpaceLongPress,
-                onSpaceLongPressForSide = onSpaceLongPressForSide,
-                onSpacePressedChangedForSide = { side, held ->
-                    activeSpaceSide = if (held) side else if (activeSpaceSide == side) -1 else activeSpaceSide
-                },
-                onLangLongPress = onLangLongPress,
-                onLongPressStateChange = { isLongPressActive = it }
-            )
+            val bodyCallbacks = remember(
+                softInputActions,
+                layoutPanelActions,
+                touchAutoLearn,
+                onLetterTap,
+                onTrackedBackspace,
+                onLetterLongPressUpper,
+                recordLetterTouchSample,
+                onSubSymbolInput,
+                onShiftTap,
+                onShiftLongPress,
+                onShiftPressedChanged,
+                enterVModeAction,
+                onSpaceLongPress,
+                onSpaceLongPressForSide,
+                onLangLongPress
+            ) {
+                SoftKeyboardBodyCallbacks(
+                    softInputActions = softInputActions,
+                    layoutPanelActions = layoutPanelActions,
+                    onLetterTap = onLetterTap,
+                    onTrackedBackspace = onTrackedBackspace,
+                    onSwipeDeleteStepsChange = { swipeDeleteStepsState.intValue = it },
+                    onBackspaceActiveChange = { active ->
+                        isBackspaceActive = active
+                        softInputActions.onBackspaceHoldChange(active)
+                    },
+                    onLetterLongPressUpper = onLetterLongPressUpper,
+                    onRecordTouchSample = recordLetterTouchSample,
+                    learnedOffsetsProvider = { touchAutoLearn.currentOffsets() },
+                    onSubSymbolInput = onSubSymbolInput,
+                    onShiftTap = onShiftTap,
+                    onShiftLongPress = onShiftLongPress,
+                    onShiftPressedChanged = onShiftPressedChanged,
+                    onEnterVMode = enterVModeAction,
+                    onSpaceLongPress = onSpaceLongPress,
+                    onSpaceLongPressForSide = onSpaceLongPressForSide,
+                    onSpacePressedChangedForSide = { side, held ->
+                        activeSpaceSide = if (held) side else if (activeSpaceSide == side) -1 else activeSpaceSide
+                    },
+                    onLangLongPress = onLangLongPress,
+                    onLongPressStateChange = { isLongPressActive = it }
+                )
+            }
 
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 if (isSplit) {
-                    SoftSplitKeyboardBody(cfg = bodyConfig, cb = bodyCallbacks)
+                    SoftSplitKeyboardBody(
+                        cfg = bodyConfig,
+                        cb = bodyCallbacks,
+                        composingState = composingState,
+                        isComposingActiveState = isComposingActiveState,
+                        composingRawProvider = composingRawProvider
+                    )
                 } else {
-                    SoftFullWidthKeyboardBody(cfg = bodyConfig, cb = bodyCallbacks)
+                    SoftFullWidthKeyboardBody(
+                        cfg = bodyConfig,
+                        cb = bodyCallbacks,
+                        composingState = composingState,
+                        isComposingActiveState = isComposingActiveState,
+                        composingRawProvider = composingRawProvider
+                    )
                 }
             }
         }
@@ -1002,15 +938,12 @@ fun ImeSoftKeyboard(
                 palette = palette,
                 enableCursorTrackpad = isBottomBarCursorEnabled,
                 onCursorMove = onCursorMove,
-                onCursorGlidingChange = { isGlidingCursor = it },
+                onCursorGlidingChange = onCursorGlidingChange,
                 onSwitchIme = onSwitchIme,
                 onOpenClipboard = onOpenClipboard,
                 onOpenEmoji = onOpenEmoji,
                 onOpenSymbol = onOpenSymbol,
-                onToggleEditPanel = {
-                    isEditPanelOpen = !isEditPanelOpen
-                    if (!isEditPanelOpen) isSelectingInEdit = false
-                },
+                onToggleEditPanel = onToggleEditPanel,
                 onDismiss = onDismiss
             )
         } else if (isBottomBarCursorEnabled && !isFloating) {
@@ -1027,7 +960,7 @@ fun ImeSoftKeyboard(
                         .fillMaxHeight(),
                     palette = palette,
                     onCursorMove = onCursorMove,
-                    onGlidingChange = { isGlidingCursor = it }
+                    onGlidingChange = onCursorGlidingChange
                 )
             }
         }

@@ -50,7 +50,9 @@ import com.padkeyext.data.prefs.SoftToolbarItem
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SoftTopBar(
-    state: ImeUiState,
+    state: SoftKeyboardComposingState,
+    floatingAlign: Int,
+    numpadLeft: Boolean,
     settings: SoftKeyboardSettingsSlice,
     palette: SoftKbPalette,
     screenWidthDp: Int,
@@ -702,7 +704,7 @@ internal fun SoftTopBar(
                 if (isFloating) {
                     SoftToolbarPill("⤢ 展开", palette, accent = true, onClick = onToggleFloating)
                     SoftToolbarPill(
-                        label = when (state.softKeyboardFloatingAlign) {
+                        label = when (floatingAlign) {
                             0 -> "靠左"
                             1 -> "居中"
                             else -> "靠右"
@@ -712,7 +714,7 @@ internal fun SoftTopBar(
                     )
                 } else if (is123Page && !isCompactPhone) {
                     SoftToolbarPill(
-                        label = if (state.softKeyboardNumpadLeft) "⇄ 移右" else "⇄ 移左",
+                        label = if (numpadLeft) "⇄ 移右" else "⇄ 移左",
                         palette = palette,
                         accent = true,
                         onClick = onToggleNumpadSide

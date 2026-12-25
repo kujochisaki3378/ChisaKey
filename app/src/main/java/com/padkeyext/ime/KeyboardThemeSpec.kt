@@ -1,5 +1,6 @@
 package com.padkeyext.ime
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -17,6 +18,7 @@ data class KeyboardThemePreset(
     val textArgb: Int
 )
 
+@Immutable
 data class ResolvedKeyboardPalette(
     val isDark: Boolean,
     val panelBg: Color,

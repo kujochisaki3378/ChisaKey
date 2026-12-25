@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,7 +32,7 @@ import com.padkeyext.data.prefs.ChineseKeyLayout
 internal fun SplitCompactAlphaLeftHalf(
     config: CompactAlphaLayoutConfig,
     rowGap: Dp = 6.dp,
-    composingRaw: String = "",
+    isComposingActiveState: State<Boolean>,
     spaceIsSelectRole: Boolean = false,
     softInputActions: ImeSoftInputActions,
     layoutPanelActions: ImeLayoutAndPanelActions,
@@ -162,21 +163,19 @@ internal fun SplitCompactAlphaLeftHalf(
             }
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-                val shiftIcon = when (shiftMode) {
-                    SoftShiftMode.OFF -> "⇧"
-                    SoftShiftMode.SINGLE -> "⬆"
-                    SoftShiftMode.LOCKED -> "⇪"
-                }
-                SoftKeyCap(
-                    label = if (composingRaw.isNotEmpty()) "分词" else shiftIcon,
+                val onInsertApostrophe = remember(onKeyTap) { { onKeyTap('\'') } }
+                SoftShiftOrSegmentKey(
+                    isComposingActiveState = isComposingActiveState,
+                    isChineseMode = true,
+                    shiftMode = shiftMode,
                     height = keyHeight,
                     weight = 0.95f,
-                    kind = if (composingRaw.isEmpty() && shiftMode != SoftShiftMode.OFF) SoftKeyKind.ENTER else SoftKeyKind.FN,
                     palette = palette,
-                    onTap = { if (composingRaw.isNotEmpty()) onKeyTap('\'') else onShiftTap() },
-                    onLongPress = if (composingRaw.isEmpty()) onShiftLongPress else null,
-                    onLongPressStateChange = onLongPressStateChange,
-                    onPressedChanged = { held -> if (composingRaw.isEmpty()) onShiftPressedChanged(held) else if (!held) onShiftPressedChanged(false) }
+                    onInsertApostrophe = onInsertApostrophe,
+                    onShiftTap = onShiftTap,
+                    onShiftLongPress = onShiftLongPress,
+                    onShiftPressedChanged = onShiftPressedChanged,
+                    onLongPressStateChange = onLongPressStateChange
                 )
                 leftRow3.forEach { spec ->
                     val sub = resolveSoftSub(spec.keyChar.toString(), spec.defaultSub, customFlickMap)

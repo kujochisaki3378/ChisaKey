@@ -13,8 +13,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,7 +75,7 @@ internal val LocalSoftShiftHeld = compositionLocalOf { false }
 
 internal val LocalSoftSelecting2D = compositionLocalOf { false }
 
-internal val LocalSoftComposingActive = compositionLocalOf { false }
+internal val LocalSoftComposingActiveProvider = staticCompositionLocalOf<() -> Boolean> { { false } }
 
 internal val LocalSoftLongPressDelayMs = compositionLocalOf { AppPrefs.DEFAULT_SOFT_LONG_PRESS_DELAY_MS.toLong() }
 
@@ -87,6 +89,7 @@ internal fun rememberSoftLongPressDelayMs(): Long = LocalSoftLongPressDelayMs.cu
 
 internal typealias SoftKbPalette = ResolvedKeyboardPalette
 
+@Immutable
 internal data class SoftPunctPack(
     val comma: String,
     val commaSub: String,
@@ -99,31 +102,37 @@ internal data class SoftPunctPack(
     val p3: List<String>     // 6 keys
 )
 
+private val CN_PUNCT_PACK = SoftPunctPack(
+    comma = "，", commaSub = "、", period = "。", periodSub = "…",
+    abcR2 = listOf("~", "！", "@", "#", "%", "“", "”", "*", "？"),
+    abcR3 = listOf("（", "）", "-", "_", "：", "；", "、"),
+    p1 = listOf("！", "？", "：", "；", "、"),
+    p2 = listOf("（", "）", "“", "”", "《", "》"),
+    p3 = listOf("～", "@", "#", "￥", "%", "……")
+)
+
+private val EN_PUNCT_PACK = SoftPunctPack(
+    comma = ",", commaSub = ";", period = ".", periodSub = "...",
+    abcR2 = listOf("~", "!", "@", "#", "%", "'", "\"", "*", "?"),
+    abcR3 = listOf("(", ")", "-", "_", ":", ";", "/"),
+    p1 = listOf("!", "?", ":", ";", "/"),
+    p2 = listOf("(", ")", "'", "\"", "<", ">"),
+    p3 = listOf("~", "@", "#", "$", "%", "&")
+)
+
+private val JP_PUNCT_PACK = SoftPunctPack(
+    comma = "、", commaSub = "，", period = "。", periodSub = "…",
+    abcR2 = listOf("〜", "！", "@", "#", "%", "「", "」", "*", "？"),
+    abcR3 = listOf("（", "）", "ー", "_", "：", "；", "・"),
+    p1 = listOf("！", "？", "：", "；", "・"),
+    p2 = listOf("（", "）", "「", "」", "『", "』"),
+    p3 = listOf("〜", "@", "#", "¥", "%", "…")
+)
+
 internal fun punctPackFor(lang: InputLanguage): SoftPunctPack = when (lang) {
-    InputLanguage.CHINESE -> SoftPunctPack(
-        comma = "，", commaSub = "、", period = "。", periodSub = "…",
-        abcR2 = listOf("~", "！", "@", "#", "%", "“", "”", "*", "？"),
-        abcR3 = listOf("（", "）", "-", "_", "：", "；", "、"),
-        p1 = listOf("！", "？", "：", "；", "、"),
-        p2 = listOf("（", "）", "“", "”", "《", "》"),
-        p3 = listOf("～", "@", "#", "￥", "%", "……")
-    )
-    InputLanguage.ENGLISH -> SoftPunctPack(
-        comma = ",", commaSub = ";", period = ".", periodSub = "...",
-        abcR2 = listOf("~", "!", "@", "#", "%", "'", "\"", "*", "?"),
-        abcR3 = listOf("(", ")", "-", "_", ":", ";", "/"),
-        p1 = listOf("!", "?", ":", ";", "/"),
-        p2 = listOf("(", ")", "'", "\"", "<", ">"),
-        p3 = listOf("~", "@", "#", "$", "%", "&")
-    )
-    InputLanguage.JAPANESE -> SoftPunctPack(
-        comma = "、", commaSub = "，", period = "。", periodSub = "…",
-        abcR2 = listOf("〜", "！", "@", "#", "%", "「", "」", "*", "？"),
-        abcR3 = listOf("（", "）", "ー", "_", "：", "；", "・"),
-        p1 = listOf("！", "？", "：", "；", "・"),
-        p2 = listOf("（", "）", "「", "」", "『", "』"),
-        p3 = listOf("〜", "@", "#", "¥", "%", "…")
-    )
+    InputLanguage.CHINESE -> CN_PUNCT_PACK
+    InputLanguage.ENGLISH -> EN_PUNCT_PACK
+    InputLanguage.JAPANESE -> JP_PUNCT_PACK
 }
 
 internal enum class SoftKeyKind { CHAR, FN, ENTER }
@@ -675,7 +684,7 @@ internal fun RowScope.SoftBackspaceKey(
     val hapticEnabled by rememberUpdatedState(LocalSoftHapticEnabled.current)
     val shiftHeld by rememberUpdatedState(LocalSoftShiftHeld.current)
     val selecting2D by rememberUpdatedState(LocalSoftSelecting2D.current)
-    val composingActive by rememberUpdatedState(LocalSoftComposingActive.current)
+    val composingActiveProvider by rememberUpdatedState(LocalSoftComposingActiveProvider.current)
     val softLongPressDelayMs = rememberSoftLongPressDelayMs()
     val latestRepeatStartDelayMs by rememberUpdatedState(softLongPressDelayMs)
     var pressed by remember { mutableStateOf(false) }
@@ -704,7 +713,7 @@ internal fun RowScope.SoftBackspaceKey(
                     while (true) {
                         val down = awaitFirstDown(requireUnconsumed = true)
                         val startedWithShift = shiftHeld
-                        val startedWhileComposing = composingActive
+                        val startedWhileComposing = composingActiveProvider()
                         // Always consume DOWN in Main pass so FullWidthAbcRows never hijacks Backspace in portrait;
                         // parent Shift+2D selection runs in PointerEventPass.Initial so this never blocks it.
                         down.consume()
@@ -727,7 +736,7 @@ internal fun RowScope.SoftBackspaceKey(
                                 repeatFired = true
                                 var ticks = 0
                                 while (pressed && !swipingDelete && !shiftHeld && !selecting2D) {
-                                    if (startedWhileComposing && !composingActive) {
+                                    if (startedWhileComposing && !composingActiveProvider()) {
                                         // Pinyin cleared during this hold: pause until finger lifts
                                         break
                                     }

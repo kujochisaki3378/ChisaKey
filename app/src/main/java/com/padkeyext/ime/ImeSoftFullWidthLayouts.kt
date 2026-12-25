@@ -28,8 +28,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -67,10 +68,28 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
+private fun registerKeyHitBounds(
+    boundsMap: HashMap<String, KeyHitBounds>,
+    id: String,
+    ch: Char?,
+    coords: LayoutCoordinates
+) {
+    val pos = coords.positionInRoot()
+    boundsMap[id] = KeyHitBounds(
+        id = id,
+        char = ch,
+        left = pos.x,
+        top = pos.y,
+        right = pos.x + coords.size.width.toFloat(),
+        bottom = pos.y + coords.size.height.toFloat()
+    )
+}
+
 @Composable
 internal fun FullWidthAbcRows(
     config: SoftAbcLayoutConfig,
-    composingRaw: String,
+    isComposingActiveState: State<Boolean>,
+    composingRawProvider: () -> String,
     inputLanguage: InputLanguage,
     isNoLearningField: Boolean,
     enableDynamicHitTarget: Boolean,
@@ -109,12 +128,6 @@ internal fun FullWidthAbcRows(
     val onOpenSymbol = layoutPanelActions.onOpenSymbol
     val onToggleChineseMode = layoutPanelActions.onToggleChineseMode
     val isUpper = inputLanguage == InputLanguage.CHINESE || shiftMode != SoftShiftMode.OFF
-    val isCnComposing = inputLanguage == InputLanguage.CHINESE && composingRaw.isNotEmpty()
-    val shiftIcon = when (shiftMode) {
-        SoftShiftMode.OFF -> "⇧"
-        SoftShiftMode.SINGLE -> "⬆"
-        SoftShiftMode.LOCKED -> "⇪"
-    }
 
     val view = LocalView.current
     val density = LocalDensity.current
@@ -157,21 +170,15 @@ internal fun FullWidthAbcRows(
             keyBoundsMap.remove("ch_ー")
         }
     }
-    val pressedLetters = remember { mutableStateMapOf<Char, Boolean>() }
-
-    val nextWeights = remember(composingRaw, inputLanguage, enableDynamicHitTarget, isNoLearningField) {
-        if (enableDynamicHitTarget && !isNoLearningField) {
-            DynamicKeyHitModel.predictNextLetterWeights(
-                composingRaw = composingRaw,
-                language = inputLanguage,
-                userLearnedPinyins = PinyinEngine.learnedPinyinCodes()
-            )
-        } else {
-            emptyMap()
+    val pressedStates = remember {
+        buildMap<Char, MutableState<Boolean>>(32) {
+            for (c in 'a'..'z') put(c, mutableStateOf(false))
+            put('ー', mutableStateOf(false))
         }
     }
 
-    val latestNextWeights by rememberUpdatedState(nextWeights)
+    val latestComposingRawProvider by rememberUpdatedState(composingRawProvider)
+    val latestInputLanguage by rememberUpdatedState(inputLanguage)
     val latestLearnedOffsetsProvider by rememberUpdatedState(learnedOffsetsProvider)
     val latestEnableDynamic by rememberUpdatedState(enableDynamicHitTarget && !isNoLearningField)
     val latestEnableAutoLearn by rememberUpdatedState(enableDynamicAutoLearn && !isNoLearningField)
@@ -185,17 +192,9 @@ internal fun FullWidthAbcRows(
     val latestOnLongState by rememberUpdatedState(onLongPressStateChange)
     val latestParentTrackpad by rememberUpdatedState(isParentTrackpadActive)
 
-    fun registerBounds(id: String, ch: Char?, coords: LayoutCoordinates) {
-        val pos = coords.positionInRoot()
-        keyBoundsMap[id] = KeyHitBounds(
-            id = id,
-            char = ch,
-            left = pos.x,
-            top = pos.y,
-            right = pos.x + coords.size.width.toFloat(),
-            bottom = pos.y + coords.size.height.toFloat()
-        )
-    }
+    val onInsertApostrophe = remember(onLetterTap) { { onLetterTap('\'') } }
+    val onShiftPositioned = remember { { coords: LayoutCoordinates -> registerKeyHitBounds(keyBoundsMap, "fn_shift", null, coords) } }
+    val onBkspPositioned = remember { { coords: LayoutCoordinates -> registerKeyHitBounds(keyBoundsMap, "fn_bksp", null, coords) } }
 
     data class ActiveLetterPointer(
         val ch: Char,
@@ -223,13 +222,17 @@ internal fun FullWidthAbcRows(
                 awaitPointerEventScope {
                     val active = HashMap<PointerId, ActiveLetterPointer>(4)
                     val ignoredPointers = HashSet<PointerId>(4)
+                    var cachedWeightsRaw: String? = null
+                    var cachedWeightsLang: InputLanguage? = null
+                    var cachedWeightsEnabled = false
+                    var cachedNextWeights: Map<Char, Float> = emptyMap()
                     while (true) {
                         val ev = awaitPointerEvent(PointerEventPass.Main)
                         if (latestParentTrackpad && active.isNotEmpty()) {
                             active.values.forEach { st ->
                                 st.longJob?.cancel()
                                 st.cancelled = true
-                                pressedLetters.remove(st.ch)
+                                pressedStates[st.ch]?.value = false
                             }
                             activePicker = null
                             active.clear()
@@ -261,17 +264,35 @@ internal fun FullWidthAbcRows(
                                     continue
                                 }
                                 val letterKeys = keyBoundsMap.values.filter { it.char != null }
+                                val dynEnabled = latestEnableDynamic
+                                if (!dynEnabled) {
+                                    cachedNextWeights = emptyMap()
+                                    cachedWeightsEnabled = false
+                                } else {
+                                    val curRaw = latestComposingRawProvider()
+                                    val curLang = latestInputLanguage
+                                    if (!cachedWeightsEnabled || curRaw != cachedWeightsRaw || curLang != cachedWeightsLang) {
+                                        cachedNextWeights = DynamicKeyHitModel.predictNextLetterWeights(
+                                            composingRaw = curRaw,
+                                            language = curLang,
+                                            userLearnedPinyins = PinyinEngine.learnedPinyinCodes()
+                                        )
+                                        cachedWeightsRaw = curRaw
+                                        cachedWeightsLang = curLang
+                                        cachedWeightsEnabled = true
+                                    }
+                                }
                                 val hit = DynamicKeyHitModel.resolveKeyHit(
                                     x = rootX,
                                     y = rootY,
                                     keys = letterKeys,
-                                    nextWeights = latestNextWeights,
+                                    nextWeights = cachedNextWeights,
                                     learnedOffsets = latestLearnedOffsetsProvider(),
-                                    enablePredictive = latestEnableDynamic,
+                                    enablePredictive = dynEnabled,
                                     enableAutoLearn = latestEnableAutoLearn
                                 )
                                 val ch = hit?.char ?: continue
-                                pressedLetters[ch] = true
+                                pressedStates[ch]?.value = true
                                 SoftHapticFeedback.perform(view, SoftHapticKind.CHAR_TAP)
                                 val ptrState = ActiveLetterPointer(ch = ch, bounds = hit, downX = rootX, downY = rootY)
                                 val sub = latestSubByChar[ch].orEmpty()
@@ -323,7 +344,7 @@ internal fun FullWidthAbcRows(
                                     ptrState.longJob?.cancel()
                                     ptrState.cancelled = true
                                     if (ptrState.pickerActive) activePicker = null
-                                    pressedLetters.remove(ptrState.ch)
+                                    pressedStates[ptrState.ch]?.value = false
                                     active.remove(pid)
                                     continue
                                 }
@@ -357,7 +378,7 @@ internal fun FullWidthAbcRows(
                                     ptrState.longJob?.cancel()
                                     active.remove(pid)
                                     if (active.values.none { it.ch == ptrState.ch }) {
-                                        pressedLetters.remove(ptrState.ch)
+                                        pressedStates[ptrState.ch]?.value = false
                                     }
                                     if (ptrState.pickerActive) {
                                         val commitUpper = ptrState.pickerSelectUpper
@@ -386,15 +407,17 @@ internal fun FullWidthAbcRows(
             row1Specs.forEach { (ch, _) ->
                 val sub = subByChar[ch].orEmpty()
                 val lbl = if (isUpper) ch.uppercaseChar().toString() else ch.toString()
+                val pressedProvider = remember(ch) { { pressedStates[ch]?.value == true } }
+                val onKeyPositioned = remember(ch) { { coords: LayoutCoordinates -> registerKeyHitBounds(keyBoundsMap, "ch_$ch", ch, coords) } }
                 SoftVisualLetterKeyCap(
                     label = lbl,
                     subTop = formatSubLabelDisplay(sub),
                     height = keyHeight,
                     weight = 1f,
                     palette = palette,
-                    pressedProvider = { pressedLetters[ch] == true },
+                    pressedProvider = pressedProvider,
                     popupEnabled = popupEnabled && activePicker == null,
-                    onPositioned = { coords -> registerBounds("ch_$ch", ch, coords) }
+                    onPositioned = onKeyPositioned
                 )
             }
         }
@@ -408,44 +431,50 @@ internal fun FullWidthAbcRows(
             row2Chars.forEach { ch ->
                 val sub = subByChar[ch].orEmpty()
                 val lbl = if (ch == 'ー') "ー" else if (isUpper) ch.uppercaseChar().toString() else ch.toString()
+                val pressedProvider = remember(ch) { { pressedStates[ch]?.value == true } }
+                val onKeyPositioned = remember(ch) { { coords: LayoutCoordinates -> registerKeyHitBounds(keyBoundsMap, "ch_$ch", ch, coords) } }
                 SoftVisualLetterKeyCap(
                     label = lbl,
                     subTop = formatSubLabelDisplay(sub),
                     height = keyHeight,
                     weight = 1f,
                     palette = palette,
-                    pressedProvider = { pressedLetters[ch] == true },
+                    pressedProvider = pressedProvider,
                     popupEnabled = popupEnabled && activePicker == null,
-                    onPositioned = { coords -> registerBounds("ch_$ch", ch, coords) }
+                    onPositioned = onKeyPositioned
                 )
             }
         }
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-            SoftKeyCap(
-                label = if (isCnComposing) "分词" else shiftIcon,
+            SoftShiftOrSegmentKey(
+                isComposingActiveState = isComposingActiveState,
+                isChineseMode = inputLanguage == InputLanguage.CHINESE,
+                shiftMode = shiftMode,
                 height = keyHeight,
                 weight = if (isCompactPhone) 1.35f else 1.4f,
-                kind = if (!isCnComposing && shiftMode != SoftShiftMode.OFF) SoftKeyKind.ENTER else SoftKeyKind.FN,
                 palette = palette,
-                onTap = { if (isCnComposing) onLetterTap('\'') else onShiftTap() },
-                onLongPress = if (!isCnComposing) onShiftLongPress else null,
+                onInsertApostrophe = onInsertApostrophe,
+                onShiftTap = onShiftTap,
+                onShiftLongPress = onShiftLongPress,
+                onShiftPressedChanged = onShiftPressedChanged,
                 onLongPressStateChange = onLongPressStateChange,
-                onPressedChanged = { held -> if (!isCnComposing) onShiftPressedChanged(held) else if (!held) onShiftPressedChanged(false) },
-                onPositioned = { coords -> registerBounds("fn_shift", null, coords) }
+                onPositioned = onShiftPositioned
             )
             row3Chars.forEach { ch ->
                 val sub = subByChar[ch].orEmpty()
                 val lbl = if (isUpper) ch.uppercaseChar().toString() else ch.toString()
+                val pressedProvider = remember(ch) { { pressedStates[ch]?.value == true } }
+                val onKeyPositioned = remember(ch) { { coords: LayoutCoordinates -> registerKeyHitBounds(keyBoundsMap, "ch_$ch", ch, coords) } }
                 SoftVisualLetterKeyCap(
                     label = lbl,
                     subTop = formatSubLabelDisplay(sub),
                     height = keyHeight,
                     weight = 1f,
                     palette = palette,
-                    pressedProvider = { pressedLetters[ch] == true },
+                    pressedProvider = pressedProvider,
                     popupEnabled = popupEnabled && activePicker == null,
-                    onPositioned = { coords -> registerBounds("ch_$ch", ch, coords) }
+                    onPositioned = onKeyPositioned
                 )
             }
             SoftBackspaceKey(
@@ -456,7 +485,7 @@ internal fun FullWidthAbcRows(
                 onActiveChange = onBackspaceActiveChange,
                 onSwipeSteps = onBackspaceSwipeSteps,
                 onSwipeCommit = onBackspaceSwipeCommit,
-                onPositioned = { coords -> registerBounds("fn_bksp", null, coords) }
+                onPositioned = onBkspPositioned
             )
         }
     }
@@ -586,9 +615,8 @@ internal fun ExpandedCandidateGridPanel(
 @Composable
 internal fun ChineseCompactAlphaRows(
     config: CompactAlphaLayoutConfig,
-    composingRaw: String,
-    syllableOptions: List<String>,
-    lockedSyllables: List<String>,
+    composingState: State<SoftKeyboardComposingState>,
+    isComposingActiveState: State<Boolean>,
     softInputActions: ImeSoftInputActions,
     layoutPanelActions: ImeLayoutAndPanelActions,
     gestureActions: SoftAbcGestureActions
@@ -637,46 +665,17 @@ internal fun ChineseCompactAlphaRows(
         T9PinyinEngine.layout18Rows
     }
 
-    if (composingRaw.isNotEmpty() && (lockedSyllables.isNotEmpty() || syllableOptions.size > 1)) {
-        LazyRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(28.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            itemsIndexed(lockedSyllables) { idx, syl ->
-                Text(
-                    text = "✓ $syl",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.enterText,
-                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(palette.enterBg)
-                        .clickable { onSelectSyllable("__unlock__:$idx") }
-                        .padding(horizontal = 9.dp, vertical = 4.dp)
-                )
-            }
-            items(syllableOptions) { syl ->
-                Text(
-                    text = syl,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.accentText,
-                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(palette.accentBg)
-                        .clickable { onSelectSyllable(syl) }
-                        .padding(horizontal = 9.dp, vertical = 4.dp)
-                )
-            }
-        }
-    } else if (showNumberRow) {
-        SoftNumberTopRow(palette = palette, keyHeight = keyHeight, keyGap = keyGap, onText = onText)
-    }
+    val onInsertApostrophe = remember(onKeyTap) { { onKeyTap('\'') } }
+    SoftCompactSyllableRowSlot(
+        composingState = composingState,
+        rowHeight = 28.dp,
+        palette = palette,
+        showFallbackNumberRow = showNumberRow,
+        keyHeight = keyHeight,
+        keyGap = keyGap,
+        onSelectSyllable = onSelectSyllable,
+        onText = onText
+    )
 
     val compactRailSymbols = remember {
         listOf("，", "。", "？", "！", "、", "：", "；", "……", "（）", "“”", "《》", "【】", "@", "#", "-", "/", "~")
@@ -766,21 +765,18 @@ internal fun ChineseCompactAlphaRows(
 
             // Row 3: separator `'` (when composing) / Shift (when idle, unlocks Shift+2D selection!) + compact letters + Backspace
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-                val shiftIcon = when (shiftMode) {
-                    SoftShiftMode.OFF -> "⇧"
-                    SoftShiftMode.SINGLE -> "⬆"
-                    SoftShiftMode.LOCKED -> "⇪"
-                }
-                SoftKeyCap(
-                    label = if (composingRaw.isNotEmpty()) "分词" else shiftIcon,
+                SoftShiftOrSegmentKey(
+                    isComposingActiveState = isComposingActiveState,
+                    isChineseMode = true,
+                    shiftMode = shiftMode,
                     height = keyHeight,
                     weight = if (layout == ChineseKeyLayout.COMPACT_14) 0.95f else 1.0f,
-                    kind = if (composingRaw.isEmpty() && shiftMode != SoftShiftMode.OFF) SoftKeyKind.ENTER else SoftKeyKind.FN,
                     palette = palette,
-                    onTap = { if (composingRaw.isNotEmpty()) onKeyTap('\'') else onShiftTap() },
-                    onLongPress = if (composingRaw.isEmpty()) onShiftLongPress else null,
-                    onLongPressStateChange = onLongPressStateChange,
-                    onPressedChanged = { held -> if (composingRaw.isEmpty()) onShiftPressedChanged(held) else if (!held) onShiftPressedChanged(false) }
+                    onInsertApostrophe = onInsertApostrophe,
+                    onShiftTap = onShiftTap,
+                    onShiftLongPress = onShiftLongPress,
+                    onShiftPressedChanged = onShiftPressedChanged,
+                    onLongPressStateChange = onLongPressStateChange
                 )
                 rows[2].forEach { spec ->
                     val sub = resolveSoftSub(spec.keyChar.toString(), spec.defaultSub, customFlickMap)
@@ -848,9 +844,8 @@ internal fun ChineseCompactAlphaRows(
 @Composable
 internal fun ChineseT9Rows(
     config: T9LayoutConfig,
-    composingRaw: String,
-    syllableOptions: List<String>,
-    lockedSyllables: List<String>,
+    composingState: State<SoftKeyboardComposingState>,
+    isComposingActiveState: State<Boolean>,
     softInputActions: ImeSoftInputActions,
     layoutPanelActions: ImeLayoutAndPanelActions,
     gestureActions: SoftAbcGestureActions
@@ -896,78 +891,15 @@ internal fun ChineseT9Rows(
         horizontalArrangement = Arrangement.spacedBy(keyGap)
     ) {
         // Left vertical column: T9 syllable filter chips when composing, quick punctuation when idle
-        LazyColumn(
-            modifier = Modifier
-                .weight(1.55f)
-                .fillMaxHeight()
-                .clip(shape)
-                .background(palette.fnBg.copy(alpha = 0.85f))
-                .padding(3.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            if (composingRaw.isNotEmpty() && (lockedSyllables.isNotEmpty() || syllableOptions.isNotEmpty())) {
-                itemsIndexed(lockedSyllables) { idx, syl ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.enterBg)
-                            .clickable { onT9SelectSyllable("__unlock__:$idx") },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "✓ $syl",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = palette.enterText,
-                            maxLines = 1,
-                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                        )
-                    }
-                }
-                items(syllableOptions) { syl ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.keyBg.copy(alpha = 0.72f))
-                            .clickable { onT9SelectSyllable(syl) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = syl,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.keyText,
-                            maxLines = 1,
-                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                        )
-                    }
-                }
-            } else {
-                items(quickPuncts) { sym ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.keyBg.copy(alpha = 0.65f))
-                            .clickable { onText(sym) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = sym,
-                            fontSize = 15.sp,
-                            color = palette.keyText,
-                            maxLines = 1,
-                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                        )
-                    }
-                }
-            }
-        }
+        SoftT9SyllableOrPunctColumn(
+            composingState = composingState,
+            weight = 1.55f,
+            palette = palette,
+            quickPuncts = quickPuncts,
+            compactStyle = false,
+            onT9SelectSyllable = onT9SelectSyllable,
+            onText = onText
+        )
 
         // Center 3x3 T9 keypad (supports per-key custom flick/long-press overrides via "t9_1".."t9_9"!)
         val t9GridRows = remember {
@@ -987,25 +919,35 @@ internal fun ChineseT9Rows(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
                     rowSpecs.forEach { (digitCh, defLbl, defSub) ->
                         val sub = resolveSoftSub("t9_$digitCh", defSub, customFlickMap)
-                        SoftKeyCap(
-                            label = if (digitCh == '1') (if (composingRaw.isNotEmpty()) "分词" else defLbl) else defLbl,
-                            subTop = formatSubLabelDisplay(sub),
-                            height = keyHeight,
-                            weight = 1f,
-                            kind = if (digitCh == '1') SoftKeyKind.FN else SoftKeyKind.CHAR,
-                            palette = palette,
-                            enableFlickUp = enableFlick && sub.isNotEmpty(),
-                            onTap = {
-                                if (digitCh == '1') {
-                                    if (composingRaw.isNotEmpty()) onT9Digit('\'') else onText("@")
-                                } else {
-                                    onT9Digit(digitCh)
-                                }
-                            },
-                            onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
-                            onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
-                            onLongPressStateChange = onLongPressStateChange
-                        )
+                        if (digitCh == '1') {
+                            SoftT9Key1(
+                                isComposingActiveState = isComposingActiveState,
+                                defLbl = defLbl,
+                                sub = sub,
+                                height = keyHeight,
+                                palette = palette,
+                                enableFlick = enableFlick,
+                                enableLongPress = enableLongPress,
+                                onT9Digit = onT9Digit,
+                                onText = onText,
+                                onSubSymbol = onSubSymbol,
+                                onLongPressStateChange = onLongPressStateChange
+                            )
+                        } else {
+                            SoftKeyCap(
+                                label = defLbl,
+                                subTop = formatSubLabelDisplay(sub),
+                                height = keyHeight,
+                                weight = 1f,
+                                kind = SoftKeyKind.CHAR,
+                                palette = palette,
+                                enableFlickUp = enableFlick && sub.isNotEmpty(),
+                                onTap = { onT9Digit(digitCh) },
+                                onLongPress = if (enableLongPress && sub.isNotEmpty()) ({ onSubSymbol(sub, false) }) else null,
+                                onFlickUp = if (sub.isNotEmpty()) ({ onSubSymbol(sub, true) }) else null,
+                                onLongPressStateChange = onLongPressStateChange
+                            )
+                        }
                     }
                 }
             }
@@ -1030,23 +972,19 @@ internal fun ChineseT9Rows(
                 )
             }
             Row(Modifier.fillMaxWidth()) {
-                if (composingRaw.isNotEmpty()) {
-                    SoftKeyCap("重输", height = keyHeight, weight = 1f, kind = SoftKeyKind.FN, palette = palette, onTap = onT9Clear)
-                } else {
-                    SoftKeyCap(
-                        label = punct.comma,
-                        subTop = "？",
-                        height = keyHeight,
-                        weight = 1f,
-                        kind = SoftKeyKind.FN,
-                        palette = palette,
-                        enableFlickUp = enableFlick,
-                        onTap = { onText(punct.comma) },
-                        onLongPress = { onSubSymbol("？", false) },
-                        onFlickUp = { onSubSymbol("？", true) },
-                        onLongPressStateChange = onLongPressStateChange
-                    )
-                }
+                SoftT9ClearOrCommaKey(
+                    isComposingActiveState = isComposingActiveState,
+                    commaLabel = punct.comma,
+                    height = keyHeight,
+                    palette = palette,
+                    enableFlick = enableFlick,
+                    enableLongPress = enableLongPress,
+                    alwaysLongPressQuestion = true,
+                    onT9Clear = onT9Clear,
+                    onText = onText,
+                    onSubSymbol = onSubSymbol,
+                    onLongPressStateChange = onLongPressStateChange
+                )
             }
             Row(Modifier.fillMaxWidth()) {
                 SoftKeyCap(

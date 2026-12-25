@@ -63,7 +63,7 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SoftTopBarCompactPhone(
-    state: ImeUiState,
+    state: SoftKeyboardComposingState,
     settings: SoftKeyboardSettingsSlice,
     palette: SoftKbPalette,
     hideInlinePinyin: Boolean,

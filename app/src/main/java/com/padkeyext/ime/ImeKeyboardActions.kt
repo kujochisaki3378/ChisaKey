@@ -145,7 +145,6 @@ internal data class SoftAbcSplitConfig(
     val showExtraMidlineKeys: Boolean,
     val showNumberRow: Boolean,
     val enableSpatialGuard: Boolean,
-    val composingRaw: String,
     val palette: SoftKbPalette,
     val punct: SoftPunctPack,
     val inputLanguage: InputLanguage,

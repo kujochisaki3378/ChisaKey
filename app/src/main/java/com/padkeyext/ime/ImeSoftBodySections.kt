@@ -2,31 +2,21 @@ package com.padkeyext.ime
 
 import com.padkeyext.data.input.KeyHitBounds
 import com.padkeyext.data.input.LearnedKeyOffset
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.PlatformTextStyle
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.padkeyext.data.prefs.ChineseKeyLayout
 import com.padkeyext.data.prefs.InputLanguage
 import com.padkeyext.data.prefs.SoftKeyboardSettingsSlice
@@ -34,10 +24,11 @@ import com.padkeyext.data.prefs.SoftLetterLongPressMode
 
 /**
  * Shared render inputs passed from [ImeSoftKeyboard] to the extracted split & full-width body
- * composables so each layout section stays compact and easy to navigate.
+ * composables so each layout section stays compact and skips recomposition on typing.
  */
+@Immutable
 internal data class SoftKeyboardBodyConfig(
-    val state: ImeUiState,
+    val layoutState: SoftKeyboardLayoutState,
     val themeSettings: SoftKeyboardSettingsSlice,
     val palette: ResolvedKeyboardPalette,
     val punctPack: SoftPunctPack,
@@ -61,7 +52,8 @@ internal data class SoftKeyboardBodyConfig(
     val isParentTrackpadActive: Boolean
 )
 
-internal class SoftKeyboardBodyCallbacks(
+@Immutable
+internal data class SoftKeyboardBodyCallbacks(
     val softInputActions: ImeSoftInputActions,
     val layoutPanelActions: ImeLayoutAndPanelActions,
     val onLetterTap: (Char) -> Unit,
@@ -85,14 +77,16 @@ internal class SoftKeyboardBodyCallbacks(
 
 /**
  * Split-thumb keyboard body (equal-width 5-5-5 ABC, split T9, split compact 14/18, and split 123).
- * Extracted verbatim from [ImeSoftKeyboard].
  */
 @Composable
 internal fun SoftSplitKeyboardBody(
     cfg: SoftKeyboardBodyConfig,
-    cb: SoftKeyboardBodyCallbacks
+    cb: SoftKeyboardBodyCallbacks,
+    composingState: State<SoftKeyboardComposingState>,
+    isComposingActiveState: State<Boolean>,
+    composingRawProvider: () -> String
 ) {
-    val state = cfg.state
+    val layoutState = cfg.layoutState
     val themeSettings = cfg.themeSettings
     val palette = cfg.palette
     val punctPack = cfg.punctPack
@@ -115,7 +109,6 @@ internal fun SoftSplitKeyboardBody(
 
     val softInputActions = cb.softInputActions
     val layoutPanelActions = cb.layoutPanelActions
-    val onChar = softInputActions.onChar
     val onText = softInputActions.onText
     val onPairSymbol = softInputActions.onPairSymbol
     val onBackspace = softInputActions.onBackspace
@@ -124,59 +117,122 @@ internal fun SoftSplitKeyboardBody(
     val onSpace = softInputActions.onSpace
     val onEnter = softInputActions.onEnter
     val onSet123Page = softInputActions.onSet123Page
-    val onT9Digit = softInputActions.onT9Digit
     val onT9SelectSyllable = softInputActions.onT9SelectSyllable
-    val onT9Clear = softInputActions.onT9Clear
     val onOpenSymbol = layoutPanelActions.onOpenSymbol
     val onToggleChineseMode = layoutPanelActions.onToggleChineseMode
 
-    val splitIsCompactAlpha = !is123Page && state.inputLanguage == InputLanguage.CHINESE &&
+    val onTo123 = remember(onSet123Page) { { onSet123Page(true) } }
+    val onToAbc = remember(onSet123Page) { { onSet123Page(false) } }
+    val onSwipePreview = remember(cb.onSwipeDeleteStepsChange, onBackspaceSwipePreview) {
+        { steps: Int ->
+            cb.onSwipeDeleteStepsChange(steps)
+            onBackspaceSwipePreview(steps)
+        }
+    }
+    val onSwipeCommit = remember(cb.onSwipeDeleteStepsChange, onBackspaceSwipeCommit) {
+        { steps: Int ->
+            cb.onSwipeDeleteStepsChange(0)
+            onBackspaceSwipeCommit(steps)
+        }
+    }
+    val onLeftSpaceLongPress = remember(cb.onSpaceLongPressForSide) { { cb.onSpaceLongPressForSide(0) } }
+    val onRightSpaceLongPress = remember(cb.onSpaceLongPressForSide) { { cb.onSpaceLongPressForSide(1) } }
+    val onLeftSpacePressed = remember(cb.onSpacePressedChangedForSide) {
+        { held: Boolean -> cb.onSpacePressedChangedForSide(0, held) }
+    }
+    val onRightSpacePressed = remember(cb.onSpacePressedChangedForSide) {
+        { held: Boolean -> cb.onSpacePressedChangedForSide(1, held) }
+    }
+
+    val equalWidthInputActions = remember(softInputActions, cb.onLetterTap, cb.onTrackedBackspace, onSwipePreview, onSwipeCommit) {
+        softInputActions.copy(
+            onChar = cb.onLetterTap,
+            onBackspace = cb.onTrackedBackspace,
+            onBackspaceSwipePreview = onSwipePreview,
+            onBackspaceSwipeCommit = onSwipeCommit
+        )
+    }
+    val splitRawCharInputActions = remember(softInputActions, onSwipePreview, onSwipeCommit) {
+        softInputActions.copy(
+            onBackspaceSwipePreview = onSwipePreview,
+            onBackspaceSwipeCommit = onSwipeCommit
+        )
+    }
+    val splitLetterInputActions = remember(softInputActions, cb.onLetterTap, onSwipePreview, onSwipeCommit) {
+        softInputActions.copy(
+            onChar = cb.onLetterTap,
+            onBackspaceSwipePreview = onSwipePreview,
+            onBackspaceSwipeCommit = onSwipeCommit
+        )
+    }
+    val equalWidthGestureActions = remember(cb, onTo123, onLeftSpaceLongPress, onRightSpaceLongPress, onLeftSpacePressed, onRightSpacePressed) {
+        SoftAbcGestureActions(
+            onLetterLongPressUpper = cb.onLetterLongPressUpper,
+            onSubSymbol = cb.onSubSymbolInput,
+            onShiftTap = cb.onShiftTap,
+            onShiftLongPress = cb.onShiftLongPress,
+            onShiftPressedChanged = cb.onShiftPressedChanged,
+            onBackspaceActiveChange = cb.onBackspaceActiveChange,
+            onEnterVMode = cb.onEnterVMode,
+            onTo123 = onTo123,
+            onLeftSpaceLongPress = onLeftSpaceLongPress,
+            onRightSpaceLongPress = onRightSpaceLongPress,
+            onLeftSpacePressedChanged = onLeftSpacePressed,
+            onRightSpacePressedChanged = onRightSpacePressed,
+            onLangLongPress = cb.onLangLongPress,
+            onLongPressStateChange = cb.onLongPressStateChange
+        )
+    }
+    val leftHalfGestureActions = remember(cb, onTo123, onLeftSpaceLongPress, onLeftSpacePressed) {
+        SoftAbcGestureActions(
+            onLetterLongPressUpper = cb.onLetterLongPressUpper,
+            onSubSymbol = cb.onSubSymbolInput,
+            onShiftTap = cb.onShiftTap,
+            onShiftLongPress = cb.onShiftLongPress,
+            onShiftPressedChanged = cb.onShiftPressedChanged,
+            onEnterVMode = cb.onEnterVMode,
+            onTo123 = onTo123,
+            onSpaceLongPress = onLeftSpaceLongPress,
+            onSpacePressedChanged = onLeftSpacePressed,
+            onLangLongPress = cb.onLangLongPress,
+            onLongPressStateChange = cb.onLongPressStateChange
+        )
+    }
+    val rightHalfGestureActions = remember(cb, onTo123, onRightSpaceLongPress, onRightSpacePressed) {
+        SoftAbcGestureActions(
+            onLetterLongPressUpper = cb.onLetterLongPressUpper,
+            onSubSymbol = cb.onSubSymbolInput,
+            onShiftTap = cb.onShiftTap,
+            onShiftLongPress = cb.onShiftLongPress,
+            onShiftPressedChanged = cb.onShiftPressedChanged,
+            onBackspaceActiveChange = cb.onBackspaceActiveChange,
+            onTo123 = onTo123,
+            onSpaceLongPress = onRightSpaceLongPress,
+            onSpacePressedChanged = onRightSpacePressed,
+            onLangLongPress = cb.onLangLongPress,
+            onLongPressStateChange = cb.onLongPressStateChange
+        )
+    }
+
+    val splitIsCompactAlpha = !is123Page && layoutState.inputLanguage == InputLanguage.CHINESE &&
         (activeSplitCnLayout == ChineseKeyLayout.COMPACT_14 || activeSplitCnLayout == ChineseKeyLayout.COMPACT_18)
-    val splitIsT9 = !is123Page && state.inputLanguage == InputLanguage.CHINESE &&
+    val splitIsT9 = !is123Page && layoutState.inputLanguage == InputLanguage.CHINESE &&
         activeSplitCnLayout == ChineseKeyLayout.T9_9
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        if (splitIsCompactAlpha && state.composingRaw.isNotEmpty() &&
-            (state.t9LockedSyllables.isNotEmpty() || state.t9SyllableOptions.size > 1)
-        ) {
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(26.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                itemsIndexed(state.t9LockedSyllables) { idx, syl ->
-                    Text(
-                        text = "✓ $syl",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.enterText,
-                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.enterBg)
-                            .clickable { onT9SelectSyllable("__unlock__:$idx") }
-                            .padding(horizontal = 9.dp, vertical = 4.dp)
-                    )
-                }
-                items(state.t9SyllableOptions) { syl ->
-                    Text(
-                        text = syl,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.accentText,
-                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.accentBg)
-                            .clickable { onT9SelectSyllable(syl) }
-                            .padding(horizontal = 9.dp, vertical = 4.dp)
-                    )
-                }
-            }
+        if (splitIsCompactAlpha) {
+            SoftCompactSyllableRowSlot(
+                composingState = composingState,
+                rowHeight = 26.dp,
+                palette = palette,
+                showFallbackNumberRow = false,
+                keyHeight = keyHeight,
+                keyGap = keyGap,
+                onSelectSyllable = onT9SelectSyllable,
+                onText = onText
+            )
         }
         val isSplitAbcEqualWidth = !splitIsT9 && !splitIsCompactAlpha && !is123Page
         if (isSplitAbcEqualWidth) {
@@ -186,10 +242,9 @@ internal fun SoftSplitKeyboardBody(
                     showExtraMidlineKeys = themeSettings.splitRepeatExtraMidlineKeys,
                     showNumberRow = themeSettings.effectiveShowNumberRow(isLandscape),
                     enableSpatialGuard = themeSettings.enableSpatialTouchGuard,
-                    composingRaw = state.composingRaw,
                     palette = palette,
                     punct = punctPack,
-                    inputLanguage = state.inputLanguage,
+                    inputLanguage = layoutState.inputLanguage,
                     shiftMode = shiftMode,
                     keyHeight = keyHeight,
                     keyGap = keyGap,
@@ -201,41 +256,11 @@ internal fun SoftSplitKeyboardBody(
                     langLabel = langLabel,
                     enterLabel = enterLabel
                 ),
-                softInputActions = softInputActions.copy(
-                    onChar = cb.onLetterTap,
-                    onText = onText,
-                    onBackspace = cb.onTrackedBackspace,
-                    onBackspaceSwipePreview = { steps ->
-                        cb.onSwipeDeleteStepsChange(steps)
-                        onBackspaceSwipePreview(steps)
-                    },
-                    onBackspaceSwipeCommit = { steps ->
-                        cb.onSwipeDeleteStepsChange(0)
-                        onBackspaceSwipeCommit(steps)
-                    },
-                    onSpace = onSpace,
-                    onEnter = onEnter
-                ),
-                layoutPanelActions = layoutPanelActions.copy(
-                    onOpenSymbol = onOpenSymbol,
-                    onToggleChineseMode = onToggleChineseMode
-                ),
-                gestureActions = SoftAbcGestureActions(
-                    onLetterLongPressUpper = cb.onLetterLongPressUpper,
-                    onSubSymbol = cb.onSubSymbolInput,
-                    onShiftTap = cb.onShiftTap,
-                    onShiftLongPress = cb.onShiftLongPress,
-                    onShiftPressedChanged = cb.onShiftPressedChanged,
-                    onBackspaceActiveChange = cb.onBackspaceActiveChange,
-                    onEnterVMode = cb.onEnterVMode,
-                    onTo123 = { onSet123Page(true) },
-                    onLeftSpaceLongPress = { cb.onSpaceLongPressForSide(0) },
-                    onRightSpaceLongPress = { cb.onSpaceLongPressForSide(1) },
-                    onLeftSpacePressedChanged = { held -> cb.onSpacePressedChangedForSide(0, held) },
-                    onRightSpacePressedChanged = { held -> cb.onSpacePressedChangedForSide(1, held) },
-                    onLangLongPress = cb.onLangLongPress,
-                    onLongPressStateChange = cb.onLongPressStateChange
-                )
+                isComposingActiveState = isComposingActiveState,
+                composingRawProvider = composingRawProvider,
+                softInputActions = equalWidthInputActions,
+                layoutPanelActions = layoutPanelActions,
+                gestureActions = equalWidthGestureActions
             )
         } else Row(
             modifier = Modifier.fillMaxWidth(),
@@ -261,29 +286,12 @@ internal fun SoftSplitKeyboardBody(
                             langLabel = langLabel,
                             enterLabel = enterLabel
                         ),
-                        composingRaw = state.composingRaw,
-                        syllableOptions = state.t9SyllableOptions,
-                        lockedSyllables = state.t9LockedSyllables,
+                        composingState = composingState,
+                        isComposingActiveState = isComposingActiveState,
                         spaceIsSelectRole = themeSettings.enableSplitSpaceSelect && !themeSettings.splitSpaceSelectOnRight,
-                        softInputActions = softInputActions.copy(
-                            onT9Digit = onT9Digit,
-                            onT9SelectSyllable = onT9SelectSyllable,
-                            onText = onText,
-                            onSpace = onSpace
-                        ),
-                        layoutPanelActions = layoutPanelActions.copy(
-                            onOpenSymbol = onOpenSymbol,
-                            onToggleChineseMode = onToggleChineseMode
-                        ),
-                        gestureActions = SoftAbcGestureActions(
-                            onSubSymbol = cb.onSubSymbolInput,
-                            onEnterVMode = cb.onEnterVMode,
-                            onTo123 = { onSet123Page(true) },
-                            onSpaceLongPress = { cb.onSpaceLongPressForSide(0) },
-                            onSpacePressedChanged = { held -> cb.onSpacePressedChangedForSide(0, held) },
-                            onLangLongPress = cb.onLangLongPress,
-                            onLongPressStateChange = cb.onLongPressStateChange
-                        )
+                        softInputActions = softInputActions,
+                        layoutPanelActions = layoutPanelActions,
+                        gestureActions = leftHalfGestureActions
                     )
                 } else if (splitIsCompactAlpha) {
                     SplitCompactAlphaLeftHalf(
@@ -305,28 +313,11 @@ internal fun SoftSplitKeyboardBody(
                             enterLabel = enterLabel
                         ),
                         rowGap = 6.dp,
-                        composingRaw = state.composingRaw,
+                        isComposingActiveState = isComposingActiveState,
                         spaceIsSelectRole = themeSettings.enableSplitSpaceSelect && !themeSettings.splitSpaceSelectOnRight,
-                        softInputActions = softInputActions.copy(
-                            onChar = { ch -> onChar(ch) },
-                            onText = onText,
-                            onPairSymbol = onPairSymbol,
-                            onSpace = onSpace
-                        ),
-                        layoutPanelActions = layoutPanelActions.copy(
-                            onOpenSymbol = onOpenSymbol
-                        ),
-                        gestureActions = SoftAbcGestureActions(
-                            onShiftTap = cb.onShiftTap,
-                            onShiftLongPress = cb.onShiftLongPress,
-                            onShiftPressedChanged = cb.onShiftPressedChanged,
-                            onSubSymbol = cb.onSubSymbolInput,
-                            onEnterVMode = cb.onEnterVMode,
-                            onTo123 = { onSet123Page(true) },
-                            onSpaceLongPress = { cb.onSpaceLongPressForSide(0) },
-                            onSpacePressedChanged = { held -> cb.onSpacePressedChangedForSide(0, held) },
-                            onLongPressStateChange = cb.onLongPressStateChange
-                        )
+                        softInputActions = softInputActions,
+                        layoutPanelActions = layoutPanelActions,
+                        gestureActions = leftHalfGestureActions
                     )
                 } else if (!is123Page) {
                     SplitAbcLeftHalf(
@@ -345,30 +336,13 @@ internal fun SoftSplitKeyboardBody(
                             bottomRowOrder = themeSettings.effectiveBottomRowOrder(isLandscape),
                             bottomRowHidden = themeSettings.effectiveBottomRowHidden(isLandscape)
                         ),
-                        inputLanguage = state.inputLanguage,
+                        inputLanguage = layoutState.inputLanguage,
                         spaceIsSelectRole = themeSettings.enableSplitSpaceSelect && !themeSettings.splitSpaceSelectOnRight,
-                        softInputActions = softInputActions.copy(
-                            onChar = cb.onLetterTap,
-                            onText = onText,
-                            onSpace = onSpace
-                        ),
-                        layoutPanelActions = layoutPanelActions.copy(
-                            onOpenSymbol = onOpenSymbol
-                        ),
-                        gestureActions = SoftAbcGestureActions(
-                            onLetterLongPressUpper = cb.onLetterLongPressUpper,
-                            onSubSymbol = cb.onSubSymbolInput,
-                            onShiftTap = cb.onShiftTap,
-                            onShiftLongPress = cb.onShiftLongPress,
-                            onShiftPressedChanged = cb.onShiftPressedChanged,
-                            onEnterVMode = cb.onEnterVMode,
-                            onTo123 = { onSet123Page(true) },
-                            onSpaceLongPress = { cb.onSpaceLongPressForSide(0) },
-                            onSpacePressedChanged = { held -> cb.onSpacePressedChangedForSide(0, held) },
-                            onLongPressStateChange = cb.onLongPressStateChange
-                        )
+                        softInputActions = splitLetterInputActions,
+                        layoutPanelActions = layoutPanelActions,
+                        gestureActions = leftHalfGestureActions
                     )
-                } else if (state.softKeyboardNumpadLeft) {
+                } else if (layoutState.softKeyboardNumpadLeft) {
                     Split123NumpadHalf(
                         isLeft = true,
                         palette = palette,
@@ -379,16 +353,10 @@ internal fun SoftSplitKeyboardBody(
                         onText = onText,
                         onBackspace = onBackspace,
                         onBackspaceActiveChange = cb.onBackspaceActiveChange,
-                        onBackspaceSwipeSteps = { steps ->
-                            cb.onSwipeDeleteStepsChange(steps)
-                            onBackspaceSwipePreview(steps)
-                        },
-                        onBackspaceSwipeCommit = { steps ->
-                            cb.onSwipeDeleteStepsChange(0)
-                            onBackspaceSwipeCommit(steps)
-                        },
+                        onBackspaceSwipeSteps = onSwipePreview,
+                        onBackspaceSwipeCommit = onSwipeCommit,
                         onOpenSymbol = onOpenSymbol,
-                        onToAbc = { onSet123Page(false) },
+                        onToAbc = onToAbc,
                         onSpace = onSpace,
                         onSpaceLongPress = cb.onSpaceLongPress,
                         onEnter = onEnter,
@@ -408,7 +376,7 @@ internal fun SoftSplitKeyboardBody(
                         onText = onText,
                         onPairSymbol = onPairSymbol,
                         onOpenSymbol = onOpenSymbol,
-                        onToAbc = { onSet123Page(false) },
+                        onToAbc = onToAbc,
                         onSpace = onSpace,
                         onSpaceLongPress = cb.onSpaceLongPress,
                         onEnter = onEnter,
@@ -442,36 +410,11 @@ internal fun SoftSplitKeyboardBody(
                             langLabel = langLabel,
                             enterLabel = enterLabel
                         ),
-                        composingRaw = state.composingRaw,
+                        isComposingActiveState = isComposingActiveState,
                         spaceIsSelectRole = themeSettings.enableSplitSpaceSelect && themeSettings.splitSpaceSelectOnRight,
-                        softInputActions = softInputActions.copy(
-                            onT9Digit = onT9Digit,
-                            onT9Clear = onT9Clear,
-                            onText = onText,
-                            onBackspace = onBackspace,
-                            onBackspaceSwipePreview = { steps ->
-                                cb.onSwipeDeleteStepsChange(steps)
-                                onBackspaceSwipePreview(steps)
-                            },
-                            onBackspaceSwipeCommit = { steps ->
-                                cb.onSwipeDeleteStepsChange(0)
-                                onBackspaceSwipeCommit(steps)
-                            },
-                            onSpace = onSpace,
-                            onEnter = onEnter
-                        ),
-                        layoutPanelActions = layoutPanelActions.copy(
-                            onToggleChineseMode = onToggleChineseMode
-                        ),
-                        gestureActions = SoftAbcGestureActions(
-                            onSubSymbol = cb.onSubSymbolInput,
-                            onBackspaceActiveChange = cb.onBackspaceActiveChange,
-                            onTo123 = { onSet123Page(true) },
-                            onSpaceLongPress = { cb.onSpaceLongPressForSide(1) },
-                            onSpacePressedChanged = { held -> cb.onSpacePressedChangedForSide(1, held) },
-                            onLangLongPress = cb.onLangLongPress,
-                            onLongPressStateChange = cb.onLongPressStateChange
-                        )
+                        softInputActions = splitRawCharInputActions,
+                        layoutPanelActions = layoutPanelActions,
+                        gestureActions = rightHalfGestureActions
                     )
                 } else if (splitIsCompactAlpha) {
                     SplitCompactAlphaRightHalf(
@@ -493,37 +436,13 @@ internal fun SoftSplitKeyboardBody(
                             enterLabel = enterLabel
                         ),
                         spaceIsSelectRole = themeSettings.enableSplitSpaceSelect && themeSettings.splitSpaceSelectOnRight,
-                        softInputActions = softInputActions.copy(
-                            onChar = { ch -> onChar(ch) },
-                            onText = onText,
-                            onBackspace = onBackspace,
-                            onBackspaceSwipePreview = { steps ->
-                                cb.onSwipeDeleteStepsChange(steps)
-                                onBackspaceSwipePreview(steps)
-                            },
-                            onBackspaceSwipeCommit = { steps ->
-                                cb.onSwipeDeleteStepsChange(0)
-                                onBackspaceSwipeCommit(steps)
-                            },
-                            onSpace = onSpace,
-                            onEnter = onEnter
-                        ),
-                        layoutPanelActions = layoutPanelActions.copy(
-                            onToggleChineseMode = onToggleChineseMode
-                        ),
-                        gestureActions = SoftAbcGestureActions(
-                            onSubSymbol = cb.onSubSymbolInput,
-                            onBackspaceActiveChange = cb.onBackspaceActiveChange,
-                            onTo123 = { onSet123Page(true) },
-                            onSpaceLongPress = { cb.onSpaceLongPressForSide(1) },
-                            onSpacePressedChanged = { held -> cb.onSpacePressedChangedForSide(1, held) },
-                            onLangLongPress = cb.onLangLongPress,
-                            onLongPressStateChange = cb.onLongPressStateChange
-                        )
+                        softInputActions = splitRawCharInputActions,
+                        layoutPanelActions = layoutPanelActions,
+                        gestureActions = rightHalfGestureActions
                     )
                 } else if (!is123Page) {
                     SplitAbcRightHalf(
-                        inputLanguage = state.inputLanguage,
+                        inputLanguage = layoutState.inputLanguage,
                         config = SoftAbcLayoutConfig(
                             palette = palette,
                             punct = punctPack,
@@ -542,38 +461,11 @@ internal fun SoftSplitKeyboardBody(
                         spaceIsSelectRole = themeSettings.enableSplitSpaceSelect && themeSettings.splitSpaceSelectOnRight,
                         langLabel = langLabel,
                         enterLabel = enterLabel,
-                        softInputActions = softInputActions.copy(
-                            onChar = cb.onLetterTap,
-                            onText = onText,
-                            onBackspace = onBackspace,
-                            onBackspaceSwipePreview = { steps ->
-                                cb.onSwipeDeleteStepsChange(steps)
-                                onBackspaceSwipePreview(steps)
-                            },
-                            onBackspaceSwipeCommit = { steps ->
-                                cb.onSwipeDeleteStepsChange(0)
-                                onBackspaceSwipeCommit(steps)
-                            },
-                            onSpace = onSpace,
-                            onEnter = onEnter
-                        ),
-                        layoutPanelActions = layoutPanelActions.copy(
-                            onToggleChineseMode = onToggleChineseMode
-                        ),
-                        gestureActions = SoftAbcGestureActions(
-                            onLetterLongPressUpper = cb.onLetterLongPressUpper,
-                            onSubSymbol = cb.onSubSymbolInput,
-                            onShiftTap = cb.onShiftTap,
-                            onShiftLongPress = cb.onShiftLongPress,
-                            onShiftPressedChanged = cb.onShiftPressedChanged,
-                            onBackspaceActiveChange = cb.onBackspaceActiveChange,
-                            onSpaceLongPress = { cb.onSpaceLongPressForSide(1) },
-                            onSpacePressedChanged = { held -> cb.onSpacePressedChangedForSide(1, held) },
-                            onLangLongPress = cb.onLangLongPress,
-                            onLongPressStateChange = cb.onLongPressStateChange
-                        )
+                        softInputActions = splitLetterInputActions,
+                        layoutPanelActions = layoutPanelActions,
+                        gestureActions = rightHalfGestureActions
                     )
-                } else if (state.softKeyboardNumpadLeft) {
+                } else if (layoutState.softKeyboardNumpadLeft) {
                     Split123PunctHalf(
                         isLeft = false,
                         palette = palette,
@@ -585,7 +477,7 @@ internal fun SoftSplitKeyboardBody(
                         onText = onText,
                         onPairSymbol = onPairSymbol,
                         onOpenSymbol = onOpenSymbol,
-                        onToAbc = { onSet123Page(false) },
+                        onToAbc = onToAbc,
                         onSpace = onSpace,
                         onSpaceLongPress = cb.onSpaceLongPress,
                         onEnter = onEnter,
@@ -604,16 +496,10 @@ internal fun SoftSplitKeyboardBody(
                         onText = onText,
                         onBackspace = onBackspace,
                         onBackspaceActiveChange = cb.onBackspaceActiveChange,
-                        onBackspaceSwipeSteps = { steps ->
-                            cb.onSwipeDeleteStepsChange(steps)
-                            onBackspaceSwipePreview(steps)
-                        },
-                        onBackspaceSwipeCommit = { steps ->
-                            cb.onSwipeDeleteStepsChange(0)
-                            onBackspaceSwipeCommit(steps)
-                        },
+                        onBackspaceSwipeSteps = onSwipePreview,
+                        onBackspaceSwipeCommit = onSwipeCommit,
                         onOpenSymbol = onOpenSymbol,
-                        onToAbc = { onSet123Page(false) },
+                        onToAbc = onToAbc,
                         onSpace = onSpace,
                         onSpaceLongPress = cb.onSpaceLongPress,
                         onEnter = onEnter,
@@ -632,14 +518,16 @@ internal fun SoftSplitKeyboardBody(
 
 /**
  * Full-width keyboard body (phone portrait, merged landscape, or floating one-handed mini).
- * Extracted verbatim from [ImeSoftKeyboard].
  */
 @Composable
 internal fun SoftFullWidthKeyboardBody(
     cfg: SoftKeyboardBodyConfig,
-    cb: SoftKeyboardBodyCallbacks
+    cb: SoftKeyboardBodyCallbacks,
+    composingState: State<SoftKeyboardComposingState>,
+    isComposingActiveState: State<Boolean>,
+    composingRawProvider: () -> String
 ) {
-    val state = cfg.state
+    val layoutState = cfg.layoutState
     val themeSettings = cfg.themeSettings
     val palette = cfg.palette
     val punctPack = cfg.punctPack
@@ -661,7 +549,6 @@ internal fun SoftFullWidthKeyboardBody(
 
     val softInputActions = cb.softInputActions
     val layoutPanelActions = cb.layoutPanelActions
-    val onChar = softInputActions.onChar
     val onText = softInputActions.onText
     val onPairSymbol = softInputActions.onPairSymbol
     val onBackspaceSwipePreview = softInputActions.onBackspaceSwipePreview
@@ -669,11 +556,59 @@ internal fun SoftFullWidthKeyboardBody(
     val onSpace = softInputActions.onSpace
     val onEnter = softInputActions.onEnter
     val onSet123Page = softInputActions.onSet123Page
-    val onT9Digit = softInputActions.onT9Digit
-    val onT9SelectSyllable = softInputActions.onT9SelectSyllable
-    val onT9Clear = softInputActions.onT9Clear
     val onOpenSymbol = layoutPanelActions.onOpenSymbol
     val onToggleChineseMode = layoutPanelActions.onToggleChineseMode
+
+    val onTo123 = remember(onSet123Page) { { onSet123Page(true) } }
+    val onToAbc = remember(onSet123Page) { { onSet123Page(false) } }
+    val onSwipePreview = remember(cb.onSwipeDeleteStepsChange, onBackspaceSwipePreview) {
+        { steps: Int ->
+            cb.onSwipeDeleteStepsChange(steps)
+            onBackspaceSwipePreview(steps)
+        }
+    }
+    val onSwipeCommit = remember(cb.onSwipeDeleteStepsChange, onBackspaceSwipeCommit) {
+        { steps: Int ->
+            cb.onSwipeDeleteStepsChange(0)
+            onBackspaceSwipeCommit(steps)
+        }
+    }
+    val onFullSpacePressed = remember(cb.onSpacePressedChangedForSide) {
+        { held: Boolean -> cb.onSpacePressedChangedForSide(0, held) }
+    }
+
+    val fullTrackedRawInputActions = remember(softInputActions, cb.onTrackedBackspace, onSwipePreview, onSwipeCommit) {
+        softInputActions.copy(
+            onBackspace = cb.onTrackedBackspace,
+            onBackspaceSwipePreview = onSwipePreview,
+            onBackspaceSwipeCommit = onSwipeCommit
+        )
+    }
+    val fullAbcInputActions = remember(softInputActions, cb.onLetterTap, cb.onTrackedBackspace, onSwipePreview, onSwipeCommit) {
+        softInputActions.copy(
+            onChar = cb.onLetterTap,
+            onBackspace = cb.onTrackedBackspace,
+            onBackspaceSwipePreview = onSwipePreview,
+            onBackspaceSwipeCommit = onSwipeCommit
+        )
+    }
+    val fullGestureActions = remember(cb, onTo123, onFullSpacePressed) {
+        SoftAbcGestureActions(
+            onLetterLongPressUpper = cb.onLetterLongPressUpper,
+            onRecordTouchSample = cb.onRecordTouchSample,
+            onSubSymbol = cb.onSubSymbolInput,
+            onShiftTap = cb.onShiftTap,
+            onShiftLongPress = cb.onShiftLongPress,
+            onShiftPressedChanged = cb.onShiftPressedChanged,
+            onBackspaceActiveChange = cb.onBackspaceActiveChange,
+            onEnterVMode = cb.onEnterVMode,
+            onTo123 = onTo123,
+            onSpaceLongPress = cb.onSpaceLongPress,
+            onSpacePressedChanged = onFullSpacePressed,
+            onLangLongPress = cb.onLangLongPress,
+            onLongPressStateChange = cb.onLongPressStateChange
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -681,7 +616,7 @@ internal fun SoftFullWidthKeyboardBody(
             .systemGestureExclusion(),
         verticalArrangement = Arrangement.spacedBy(if (isFloating) 4.dp else if (isCompactPhone) 5.dp else 6.dp)
     ) {
-        if (!is123Page && state.inputLanguage == InputLanguage.CHINESE && activeCnLayout == ChineseKeyLayout.T9_9) {
+        if (!is123Page && layoutState.inputLanguage == InputLanguage.CHINESE && activeCnLayout == ChineseKeyLayout.T9_9) {
             ChineseT9Rows(
                 config = T9LayoutConfig(
                     palette = palette,
@@ -695,42 +630,13 @@ internal fun SoftFullWidthKeyboardBody(
                     langLabel = langLabel,
                     enterLabel = enterLabel
                 ),
-                composingRaw = state.composingRaw,
-                syllableOptions = state.t9SyllableOptions,
-                lockedSyllables = state.t9LockedSyllables,
-                softInputActions = softInputActions.copy(
-                    onT9Digit = onT9Digit,
-                    onT9SelectSyllable = onT9SelectSyllable,
-                    onT9Clear = onT9Clear,
-                    onText = onText,
-                    onBackspace = cb.onTrackedBackspace,
-                    onBackspaceSwipePreview = { steps ->
-                        cb.onSwipeDeleteStepsChange(steps)
-                        onBackspaceSwipePreview(steps)
-                    },
-                    onBackspaceSwipeCommit = { steps ->
-                        cb.onSwipeDeleteStepsChange(0)
-                        onBackspaceSwipeCommit(steps)
-                    },
-                    onSpace = onSpace,
-                    onEnter = onEnter
-                ),
-                layoutPanelActions = layoutPanelActions.copy(
-                    onOpenSymbol = onOpenSymbol,
-                    onToggleChineseMode = onToggleChineseMode
-                ),
-                gestureActions = SoftAbcGestureActions(
-                    onSubSymbol = cb.onSubSymbolInput,
-                    onBackspaceActiveChange = cb.onBackspaceActiveChange,
-                    onEnterVMode = cb.onEnterVMode,
-                    onTo123 = { onSet123Page(true) },
-                    onSpaceLongPress = cb.onSpaceLongPress,
-                    onSpacePressedChanged = { held -> cb.onSpacePressedChangedForSide(0, held) },
-                    onLangLongPress = cb.onLangLongPress,
-                    onLongPressStateChange = cb.onLongPressStateChange
-                )
+                composingState = composingState,
+                isComposingActiveState = isComposingActiveState,
+                softInputActions = fullTrackedRawInputActions,
+                layoutPanelActions = layoutPanelActions,
+                gestureActions = fullGestureActions
             )
-        } else if (!is123Page && state.inputLanguage == InputLanguage.CHINESE &&
+        } else if (!is123Page && layoutState.inputLanguage == InputLanguage.CHINESE &&
             (activeCnLayout == ChineseKeyLayout.COMPACT_14 || activeCnLayout == ChineseKeyLayout.COMPACT_18)
         ) {
             ChineseCompactAlphaRows(
@@ -751,43 +657,11 @@ internal fun SoftFullWidthKeyboardBody(
                     langLabel = langLabel,
                     enterLabel = enterLabel
                 ),
-                composingRaw = state.composingRaw,
-                syllableOptions = state.t9SyllableOptions,
-                lockedSyllables = state.t9LockedSyllables,
-                softInputActions = softInputActions.copy(
-                    onChar = { ch -> onChar(ch) },
-                    onT9SelectSyllable = onT9SelectSyllable,
-                    onText = onText,
-                    onPairSymbol = onPairSymbol,
-                    onBackspace = cb.onTrackedBackspace,
-                    onBackspaceSwipePreview = { steps ->
-                        cb.onSwipeDeleteStepsChange(steps)
-                        onBackspaceSwipePreview(steps)
-                    },
-                    onBackspaceSwipeCommit = { steps ->
-                        cb.onSwipeDeleteStepsChange(0)
-                        onBackspaceSwipeCommit(steps)
-                    },
-                    onSpace = onSpace,
-                    onEnter = onEnter
-                ),
-                layoutPanelActions = layoutPanelActions.copy(
-                    onOpenSymbol = onOpenSymbol,
-                    onToggleChineseMode = onToggleChineseMode
-                ),
-                gestureActions = SoftAbcGestureActions(
-                    onShiftTap = cb.onShiftTap,
-                    onShiftLongPress = cb.onShiftLongPress,
-                    onShiftPressedChanged = cb.onShiftPressedChanged,
-                    onSubSymbol = cb.onSubSymbolInput,
-                    onBackspaceActiveChange = cb.onBackspaceActiveChange,
-                    onEnterVMode = cb.onEnterVMode,
-                    onTo123 = { onSet123Page(true) },
-                    onSpaceLongPress = cb.onSpaceLongPress,
-                    onSpacePressedChanged = { held -> cb.onSpacePressedChangedForSide(0, held) },
-                    onLangLongPress = cb.onLangLongPress,
-                    onLongPressStateChange = cb.onLongPressStateChange
-                )
+                composingState = composingState,
+                isComposingActiveState = isComposingActiveState,
+                softInputActions = fullTrackedRawInputActions,
+                layoutPanelActions = layoutPanelActions,
+                gestureActions = fullGestureActions
             )
         } else if (!is123Page) {
             FullWidthAbcRows(
@@ -806,49 +680,19 @@ internal fun SoftFullWidthKeyboardBody(
                     bottomRowOrder = themeSettings.effectiveBottomRowOrder(isLandscape),
                     bottomRowHidden = themeSettings.effectiveBottomRowHidden(isLandscape)
                 ),
-                composingRaw = state.composingRaw,
-                inputLanguage = state.inputLanguage,
-                isNoLearningField = state.isNoLearningField,
+                isComposingActiveState = isComposingActiveState,
+                composingRawProvider = composingRawProvider,
+                inputLanguage = layoutState.inputLanguage,
+                isNoLearningField = layoutState.isNoLearningField,
                 enableDynamicHitTarget = themeSettings.enableDynamicKeyHitTarget,
-                enableDynamicAutoLearn = themeSettings.enableDynamicKeyHitAutoLearn && !state.isNoLearningField,
+                enableDynamicAutoLearn = themeSettings.enableDynamicKeyHitAutoLearn && !layoutState.isNoLearningField,
                 learnedOffsetsProvider = cb.learnedOffsetsProvider,
                 isParentTrackpadActive = cfg.isParentTrackpadActive,
                 langLabel = langLabel,
                 enterLabel = enterLabel,
-                softInputActions = softInputActions.copy(
-                    onChar = cb.onLetterTap,
-                    onText = onText,
-                    onBackspace = cb.onTrackedBackspace,
-                    onBackspaceSwipePreview = { steps ->
-                        cb.onSwipeDeleteStepsChange(steps)
-                        onBackspaceSwipePreview(steps)
-                    },
-                    onBackspaceSwipeCommit = { steps ->
-                        cb.onSwipeDeleteStepsChange(0)
-                        onBackspaceSwipeCommit(steps)
-                    },
-                    onSpace = onSpace,
-                    onEnter = onEnter
-                ),
-                layoutPanelActions = layoutPanelActions.copy(
-                    onOpenSymbol = onOpenSymbol,
-                    onToggleChineseMode = onToggleChineseMode
-                ),
-                gestureActions = SoftAbcGestureActions(
-                    onLetterLongPressUpper = cb.onLetterLongPressUpper,
-                    onRecordTouchSample = cb.onRecordTouchSample,
-                    onSubSymbol = cb.onSubSymbolInput,
-                    onShiftTap = cb.onShiftTap,
-                    onShiftLongPress = cb.onShiftLongPress,
-                    onShiftPressedChanged = cb.onShiftPressedChanged,
-                    onBackspaceActiveChange = cb.onBackspaceActiveChange,
-                    onEnterVMode = cb.onEnterVMode,
-                    onTo123 = { onSet123Page(true) },
-                    onSpaceLongPress = cb.onSpaceLongPress,
-                    onSpacePressedChanged = { held -> cb.onSpacePressedChangedForSide(0, held) },
-                    onLangLongPress = cb.onLangLongPress,
-                    onLongPressStateChange = cb.onLongPressStateChange
-                )
+                softInputActions = fullAbcInputActions,
+                layoutPanelActions = layoutPanelActions,
+                gestureActions = fullGestureActions
             )
         } else if (isCompactPhone) {
             PhoneCompact123Rows(
@@ -861,16 +705,10 @@ internal fun SoftFullWidthKeyboardBody(
                 onSubSymbol = cb.onSubSymbolInput,
                 onBackspace = cb.onTrackedBackspace,
                 onBackspaceActiveChange = cb.onBackspaceActiveChange,
-                onBackspaceSwipeSteps = { steps ->
-                    cb.onSwipeDeleteStepsChange(steps)
-                    onBackspaceSwipePreview(steps)
-                },
-                onBackspaceSwipeCommit = { steps ->
-                    cb.onSwipeDeleteStepsChange(0)
-                    onBackspaceSwipeCommit(steps)
-                },
+                onBackspaceSwipeSteps = onSwipePreview,
+                onBackspaceSwipeCommit = onSwipeCommit,
                 onOpenSymbol = onOpenSymbol,
-                onToAbc = { onSet123Page(false) },
+                onToAbc = onToAbc,
                 onSpace = onSpace,
                 onSpaceLongPress = cb.onSpaceLongPress,
                 onEnter = onEnter,
@@ -880,7 +718,7 @@ internal fun SoftFullWidthKeyboardBody(
             FullWidth123Rows(
                 palette = palette,
                 punct = punctPack,
-                numpadLeft = state.softKeyboardNumpadLeft,
+                numpadLeft = layoutState.softKeyboardNumpadLeft,
                 keyHeight = keyHeight,
                 keyGap = keyGap,
                 langLabel = langLabel,
@@ -889,16 +727,10 @@ internal fun SoftFullWidthKeyboardBody(
                 onPairSymbol = onPairSymbol,
                 onBackspace = cb.onTrackedBackspace,
                 onBackspaceActiveChange = cb.onBackspaceActiveChange,
-                onBackspaceSwipeSteps = { steps ->
-                    cb.onSwipeDeleteStepsChange(steps)
-                    onBackspaceSwipePreview(steps)
-                },
-                onBackspaceSwipeCommit = { steps ->
-                    cb.onSwipeDeleteStepsChange(0)
-                    onBackspaceSwipeCommit(steps)
-                },
+                onBackspaceSwipeSteps = onSwipePreview,
+                onBackspaceSwipeCommit = onSwipeCommit,
                 onOpenSymbol = onOpenSymbol,
-                onToAbc = { onSet123Page(false) },
+                onToAbc = onToAbc,
                 onSpace = onSpace,
                 onSpaceLongPress = cb.onSpaceLongPress,
                 onToggleChineseMode = onToggleChineseMode,

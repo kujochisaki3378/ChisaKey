@@ -5,11 +5,12 @@ import com.padkeyext.data.input.KeyHitBounds
 import com.padkeyext.data.input.LearnedKeyOffset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import com.padkeyext.data.prefs.AppPrefs
 import java.util.concurrent.atomic.AtomicReference
 
@@ -97,7 +98,7 @@ internal class SoftTouchAutoLearnHolder(
 
 @Composable
 internal fun rememberSoftTouchAutoLearnHolder(
-    composingRaw: String,
+    isComposingActiveState: State<Boolean>,
     isNoLearningField: Boolean,
     enableAutoLearn: Boolean
 ): SoftTouchAutoLearnHolder {
@@ -106,7 +107,6 @@ internal fun rememberSoftTouchAutoLearnHolder(
     val pendingWordSamples = remember { ArrayList<PendingTouchSample>(16) }
     var lastDeletedSample by remember { mutableStateOf<PendingTouchSample?>(null) }
     var lastDeletedAtMs by remember { mutableStateOf(0L) }
-    var prevComposingLen by remember { mutableIntStateOf(0) }
 
     val holder = remember {
         SoftTouchAutoLearnHolder(
@@ -139,12 +139,14 @@ internal fun rememberSoftTouchAutoLearnHolder(
         }
     }
 
-    LaunchedEffect(composingRaw, isNoLearningField, enableAutoLearn) {
-        val curLen = composingRaw.length
-        if (prevComposingLen > 0 && curLen == 0) {
-            holder.commitPendingSamples()
+    LaunchedEffect(isComposingActiveState) {
+        var prevActive = false
+        snapshotFlow { isComposingActiveState.value }.collect { active ->
+            if (prevActive && !active) {
+                holder.commitPendingSamples()
+            }
+            prevActive = active
         }
-        prevComposingLen = curLen
     }
 
     return holder
