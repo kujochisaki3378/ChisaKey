@@ -106,6 +106,9 @@ class PadKeyImeService : InputMethodService() {
     @Volatile
     internal var radicalDictLoading = false
 
+    @Volatile
+    internal var activeInlineComposingText: String = ""
+
     internal lateinit var composingCoordinator: ImeComposingQueryCoordinator
 
     internal lateinit var session: ImeSessionController
@@ -567,6 +570,7 @@ class PadKeyImeService : InputMethodService() {
         isEditableFieldActive = isEditableEditor(attribute, fromStartInputView = false)
         floatingImeBarManager.clearCursor()
         resetComposingOnly()
+        activeInlineComposingText = ""
         inlineLexicon.closePanel()
         hwRouter.cancelLongPress()
         softGesture.clearCrossSessionTransientState()
@@ -674,6 +678,7 @@ class PadKeyImeService : InputMethodService() {
         requestCursorTracking(false)
         inlineLexicon.hideFloatingImeBar()
         resetComposingOnly()
+        activeInlineComposingText = ""
         inlineLexicon.closePanel()
         hwRouter.cancelLongPress()
         softGesture.clearCrossSessionTransientState()
@@ -833,12 +838,28 @@ class PadKeyImeService : InputMethodService() {
         inlineLexicon.syncFloatingImeBar()
     }
 
+    internal fun canUseInlineComposing(
+        info: EditorInfo? = currentInputEditorInfo,
+        settings: PadKeySettings = AppPrefs.settings.value
+    ): Boolean {
+        if (!settings.enableInlineComposing) return false
+        val state = _uiState.value
+        if (state.isPasswordField || state.isNoLearningField || state.inlineLexiconDraft != null) return false
+        if (info == null || info.inputType == InputType.TYPE_NULL) return false
+        if (isPasswordField(info) || isIncognitoField(info)) return false
+        if (ImeSessionHelpers.isInlineComposingBlockedPackage(info.packageName, settings.ignoredPackages)) return false
+        return true
+    }
+
     internal fun readContextBeforeCursor(maxChars: Int = 16): CharSequence? {
-        return try {
-            currentInputConnection?.getTextBeforeCursor(maxChars, 0)
+        val activeInline = activeInlineComposingText
+        val fetchChars = maxChars + activeInline.length
+        val raw = try {
+            currentInputConnection?.getTextBeforeCursor(fetchChars, 0)
         } catch (_: Exception) {
             null
-        }
+        } ?: return null
+        return ImeSessionHelpers.stripActiveInlineComposing(raw, activeInline, maxChars)
     }
 
     internal fun clearIdleSuggestions() = session.clearIdleSuggestions()

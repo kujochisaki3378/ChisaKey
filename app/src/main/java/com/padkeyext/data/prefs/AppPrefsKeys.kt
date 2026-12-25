@@ -169,3 +169,4 @@ internal const val KEY_ENGLISH_DOUBLE_SPACE_PERIOD = "english_double_space_perio
 internal const val KEY_SYMBOL_CATEGORY_ORDER = "symbol_category_order"
 internal const val KEY_SYMBOL_GROUP_ORDER = "symbol_group_order"
 internal const val KEY_HIDDEN_SYMBOL_GROUPS = "hidden_symbol_groups"
+internal const val KEY_ENABLE_INLINE_COMPOSING = "enable_inline_composing"

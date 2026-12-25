@@ -32,7 +32,8 @@ internal data class ComposingQueryRequest(
     val settings: PadKeySettings,
     val isLandscape: Boolean,
     val symbolUsage: Map<String, SymbolUsageEntity>,
-    val nowMs: Long
+    val nowMs: Long,
+    val inlineComposingText: String = ""
 )
 
 /**

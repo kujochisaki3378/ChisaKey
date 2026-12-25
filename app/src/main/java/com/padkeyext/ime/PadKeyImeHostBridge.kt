@@ -28,6 +28,46 @@ internal fun PadKeyImeService.createImeHostBridge(): ImeHostBridge = object : Im
             this@createImeHostBridge.readContextBeforeCursor(it)
         }
 
+    override fun excludesInlineComposingFromContextRead(): Boolean = true
+
+    override fun setInlineComposingText(text: CharSequence) {
+        if (text.isEmpty()) {
+            if (activeInlineComposingText.isNotEmpty()) {
+                activeInlineComposingText = ""
+                try {
+                    currentInputConnection?.setComposingText("", 1)
+                } catch (_: Exception) {
+                }
+            }
+            return
+        }
+        if (!canUseInlineComposing()) {
+            if (activeInlineComposingText.isNotEmpty()) {
+                activeInlineComposingText = ""
+                try {
+                    currentInputConnection?.setComposingText("", 1)
+                    currentInputConnection?.finishComposingText()
+                } catch (_: Exception) {
+                }
+            }
+            return
+        }
+        val nextText = text.toString()
+        activeInlineComposingText = nextText
+        try {
+            currentInputConnection?.setComposingText(nextText, 1)
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun finishInlineComposing() {
+        activeInlineComposingText = ""
+        try {
+            currentInputConnection?.finishComposingText()
+        } catch (_: Exception) {
+        }
+    }
+
     override fun invalidateComposingContextCache() {
         composingCoordinator.invalidateContextCache()
     }

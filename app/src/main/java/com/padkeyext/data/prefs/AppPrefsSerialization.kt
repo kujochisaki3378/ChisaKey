@@ -159,6 +159,7 @@ internal object AppPrefsSerialization {
             put("enableEnglishAutoCorrect", s.enableEnglishAutoCorrect)
             put("enableEnglishAutoCap", s.enableEnglishAutoCap)
             put("enableEnglishDoubleSpacePeriod", s.enableEnglishDoubleSpacePeriod)
+            put("enableInlineComposing", s.enableInlineComposing)
         }
         if (selection.includeKaomojiAndSymbols) {
             put("pinnedSymbols", JSONArray(s.pinnedSymbols))
@@ -398,7 +399,8 @@ internal object AppPrefsSerialization {
                         if (v.isNotEmpty() && v != freqKey) add(v)
                     }
                 }
-            } ?: cur.hiddenSymbolGroups
+            } ?: cur.hiddenSymbolGroups,
+            enableInlineComposing = obj.optBoolean("enableInlineComposing", cur.enableInlineComposing)
         )
         prefs?.edit()?.apply {
             putString(KEY_CLIPBOARD_HOTKEY, updated.clipboardHotkey.id)
@@ -546,6 +548,7 @@ internal object AppPrefsSerialization {
             putString(KEY_SYMBOL_CATEGORY_ORDER, updated.symbolCategoryOrder.joinToString(","))
             putString(KEY_SYMBOL_GROUP_ORDER, updated.symbolGroupOrder.joinToString(","))
             putStringSet(KEY_HIDDEN_SYMBOL_GROUPS, updated.hiddenSymbolGroups)
+            putBoolean(KEY_ENABLE_INLINE_COMPOSING, updated.enableInlineComposing)
             apply()
         }
         return updated

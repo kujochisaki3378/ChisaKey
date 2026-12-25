@@ -27,7 +27,71 @@ internal class ImeSessionController(
     internal var lastCommittedAtMs = 0L
     @Volatile
     internal var pendingComposingRequest: ComposingQueryRequest? = null
+    @Volatile
+    internal var activeInlineComposingText: String = ""
+        private set
     private val recentCommitHistory = ArrayDeque<String>(24)
+
+    private fun canSyncInlineComposing(
+        settings: com.padkeyext.data.prefs.PadKeySettings = host.settingsSnapshot(),
+        state: ImeUiState = uiState.value
+    ): Boolean = settings.enableInlineComposing &&
+        !state.isPasswordField &&
+        !state.isNoLearningField &&
+        state.inlineLexiconDraft == null
+
+    private fun syncInlineComposing(
+        text: String,
+        settings: com.padkeyext.data.prefs.PadKeySettings,
+        state: ImeUiState
+    ): String {
+        if (!canSyncInlineComposing(settings, state) || text.isEmpty()) {
+            clearInlineComposingIfActive()
+            return ""
+        }
+        if (text != activeInlineComposingText) {
+            activeInlineComposingText = text
+            host.setInlineComposingText(text)
+        }
+        return activeInlineComposingText
+    }
+
+    private fun clearInlineComposingIfActive() {
+        if (activeInlineComposingText.isNotEmpty()) {
+            activeInlineComposingText = ""
+            host.setInlineComposingText("")
+            host.finishInlineComposing()
+        }
+    }
+
+    private fun finishInlineComposingAfterCommit(wasActive: Boolean) {
+        if (wasActive) {
+            activeInlineComposingText = ""
+            host.finishInlineComposing()
+        }
+    }
+
+    private fun readCommittedComposingContextBeforeCursor(
+        maxChars: Int,
+        activeInline: String = activeInlineComposingText
+    ): CharSequence? {
+        if (activeInline.isEmpty() || host.excludesInlineComposingFromContextRead()) {
+            return host.readComposingContextBeforeCursor(maxChars)
+        }
+        val raw = host.readComposingContextBeforeCursor(maxChars + activeInline.length)
+        return ImeSessionHelpers.stripActiveInlineComposing(raw, activeInline, maxChars)
+    }
+
+    private fun readCommittedTextBeforeCursor(
+        maxChars: Int,
+        activeInline: String = activeInlineComposingText
+    ): CharSequence? {
+        if (activeInline.isEmpty() || host.excludesInlineComposingFromContextRead()) {
+            return host.readTextBeforeCursor(maxChars)
+        }
+        val raw = host.readTextBeforeCursor(maxChars + activeInline.length)
+        return ImeSessionHelpers.stripActiveInlineComposing(raw, activeInline, maxChars)
+    }
 
     internal fun recordCommittedPhrase(text: String) {
         if (uiState.value.isNoLearningField) return
@@ -87,7 +151,7 @@ internal class ImeSessionController(
         }
         val seq = host.beginComposingQuery()
 
-        val request = ComposingQueryRequest(
+        val baseRequest = ComposingQueryRequest(
             seq = seq,
             raw = raw,
             cursorPos = safeCursor,
@@ -117,7 +181,7 @@ internal class ImeSessionController(
             InputLanguage.ENGLISH -> Unit
         }
 
-        val immediateDisplay = ImeSessionHelpers.computeImmediateDisplay(request)
+        val immediateDisplay = ImeSessionHelpers.computeImmediateDisplay(baseRequest)
         uiState.update {
             it.copy(
                 composingRaw = raw,
@@ -125,7 +189,7 @@ internal class ImeSessionController(
                 composingHint = "",
                 cloudStatusHint = "",
                 composingCursor = safeCursor,
-                preEditCommittedText = request.preEditCommittedText,
+                preEditCommittedText = baseRequest.preEditCommittedText,
                 candidates = if (wasIdle) emptyList() else it.candidates,
                 candidateStripMode = CandidateStripMode.COMPOSING,
                 t9SyllableOptions = if (wasIdle) emptyList() else it.t9SyllableOptions,
@@ -136,6 +200,17 @@ internal class ImeSessionController(
                 isIdleExpanded = false
             )
         }
+        val syncedInline = if (raw.isNotEmpty()) {
+            syncInlineComposing(
+                preEditBuffer.committedText + immediateDisplay.ifEmpty { raw },
+                settings,
+                uiState.value
+            )
+        } else {
+            clearInlineComposingIfActive()
+            ""
+        }
+        val request = if (syncedInline.isEmpty()) baseRequest else baseRequest.copy(inlineComposingText = syncedInline)
         pendingComposingRequest = request
         if (wasIdle && raw.isNotEmpty()) {
             host.requestCursorTracking(true)
@@ -152,7 +227,9 @@ internal class ImeSessionController(
      * plus cached host context before cursor.
      */
     internal fun computeComposingQuery(request: ComposingQueryRequest): ComposingQueryResult =
-        ImeSessionHelpers.computeComposingQuery(request) { host.readComposingContextBeforeCursor(16) }
+        ImeSessionHelpers.computeComposingQuery(request) {
+            readCommittedComposingContextBeforeCursor(16, request.inlineComposingText)
+        }
 
     /**
      * Main-thread result commit with strict staleness guard (`seq == currentSeq && currentRaw == queryRaw`).
@@ -186,6 +263,13 @@ internal class ImeSessionController(
                 selectedCandidateIndex = 0,
                 pageIndex = 0,
                 isIdleExpanded = false
+            )
+        }
+        if (result.raw.isNotEmpty()) {
+            syncInlineComposing(
+                preEditBuffer.committedText + result.displayText.ifEmpty { result.raw },
+                request.settings,
+                uiState.value
             )
         }
         host.syncFloatingImeBar()
@@ -259,6 +343,11 @@ internal class ImeSessionController(
     }
 
     fun resetComposingOnly() {
+        clearInlineComposingIfActive()
+        resetComposingStateOnly()
+    }
+
+    private fun resetComposingStateOnly() {
         pendingComposingRequest = null
         host.cancelComposingQuery()
         host.cancelCloudQuery()
@@ -454,9 +543,13 @@ internal class ImeSessionController(
     fun commitRawComposing() {
         val raw = uiState.value.composingRaw
         val combined = preEditBuffer.combineForRawCommit(raw)
-        resetComposingOnly()
         if (combined.isNotEmpty()) {
+            val hadInline = activeInlineComposingText.isNotEmpty()
+            resetComposingStateOnly()
             host.commitDirectText(combined)
+            finishInlineComposingAfterCommit(hadInline)
+        } else {
+            resetComposingOnly()
         }
     }
 
@@ -465,10 +558,12 @@ internal class ImeSessionController(
         val candidate = state.candidates.getOrNull(index) ?: return
         val raw = state.composingRaw
         val prevCtxWord = if (state.inputLanguage == InputLanguage.CHINESE && !state.isNoLearningField) {
-            PinyinBigramIndex.extractContextWord(preEditBuffer.buildQueryContext(host.readComposingContextBeforeCursor(12)))
+            PinyinBigramIndex.extractContextWord(
+                preEditBuffer.buildQueryContext(readCommittedComposingContextBeforeCursor(12))
+            )
         } else ""
         val prevEnglishWord = if (state.inputLanguage == InputLanguage.ENGLISH && !state.isNoLearningField) {
-            EnglishEngine.extractLastEnglishWord(host.readTextBeforeCursor(32))
+            EnglishEngine.extractLastEnglishWord(readCommittedTextBeforeCursor(32))
         } else ""
         val settingsNow = host.settingsSnapshot()
 
@@ -540,19 +635,25 @@ internal class ImeSessionController(
 
         val atomicCommitValue = if (stageAsPreEdit) commitValue else preEditBuffer.combineForFinalCommit(commitValue)
         if (!stageAsPreEdit) {
-            if (candidate.isSymbol && preEditBuffer.isEmpty && trailingPunct == null && remaining.isEmpty()) {
-                if (commitValue.contains('\n') || commitValue.length >= 4) {
-                    host.markClipboardPasteUndoable(commitValue)
-                }
-                host.commitDirectSymbolOrPair(commitValue)
-            } else if (shouldAppendEnglishAutoSpace) {
-                host.commitDirectText("$atomicCommitValue ", applySmartRules = false)
-                host.onEnglishAutoSpaceCommitted(host.uptimeMs())
+            val hadInline = activeInlineComposingText.isNotEmpty()
+            if (atomicCommitValue.isEmpty()) {
+                clearInlineComposingIfActive()
             } else {
-                if (atomicCommitValue.contains('\n')) {
-                    host.markClipboardPasteUndoable(atomicCommitValue)
+                if (candidate.isSymbol && preEditBuffer.isEmpty && trailingPunct == null && remaining.isEmpty()) {
+                    if (commitValue.contains('\n') || commitValue.length >= 4) {
+                        host.markClipboardPasteUndoable(commitValue)
+                    }
+                    host.commitDirectSymbolOrPair(commitValue)
+                } else if (shouldAppendEnglishAutoSpace) {
+                    host.commitDirectText("$atomicCommitValue ", applySmartRules = false)
+                    host.onEnglishAutoSpaceCommitted(host.uptimeMs())
+                } else {
+                    if (atomicCommitValue.contains('\n')) {
+                        host.markClipboardPasteUndoable(atomicCommitValue)
+                    }
+                    host.commitDirectText(atomicCommitValue, applySmartRules = '@' !in atomicCommitValue && candidate.annotation != "邮箱")
                 }
-                host.commitDirectText(atomicCommitValue, applySmartRules = '@' !in atomicCommitValue && candidate.annotation != "邮箱")
+                finishInlineComposingAfterCommit(hadInline)
             }
             if (!candidate.isSymbol) {
                 recordCommittedPhrase(atomicCommitValue)

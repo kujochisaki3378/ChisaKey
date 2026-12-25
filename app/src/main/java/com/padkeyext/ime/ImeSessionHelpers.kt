@@ -25,6 +25,38 @@ import com.padkeyext.data.prefs.PadKeySettings
  */
 internal object ImeSessionHelpers {
 
+    internal val INLINE_COMPOSING_BLOCKED_PACKAGES: Set<String> = setOf(
+        "com.termux",
+        "com.termux.x11",
+        "com.limelight",
+        "tv.parsec.client",
+        "com.valvesoftware.steamlink",
+        "org.connectbot",
+        "com.sonelli.juicessh",
+        "com.server.auditor.ssh.client"
+    )
+
+    fun isInlineComposingBlockedPackage(packageName: String?, ignoredPackages: Set<String>): Boolean {
+        val pkg = packageName?.trim().orEmpty()
+        if (pkg.isEmpty()) return false
+        return pkg in INLINE_COMPOSING_BLOCKED_PACKAGES || pkg in ignoredPackages
+    }
+
+    fun stripActiveInlineComposing(
+        textBeforeCursor: CharSequence?,
+        activeInline: String,
+        maxChars: Int
+    ): CharSequence? {
+        if (textBeforeCursor == null) return null
+        val str = textBeforeCursor.toString()
+        val stripped = if (activeInline.isNotEmpty() && str.endsWith(activeInline)) {
+            str.substring(0, str.length - activeInline.length)
+        } else {
+            str
+        }
+        return if (stripped.length > maxChars) stripped.takeLast(maxChars) else stripped
+    }
+
     fun computeImmediateDisplay(request: ComposingQueryRequest): String {
         val raw = request.raw
         if (raw.isEmpty()) return ""

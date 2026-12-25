@@ -93,6 +93,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsQuickSearchEntry> = listOf(
     SettingsQuickSearchEntry("双拼方案（小鹤 / 自然码 / 微软 / 搜狗）、显示拼音/显示键位与模糊音总开关", "拼音 双拼 方案 小鹤 自然码 微软 搜狗 显示键位 显示拼音 编码 模糊音 shuangpin fangan jianwei xianshi mohuyin pinyin", "pinyin"),
     SettingsQuickSearchEntry("模糊音单对精细调整（z↔zh / c↔ch / s↔sh / an↔ang / en↔eng / in↔ing / n↔l / f↔h / r↔l）", "模糊音 单对 精细 调整 平舌 翘舌 前后鼻音 南方 mohuyin danhui jingxi", "pinyin"),
     SettingsQuickSearchEntry("拼音按键自动纠错（相邻键误触 / 漏键自动改写）", "拼音 自动纠错 误触 漏键 改写 相邻键 zidong jiucuo wuchu", "pinyin"),
+    SettingsQuickSearchEntry("输入框内联预编辑（实时显示未上屏拼音）", "内联 预编辑 实时显示 拼音 下划线 光标 composing inline neilian yubianji", "pinyin"),
     SettingsQuickSearchEntry("单字自动调频学习 & 一键清空已学习词频与二元习惯", "单字 学习 调频 清空学习 词频 二元 习惯 danzi xuexi qingkong", "pinyin"),
     SettingsQuickSearchEntry("下一词联想与自定义联想规则（如 呢 → ？）", "联想 下一词 自定义联想规则 关联 预测 问号 lianxiang guize yuce", "pinyin"),
     SettingsQuickSearchEntry("人名候选过滤 & 自定义人名", "人名 屏蔽 过滤 姓名 自定义人名 renming xingming", "pinyin"),
@@ -912,9 +913,7 @@ internal fun SettingsExtDictPacksCard() {
                     }
                 }) { Text("清空") }
             },
-            dismissButton = {
-                TextButton(onClick = { showClearLocalDialog = false }) { Text("取消") }
-            }
+            dismissButton = { TextButton(onClick = { showClearLocalDialog = false }) { Text("取消") } }
         )
     }
 }

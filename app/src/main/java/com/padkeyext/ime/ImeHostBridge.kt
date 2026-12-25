@@ -14,6 +14,9 @@ internal interface ImeHostBridge {
     fun readTextBeforeCursor(maxChars: Int = 16): CharSequence?
     fun readComposingContextBeforeCursor(maxChars: Int = 16): CharSequence? =
         readTextBeforeCursor(maxChars)
+    fun excludesInlineComposingFromContextRead(): Boolean = false
+    fun setInlineComposingText(text: CharSequence) {}
+    fun finishInlineComposing() {}
     fun invalidateComposingContextCache() {}
     fun supportsAsyncComposing(): Boolean = false
     fun currentComposingQuerySeq(): Long = 0L

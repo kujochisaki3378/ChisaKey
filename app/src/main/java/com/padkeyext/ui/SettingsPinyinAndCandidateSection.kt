@@ -220,6 +220,12 @@ fun SettingsPinyinAndCandidateSection(
                     checked = settings.enablePinyinTypoCorrection,
                     onCheckedChange = { AppPrefs.setEnablePinyinTypoCorrection(it) }
                 )
+                SettingSwitchRow(
+                    title = "输入框内联预编辑",
+                    subtitle = "输入时将未上屏拼音实时显示在输入框光标处（带下划线），密码框、无痕模式及终端类应用自动屏蔽",
+                    checked = settings.enableInlineComposing,
+                    onCheckedChange = { AppPrefs.setEnableInlineComposing(it) }
+                )
             }
         }
 

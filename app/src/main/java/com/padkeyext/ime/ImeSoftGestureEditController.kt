@@ -113,15 +113,12 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
         val ic = currentInputConnection ?: return
         if (!applySmartRules) {
             ic.commitText(text, 1)
+            activeInlineComposingText = ""
             return
         }
         val settings = AppPrefs.settings.value
         val before = if (settings.enableSmartDigitPunct || settings.enableAutoSpaceCjkLatin || settings.enableAutoSpaceMathOperators) {
-            try {
-                ic.getTextBeforeCursor(48, 0)
-            } catch (_: Exception) {
-                null
-            }
+            readContextBeforeCursor(48)
         } else {
             null
         }
@@ -141,6 +138,7 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
             enabled = settings.enableAutoSpaceCjkLatin
         )
         ic.commitText(out, 1)
+        activeInlineComposingText = ""
         if (_uiState.value.hasActiveSoftSelection) {
             editSelectionAnchor = -1
             _uiState.update { it.copy(hasActiveSoftSelection = false) }
@@ -560,6 +558,7 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
         }
         val ic = currentInputConnection ?: return
         ic.commitText(pair.text, 1)
+        activeInlineComposingText = ""
         if (lastDeletedUndoText.isNotEmpty()) clearSoftUndo()
         if (pair.cursorBackOffset > 0) {
             val extracted = try { ic.getExtractedText(ExtractedTextRequest(), 0) } catch (_: Exception) { null }

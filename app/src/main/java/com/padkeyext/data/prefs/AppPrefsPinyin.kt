@@ -17,6 +17,7 @@ interface AppPrefsPinyinOps {
     fun setEnableEnglishDoubleSpacePeriod(enabled: Boolean)
     fun setEnablePinyinEmoji(enabled: Boolean)
     fun setEnablePinyinTypoCorrection(enabled: Boolean)
+    fun setEnableInlineComposing(enabled: Boolean)
     fun setEnableSingleCharLearning(enabled: Boolean)
     fun setEnableMixedCnEnInput(enabled: Boolean)
     fun setEnableAutoPairBrackets(enabled: Boolean)
@@ -141,6 +142,11 @@ internal class AppPrefsPinyinOpsImpl : AppPrefsPinyinOps {
     override fun setEnablePinyinTypoCorrection(enabled: Boolean) = store.persistAndUpdate(
         { putBoolean(KEY_ENABLE_PINYIN_TYPO_CORRECTION, enabled) },
         { it.copy(enablePinyinTypoCorrection = enabled) }
+    )
+
+    override fun setEnableInlineComposing(enabled: Boolean) = store.persistAndUpdate(
+        { putBoolean(KEY_ENABLE_INLINE_COMPOSING, enabled) },
+        { it.copy(enableInlineComposing = enabled) }
     )
 
     override fun setEnableSingleCharLearning(enabled: Boolean) = store.persistAndUpdate(
