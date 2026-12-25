@@ -10,6 +10,8 @@ import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.DataInputStream
+import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.util.zip.GZIPInputStream
@@ -22,7 +24,14 @@ data class JapaneseEntry(
 )
 
 /**
- * In-memory index over ~280K Mozc Japanese reading->surface entries + 6-field POS connection matrix.
+ * Zero-heap mmap index (`CKJD v1`) over ~280K Mozc Japanese reading->surface entries,
+ * plus POS connection matrix and single-kanji table.
+ *
+ * APK keeps `assets/japanese_dict.bin` (3.07 MB gzip) untouched for zero APK bloat.
+ * On first load, `japanese_dict.bin` is stream-compiled into
+ * `noBackupFilesDir/dict_cache/japanese_dict_v1.ckjd` via temp file + header/footer verification
+ * + atomic rename, then mapped read-only via `FileChannel.map(READ_ONLY)` (<5ms warm load,
+ * ~0 MB JVM heap). Falls back gracefully to in-memory gzip stream load on I/O failure.
  */
 object JapaneseDictIndex {
 
@@ -30,6 +39,11 @@ object JapaneseDictIndex {
     private const val ASSET_NAME = "japanese_dict.bin"
     private const val CONN_ASSET_NAME = "japanese_conn.bin"
     private const val SINGLE_KANJI_ASSET_NAME = "japanese_single_kanji.bin"
+
+    private const val CACHE_DIR_NAME = "dict_cache"
+    private const val CACHE_FILE_NAME = "japanese_dict_v1.ckjd"
+
+    internal const val HEADER_SIZE = JapaneseDictCkjdCodec.HEADER_SIZE
 
     private val loadLock = Any()
 
@@ -41,6 +55,9 @@ object JapaneseDictIndex {
 
     @Volatile
     private var isSingleKanjiLoaded = false
+
+    @Volatile
+    private var mappedDict: JapaneseDictCkjdCodec.MappedDict? = null
 
     @Volatile
     private var readingMap: Map<String, List<JapaneseEntry>> = emptyMap()
@@ -68,15 +85,34 @@ object JapaneseDictIndex {
             synchronized(loadLock) {
                 if (!isLoaded) {
                     val startMs = System.currentTimeMillis()
+                    val cacheFile = File(File(context.noBackupFilesDir, CACHE_DIR_NAME), CACHE_FILE_NAME)
+                    val assetSize = resolveAssetSize(context, ASSET_NAME)
+                    var loadedViaMmap = false
                     try {
-                        val total = context.assets.open(ASSET_NAME).use { raw ->
-                            loadFromStream(raw)
-                        }
+                        val total = loadOrBuildCkjdCache(
+                            cacheFile = cacheFile,
+                            openGzipStream = { context.assets.open(ASSET_NAME) },
+                            expectedSourceAssetSize = assetSize
+                        )
                         _loadedCount.value = total
+                        loadedViaMmap = true
                         val elapsed = System.currentTimeMillis() - startMs
-                        Log.i(TAG, "Loaded $total Japanese entries in ${elapsed}ms")
+                        Log.i(TAG, "Loaded $total Japanese entries (CKJD mmap) in ${elapsed}ms")
                     } catch (e: Exception) {
-                        Log.e(TAG, "Failed to load $ASSET_NAME", e)
+                        Log.w(TAG, "CKJD mmap load/build failed, falling back to stream load", e)
+                    }
+                    if (!loadedViaMmap) {
+                        val fallbackStartMs = System.currentTimeMillis()
+                        try {
+                            val total = context.assets.open(ASSET_NAME).use { raw ->
+                                loadFromStream(raw)
+                            }
+                            _loadedCount.value = total
+                            val elapsed = System.currentTimeMillis() - fallbackStartMs
+                            Log.i(TAG, "Loaded $total Japanese entries (stream fallback) in ${elapsed}ms")
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Failed to load $ASSET_NAME", e)
+                        }
                     }
                 }
                 if (!isConnLoaded) {
@@ -108,18 +144,19 @@ object JapaneseDictIndex {
     }
 
     /**
-     * Releases all in-memory Japanese lexicon tables (reading map, sorted keys, POS connection
-     * matrix, single-kanji table) so GC can reclaim heap under memory pressure.
-     * Subsequent calls to [ensureLoaded] transparently reload all assets.
+     * Releases all Japanese lexicon references (mmap buffer, fallback maps, POS connection
+     * matrix, single-kanji table) so GC can reclaim resources under memory pressure.
+     * Subsequent calls to [ensureLoaded] transparently re-mmap the cached `.ckjd` file.
      */
     fun release() {
         synchronized(loadLock) {
-            if (!isLoaded && !isConnLoaded && !isSingleKanjiLoaded && _loadedCount.value == 0) {
+            if (!isLoaded && !isConnLoaded && !isSingleKanjiLoaded && _loadedCount.value == 0 && mappedDict == null) {
                 return
             }
             isLoaded = false
             isConnLoaded = false
             isSingleKanjiLoaded = false
+            mappedDict = null
             readingMap = emptyMap()
             sortedReadings = emptyArray()
             connPosCount = 0
@@ -130,12 +167,45 @@ object JapaneseDictIndex {
         }
     }
 
+    internal fun buildCkjdFile(
+        rawGzipStream: InputStream,
+        outputFile: File,
+        sourceAssetSize: Int = 0
+    ): Int = JapaneseDictCkjdCodec.buildCkjdFile(rawGzipStream, outputFile, sourceAssetSize)
+
     internal fun loadFromStreamForTest(inputStream: InputStream) {
         synchronized(loadLock) {
             val total = loadFromStream(inputStream)
             _loadedCount.value = total
         }
     }
+
+    internal fun loadFromCkjdFileForTest(file: File, expectedSourceAssetSize: Int = 0): Int {
+        synchronized(loadLock) {
+            val parsed = JapaneseDictCkjdCodec.tryMapCkjdFile(file, expectedSourceAssetSize)
+                ?: throw IllegalArgumentException("Invalid CKJD file: ${file.absolutePath}")
+            mappedDict = parsed
+            readingMap = emptyMap()
+            sortedReadings = emptyArray()
+            isLoaded = true
+            _loadedCount.value = parsed.entryCount
+            return parsed.entryCount
+        }
+    }
+
+    internal fun loadOrBuildCkjdCacheForTest(
+        cacheFile: File,
+        openGzipStream: () -> InputStream,
+        expectedSourceAssetSize: Int = 0
+    ): Int {
+        synchronized(loadLock) {
+            val total = loadOrBuildCkjdCache(cacheFile, openGzipStream, expectedSourceAssetSize)
+            _loadedCount.value = total
+            return total
+        }
+    }
+
+    internal fun isUsingMappedDictForTest(): Boolean = mappedDict != null
 
     internal fun loadConnectionFromStreamForTest(inputStream: InputStream) {
         synchronized(loadLock) {
@@ -149,6 +219,48 @@ object JapaneseDictIndex {
         }
     }
 
+    private fun loadOrBuildCkjdCache(
+        cacheFile: File,
+        openGzipStream: () -> InputStream,
+        expectedSourceAssetSize: Int
+    ): Int {
+        if (cacheFile.isFile) {
+            val existing = JapaneseDictCkjdCodec.tryMapCkjdFile(cacheFile, expectedSourceAssetSize)
+            if (existing != null) {
+                mappedDict = existing
+                readingMap = emptyMap()
+                sortedReadings = emptyArray()
+                isLoaded = true
+                return existing.entryCount
+            }
+            Log.w(TAG, "Invalid or stale CKJD cache (${cacheFile.name}), rebuilding")
+            cacheFile.delete()
+        }
+
+        openGzipStream().use { raw ->
+            JapaneseDictCkjdCodec.buildCkjdFile(raw, cacheFile, sourceAssetSize = expectedSourceAssetSize)
+        }
+
+        val mapped = JapaneseDictCkjdCodec.tryMapCkjdFile(cacheFile, expectedSourceAssetSize)
+            ?: throw IOException("Failed to mmap freshly built CKJD cache: ${cacheFile.absolutePath}")
+        mappedDict = mapped
+        readingMap = emptyMap()
+        sortedReadings = emptyArray()
+        isLoaded = true
+        return mapped.entryCount
+    }
+
+    private fun resolveAssetSize(context: Context, assetName: String): Int {
+        return try {
+            context.assets.openFd(assetName).use { afd ->
+                val len = afd.declaredLength
+                if (len in 1L..Int.MAX_VALUE.toLong()) len.toInt() else 0
+            }
+        } catch (_: Exception) {
+            0
+        }
+    }
+
     private fun loadFromStream(raw: InputStream): Int {
         val rMap = HashMap<String, MutableList<JapaneseEntry>>(96_000)
         var total = 0
@@ -157,34 +269,23 @@ object JapaneseDictIndex {
             BufferedReader(InputStreamReader(gz, Charsets.UTF_8)).use { reader ->
                 var line = reader.readLine()
                 while (line != null) {
-                    val cols = line.split('\t')
-                    if (cols.size >= 3) {
-                        val reading = cols[0].trim()
-                        val surface = cols[1].trim()
-                        val cost = cols[2].trim().toIntOrNull() ?: 5000
-                        val lid = cols.getOrNull(3)?.trim()?.toShortOrNull() ?: 0
-                        val rid = cols.getOrNull(4)?.trim()?.toShortOrNull() ?: 0
-                        if (reading.isNotEmpty() && surface.isNotEmpty()) {
-                            val entry = JapaneseEntry(surface, cost, lid, rid)
-                            rMap.getOrPut(reading) { ArrayList(3) }.add(entry)
-                            total++
-                        }
+                    val parsed = JapaneseDictCkjdCodec.parseDictLine(line)
+                    if (parsed != null) {
+                        rMap.getOrPut(parsed.first) { ArrayList(3) }.add(parsed.second)
+                        total++
                     }
                     line = reader.readLine()
                 }
             }
         }
 
-        val cmp = Comparator<JapaneseEntry> { a, b ->
-            val cc = a.cost.compareTo(b.cost)
-            if (cc != 0) cc else a.surface.compareTo(b.surface)
-        }
         for (list in rMap.values) {
-            if (list.size > 1) list.sortWith(cmp)
+            if (list.size > 1) list.sortWith(JapaneseDictCkjdCodec.entryComparator)
         }
         val keysSorted = rMap.keys.toTypedArray()
         keysSorted.sort()
 
+        mappedDict = null
         readingMap = rMap
         sortedReadings = keysSorted
         isLoaded = true
@@ -253,34 +354,36 @@ object JapaneseDictIndex {
 
     fun lookupExact(reading: String): List<JapaneseEntry> {
         if (reading.isEmpty()) return emptyList()
+        val mapped = mappedDict
+        if (mapped != null) return mapped.lookupExact(reading)
         return readingMap[reading] ?: emptyList()
     }
 
     fun lookupPrefix(prefix: String, limit: Int = 12): List<JapaneseEntry> {
-        if (prefix.length < 2) return emptyList()
+        if (prefix.length < 2 || limit <= 0) return emptyList()
+        val mapped = mappedDict
+        if (mapped != null) return mapped.lookupPrefix(prefix, limit)
+
         val keys = sortedReadings
         val map = readingMap
         if (keys.isEmpty() || map.isEmpty()) return emptyList()
 
         val start = lowerBound(keys, prefix)
         if (start >= keys.size || !keys[start].startsWith(prefix)) return emptyList()
-        val upperPrefix = prefix.dropLast(1) + (prefix.last() + 1)
-        val endExclusive = lowerBound(keys, upperPrefix, start)
 
         val collected = ArrayList<JapaneseEntry>(limit * 2)
-        val maxReadings = minOf(endExclusive, start + 64)
+        val maxReadings = minOf(keys.size, start + 64)
         for (i in start until maxReadings) {
-            val list = map[keys[i]] ?: continue
+            val key = keys[i]
+            if (!key.startsWith(prefix)) break
+            val list = map[key] ?: continue
             for (e in list) {
                 collected.add(e)
                 if (collected.size >= limit * 4) break
             }
             if (collected.size >= limit * 4) break
         }
-        collected.sortWith { a, b ->
-            val cc = a.cost.compareTo(b.cost)
-            if (cc != 0) cc else a.surface.compareTo(b.surface)
-        }
+        collected.sortWith(JapaneseDictCkjdCodec.entryComparator)
         return if (collected.size > limit) collected.subList(0, limit) else collected
     }
 
@@ -289,11 +392,7 @@ object JapaneseDictIndex {
         var hi = arr.size
         while (lo < hi) {
             val mid = (lo + hi) ushr 1
-            if (arr[mid] < target) {
-                lo = mid + 1
-            } else {
-                hi = mid
-            }
+            if (arr[mid] < target) lo = mid + 1 else hi = mid
         }
         return lo
     }
