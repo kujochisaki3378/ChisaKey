@@ -528,10 +528,11 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
             ((event.isShiftPressed && (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL)) ||
                 (event.isCtrlPressed && !event.isAltPressed && keyCode == KeyEvent.KEYCODE_K))
         ) {
-            val cand = state.candidates.getOrNull(state.selectedCandidateIndex)
+            val settled = session.ensureComposingQuerySettled()
+            val cand = settled.candidates.getOrNull(settled.selectedCandidateIndex)
             if (cand != null && cand.isFromUserDict) {
-                PinyinEngine.forgetLearnedWordAsync(state.composingRaw, cand.commitText, serviceScope, database)
-                updateComposing(state.composingRaw, state.composingCursor)
+                PinyinEngine.forgetLearnedWordAsync(settled.composingRaw, cand.commitText, serviceScope, database)
+                updateComposing(settled.composingRaw, settled.composingCursor)
             }
             return true
         }
@@ -575,8 +576,9 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
 
         if (keyCode == KeyEvent.KEYCODE_TAB) {
             if (state.inputLanguage == InputLanguage.ENGLISH) {
-                if (state.candidates.isNotEmpty()) {
-                    val targetIdx = if (state.candidates.size >= 2 && state.candidates[0].text == state.composingRaw) 1 else 0
+                val settled = session.ensureComposingQuerySettled()
+                if (settled.candidates.isNotEmpty()) {
+                    val targetIdx = if (settled.candidates.size >= 2 && settled.candidates[0].text == settled.composingRaw) 1 else 0
                     commitCandidateAt(targetIdx, trailingPunct = " ")
                 } else {
                     commitRawComposing()
@@ -602,12 +604,7 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
 
         if (keyCode == KeyEvent.KEYCODE_SPACE) {
             val suffix = if (state.inputLanguage == InputLanguage.ENGLISH) " " else null
-            if (state.candidates.isNotEmpty()) {
-                commitCandidateAt(state.selectedCandidateIndex, trailingPunct = suffix)
-            } else {
-                commitRawComposing()
-                if (suffix != null) service.softGesture.commitDirectText(suffix)
-            }
+            session.commitSelectedOrRaw(trailingPunct = suffix)
             return true
         }
 
@@ -682,16 +679,7 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
         }
 
         if (keyCode in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9 && !event.isShiftPressed) {
-            val localSlot = keyCode - KeyEvent.KEYCODE_1
-            val pages = CandidatePaginator.buildPages(state.candidates)
-            val safePage = state.pageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
-            val pageRange = pages.getOrNull(safePage)
-            if (pageRange != null) {
-                val idx = pageRange.first + localSlot
-                if (idx <= pageRange.last) {
-                    commitCandidateAt(idx)
-                }
-            }
+            session.commitCandidateOnCurrentPage(keyCode - KeyEvent.KEYCODE_1)
             return true
         }
 
@@ -765,12 +753,7 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
             InputLanguage.ENGLISH -> resolveNormalPrintable(event)
         }
         if (punct != null) {
-            if (state.candidates.isNotEmpty()) {
-                commitCandidateAt(state.selectedCandidateIndex, trailingPunct = punct)
-            } else {
-                commitRawComposing()
-                service.softGesture.commitDirectText(punct)
-            }
+            session.commitSelectedOrRaw(trailingPunct = punct)
             return true
         }
 

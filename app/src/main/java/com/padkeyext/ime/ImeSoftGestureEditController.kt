@@ -284,14 +284,10 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
         }
 
         val out = mapSoftPunctuation(ch, state.inputLanguage)
-        if (state.composingRaw.isNotEmpty() && state.candidates.isNotEmpty()) {
-            commitCandidateAt(state.selectedCandidateIndex, trailingPunct = out)
+        if (state.composingRaw.isNotEmpty()) {
+            session.commitSelectedOrRaw(trailingPunct = out)
         } else {
-            if (state.composingRaw.isNotEmpty()) {
-                commitRawComposing()
-            } else {
-                clearIdleSuggestions()
-            }
+            clearIdleSuggestions()
             commitDirectText(out)
         }
     }
@@ -385,17 +381,19 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
     fun handleSoftSpace() : Unit = service.run {
         val state = _uiState.value
         val now = SystemClock.uptimeMillis()
-        if (state.composingRaw.isNotEmpty() && state.candidates.isNotEmpty()) {
+        if (state.composingRaw.isNotEmpty()) {
             lastEnglishSpaceTapAtMs = 0L
-            commitCandidateAt(state.selectedCandidateIndex)
-        } else if (state.composingRaw.isNotEmpty()) {
-            lastEnglishSpaceTapAtMs = 0L
-            commitRawComposing()
-            if (state.inputLanguage == InputLanguage.ENGLISH && AppPrefs.settings.value.enableEnglishAutoSpace) {
-                commitDirectText(" ", applySmartRules = false)
-                lastEnglishAutoSpaceAtMs = now
+            val settled = session.ensureComposingQuerySettled()
+            if (settled.candidates.isNotEmpty()) {
+                commitCandidateAt(settled.selectedCandidateIndex)
+            } else {
+                commitRawComposing()
+                if (settled.inputLanguage == InputLanguage.ENGLISH && AppPrefs.settings.value.enableEnglishAutoSpace) {
+                    commitDirectText(" ", applySmartRules = false)
+                    lastEnglishAutoSpaceAtMs = now
+                }
+                refreshEnglishAutoCap()
             }
-            refreshEnglishAutoCap()
         } else {
             val settings = AppPrefs.settings.value
             if (state.inputLanguage == InputLanguage.ENGLISH &&
@@ -514,9 +512,10 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
             insertComposingChar('\'')
             return
         }
-        if (state.composingRaw.isNotEmpty() && state.candidates.isNotEmpty()) {
-            commitCandidateAt(state.selectedCandidateIndex, trailingPunct = text)
-            if (state.inputLanguage == InputLanguage.ENGLISH && AppPrefs.settings.value.enableEnglishAutoSpace &&
+        val settled = if (state.composingRaw.isNotEmpty()) session.ensureComposingQuerySettled() else state
+        if (settled.composingRaw.isNotEmpty() && settled.candidates.isNotEmpty()) {
+            commitCandidateAt(settled.selectedCandidateIndex, trailingPunct = text)
+            if (settled.inputLanguage == InputLanguage.ENGLISH && AppPrefs.settings.value.enableEnglishAutoSpace &&
                 text in setOf(",", ".", "!", "?", ":", ";")
             ) {
                 commitDirectText(" ", applySmartRules = false)
@@ -596,10 +595,8 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
             handleSoftText(symbol)
             return
         }
-        if (state.composingRaw.isNotEmpty() && state.candidates.isNotEmpty()) {
-            commitCandidateAt(state.selectedCandidateIndex)
-        } else if (state.composingRaw.isNotEmpty()) {
-            commitRawComposing()
+        if (state.composingRaw.isNotEmpty()) {
+            session.commitSelectedOrRaw(trailingPunct = null, appendPunctOnRawFallback = false)
         } else {
             clearIdleSuggestions()
         }

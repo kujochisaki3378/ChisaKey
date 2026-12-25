@@ -3,10 +3,13 @@ package com.padkeyext.ime
 import com.padkeyext.data.english.EnglishEngine
 import com.padkeyext.data.japanese.JapaneseDictIndex
 import com.padkeyext.data.japanese.JapaneseEngine
+import com.padkeyext.data.japanese.RomajiConverter
 import com.padkeyext.data.pinyin.ChemFormulaEngine
 import com.padkeyext.data.pinyin.ImeCandidate
 import com.padkeyext.data.pinyin.PinyinBigramIndex
 import com.padkeyext.data.pinyin.PinyinEngine
+import com.padkeyext.data.pinyin.PinyinFuzzyCorrector
+import com.padkeyext.data.pinyin.PinyinSegmenter
 import com.padkeyext.data.input.SmartInputHelper
 import com.padkeyext.data.pinyin.PreEditBuffer
 import com.padkeyext.data.symbol.RadicalDictIndex
@@ -36,6 +39,8 @@ internal class ImeSessionController(
     internal var lastCommittedPinyinCode = ""
     internal var lastCommittedWord = ""
     internal var lastCommittedAtMs = 0L
+    @Volatile
+    internal var pendingComposingRequest: ComposingQueryRequest? = null
     private val recentCommitHistory = ArrayDeque<String>(24)
 
     internal fun recordCommittedPhrase(text: String) {
@@ -60,11 +65,149 @@ internal class ImeSessionController(
         cursorPos: Int = raw.length,
         lockedT9Syllables: List<String>? = null
     ) {
+        val request = prepareComposingUpdate(raw, cursorPos, lockedT9Syllables)
+        if (host.supportsAsyncComposing()) {
+            host.dispatchComposingQuery(
+                request = request,
+                compute = ::computeComposingQuery,
+                onResult = ::applyComposingQueryResult
+            )
+        } else {
+            val result = computeComposingQuery(request)
+            applyComposingQueryResult(request, result)
+        }
+    }
+
+    /**
+     * Lightweight main-thread composing update: advances request sequence (cancelling any prior
+     * in-flight query), updates composing raw/cursor/pre-edit text and immediate display text
+     * without dictionary lookups or Binder IPC so keystrokes incur zero input latency.
+     */
+    internal fun prepareComposingUpdate(
+        raw: String,
+        cursorPos: Int = raw.length,
+        lockedT9Syllables: List<String>? = null
+    ): ComposingQueryRequest {
         val currentState = uiState.value
         val wasIdle = currentState.composingRaw.isEmpty()
         val settings = host.settingsSnapshot()
         val lang = currentState.inputLanguage
         val incomingLocks = lockedT9Syllables ?: currentState.t9LockedSyllables
+        val safeCursor = cursorPos.coerceIn(0, raw.length)
+
+        host.cancelCloudQuery()
+        if (wasIdle) {
+            host.invalidateComposingContextCache()
+        }
+        val seq = host.beginComposingQuery()
+
+        val request = ComposingQueryRequest(
+            seq = seq,
+            raw = raw,
+            cursorPos = safeCursor,
+            inputLanguage = lang,
+            isNoLearningField = currentState.isNoLearningField,
+            showSoftKeyboard = currentState.showSoftKeyboard,
+            explicitVMode = currentState.explicitVMode,
+            lockedT9Syllables = incomingLocks,
+            preEditCommittedText = preEditBuffer.committedText,
+            settings = settings,
+            isLandscape = host.isLandscape(),
+            symbolUsage = host.symbolUsageSnapshot(),
+            nowMs = host.nowMs()
+        )
+
+        when (lang) {
+            InputLanguage.CHINESE -> {
+                if (raw.length >= 2 && raw.startsWith("u") && RadicalDictIndex.loadedCount.value == 0) {
+                    host.ensureRadicalDictLoadedAsync(refreshComposing = true, refreshSymbols = false)
+                }
+            }
+            InputLanguage.JAPANESE -> {
+                if (JapaneseDictIndex.loadedCount.value == 0) {
+                    host.ensureJapaneseDictLoadedAsync(raw, safeCursor)
+                }
+            }
+            InputLanguage.ENGLISH -> Unit
+        }
+
+        val immediateDisplay = computeImmediateDisplay(request)
+        uiState.update {
+            it.copy(
+                composingRaw = raw,
+                composingDisplay = immediateDisplay,
+                composingHint = "",
+                composingCursor = safeCursor,
+                preEditCommittedText = request.preEditCommittedText,
+                candidates = if (wasIdle) emptyList() else it.candidates,
+                candidateStripMode = CandidateStripMode.COMPOSING,
+                t9SyllableOptions = if (wasIdle) emptyList() else it.t9SyllableOptions,
+                t9LockedSyllable = incomingLocks.firstOrNull(),
+                t9LockedSyllables = incomingLocks,
+                selectedCandidateIndex = 0,
+                pageIndex = 0,
+                isIdleExpanded = false
+            )
+        }
+        pendingComposingRequest = request
+        if (wasIdle && raw.isNotEmpty()) {
+            host.requestCursorTracking(true)
+        }
+        if (host.supportsAsyncComposing()) {
+            host.syncFloatingImeBar()
+        }
+        return request
+    }
+
+    private fun computeImmediateDisplay(request: ComposingQueryRequest): String {
+        val raw = request.raw
+        if (raw.isEmpty()) return ""
+        return when (request.inputLanguage) {
+            InputLanguage.CHINESE -> {
+                val activeLayout = request.settings.effectiveChineseKeyLayout(request.isLandscape)
+                val isT9OrCompact = raw[0] in '2'..'9' || (
+                    request.showSoftKeyboard &&
+                        (activeLayout == ChineseKeyLayout.COMPACT_14 || activeLayout == ChineseKeyLayout.COMPACT_18)
+                    )
+                when {
+                    isT9OrCompact -> raw
+                    raw.startsWith("u") && raw.length >= 2 -> raw
+                    raw.startsWith("v", ignoreCase = true) || PinyinEngine.isUrlOrEmailRaw(raw) -> raw
+                    request.settings.shuangpinScheme != ShuangpinScheme.OFF -> {
+                        if (request.settings.shuangpinDisplayRawKeys) {
+                            raw
+                        } else {
+                            ShuangpinEngine.decode(raw, request.settings.shuangpinScheme)
+                                .displayPinyin
+                                .ifEmpty { raw }
+                        }
+                    }
+                    else -> {
+                        val clean = raw.lowercase().replace("'", "")
+                        if (clean.isEmpty() || PinyinFuzzyCorrector.hasTripleRepeat(clean)) {
+                            raw
+                        } else {
+                            val seg = PinyinSegmenter.segment(raw)
+                            if (PinyinSegmenter.countInvalidFragments(seg) > 3) raw else seg.joinToString("'")
+                        }
+                    }
+                }
+            }
+            InputLanguage.ENGLISH -> raw
+            InputLanguage.JAPANESE -> RomajiConverter.convert(raw).display
+        }
+    }
+
+    /**
+     * Thread-safe, offloadable candidate decoding stage (`Dispatchers.Default` in production,
+     * synchronous in JVM unit tests and settle fallbacks). Operates solely on immutable [request]
+     * plus cached host context before cursor.
+     */
+    internal fun computeComposingQuery(request: ComposingQueryRequest): ComposingQueryResult {
+        val raw = request.raw
+        val settings = request.settings
+        val lang = request.inputLanguage
+        val incomingLocks = request.lockedT9Syllables
 
         val candidates: List<ImeCandidate>
         val displayText: String
@@ -76,15 +219,13 @@ internal class ImeSessionController(
 
         when (lang) {
             InputLanguage.CHINESE -> {
-                if (raw.length >= 2 && raw.startsWith("u") && RadicalDictIndex.loadedCount.value == 0) {
-                    host.ensureRadicalDictLoadedAsync(refreshComposing = true, refreshSymbols = false)
-                }
-                val ctxBefore = if (!currentState.isNoLearningField) {
-                    preEditBuffer.buildQueryContext(host.readTextBeforeCursor())
+                val ctxBefore = if (!request.isNoLearningField) {
+                    val hostBefore = host.readComposingContextBeforeCursor(16)?.toString().orEmpty()
+                    if (request.preEditCommittedText.isEmpty()) hostBefore else hostBefore + request.preEditCommittedText
                 } else null
-                val activeLayout = settings.effectiveChineseKeyLayout(host.isLandscape())
+                val activeLayout = settings.effectiveChineseKeyLayout(request.isLandscape)
                 val isT9Input = raw.isNotEmpty() && raw[0] in '2'..'9'
-                val isCompactAlphaLayout = currentState.showSoftKeyboard &&
+                val isCompactAlphaLayout = request.showSoftKeyboard &&
                     (activeLayout == ChineseKeyLayout.COMPACT_14 || activeLayout == ChineseKeyLayout.COMPACT_18) &&
                     raw.isNotEmpty() &&
                     !raw.startsWith("u") &&
@@ -98,7 +239,7 @@ internal class ImeSessionController(
                         lockedSyllables = incomingLocks,
                         settings = settings,
                         contextBeforeCursor = ctxBefore,
-                        now = host.nowMs()
+                        now = request.nowMs
                     )
                     candidates = t9Res.candidates
                     displayText = t9Res.displayPinyin
@@ -109,9 +250,9 @@ internal class ImeSessionController(
                 } else {
                     val res = PinyinEngine.queryAll(
                         rawInput = raw,
-                        symbolUsage = host.symbolUsageSnapshot(),
+                        symbolUsage = request.symbolUsage,
                         settings = settings,
-                        now = host.nowMs(),
+                        now = request.nowMs,
                         contextBeforeCursor = ctxBefore
                     )
                     val baseList = res.candidates
@@ -153,8 +294,8 @@ internal class ImeSessionController(
                 }
             }
             InputLanguage.ENGLISH -> {
-                if (currentState.explicitVMode && raw.startsWith("v", ignoreCase = true)) {
-                    val vRes = VModeEngine.query(raw, host.symbolUsageSnapshot())
+                if (request.explicitVMode && raw.startsWith("v", ignoreCase = true)) {
+                    val vRes = VModeEngine.query(raw, request.symbolUsage)
                     candidates = vRes.candidates
                     displayText = vRes.displayInfo.displayText
                     correctedHint = vRes.displayInfo.correctedHint
@@ -176,9 +317,6 @@ internal class ImeSessionController(
                 }
             }
             InputLanguage.JAPANESE -> {
-                if (JapaneseDictIndex.loadedCount.value == 0) {
-                    host.ensureJapaneseDictLoadedAsync(raw, cursorPos)
-                }
                 val res = JapaneseEngine.queryAll(raw)
                 candidates = res.candidates
                 displayText = res.displayInfo.displayText
@@ -187,52 +325,143 @@ internal class ImeSessionController(
             }
         }
 
+        return ComposingQueryResult(
+            seq = request.seq,
+            raw = raw,
+            inputLanguage = lang,
+            candidates = candidates,
+            displayText = displayText,
+            correctedHint = correctedHint,
+            t9Options = t9Options,
+            effectiveLockedT9List = effectiveLockedT9List,
+            zhCloudQuery = zhCloudQuery,
+            jaCloudQuery = jaCloudQuery
+        )
+    }
+
+    /**
+     * Main-thread result commit with strict staleness guard (`seq == currentSeq && currentRaw == queryRaw`).
+     * Stale results from superseded keystrokes are discarded without touching [uiState].
+     */
+    internal fun applyComposingQueryResult(
+        request: ComposingQueryRequest,
+        result: ComposingQueryResult
+    ): Boolean {
+        val currentSeq = host.currentComposingQuerySeq()
+        val latest = uiState.value
+        if (result.seq != currentSeq ||
+            latest.composingRaw != result.raw ||
+            latest.inputLanguage != result.inputLanguage
+        ) {
+            return false
+        }
+        if (pendingComposingRequest?.seq == result.seq) {
+            pendingComposingRequest = null
+        }
+
         uiState.update {
             it.copy(
-                composingRaw = raw,
-                composingDisplay = displayText,
-                composingHint = correctedHint,
-                composingCursor = cursorPos.coerceIn(0, raw.length),
-                preEditCommittedText = preEditBuffer.committedText,
-                candidates = candidates,
+                composingDisplay = result.displayText,
+                composingHint = result.correctedHint,
+                candidates = result.candidates,
                 candidateStripMode = CandidateStripMode.COMPOSING,
-                t9SyllableOptions = t9Options,
-                t9LockedSyllable = effectiveLockedT9List.firstOrNull(),
-                t9LockedSyllables = effectiveLockedT9List,
+                t9SyllableOptions = result.t9Options,
+                t9LockedSyllable = result.effectiveLockedT9List.firstOrNull(),
+                t9LockedSyllables = result.effectiveLockedT9List,
                 selectedCandidateIndex = 0,
                 pageIndex = 0,
                 isIdleExpanded = false
             )
         }
-        if (wasIdle && raw.isNotEmpty()) {
-            host.requestCursorTracking(true)
-        }
         host.syncFloatingImeBar()
 
-        host.cancelCloudQuery()
-        val shouldFetchZh = lang == InputLanguage.CHINESE &&
+        val settings = request.settings
+        val raw = result.raw
+        val shouldFetchZh = result.inputLanguage == InputLanguage.CHINESE &&
             settings.enableCloudPinyin &&
-            !currentState.isNoLearningField &&
-            zhCloudQuery.isNotEmpty() &&
+            !request.isNoLearningField &&
+            result.zhCloudQuery.isNotEmpty() &&
             !raw.startsWith("u") &&
             !raw.startsWith("v", ignoreCase = true) &&
             !PinyinEngine.isUrlOrEmailRaw(raw) &&
             raw.length >= 4 &&
             !host.isEnglishPreferredEditor()
-        val shouldFetchJa = lang == InputLanguage.JAPANESE &&
+        val shouldFetchJa = result.inputLanguage == InputLanguage.JAPANESE &&
             settings.enableCloudPinyin &&
-            !currentState.isNoLearningField &&
-            jaCloudQuery.length >= 3 &&
+            !request.isNoLearningField &&
+            result.jaCloudQuery.length >= 3 &&
             !host.isEnglishPreferredEditor()
 
         if (shouldFetchZh) {
-            host.scheduleCloudQuery(InputLanguage.CHINESE, raw, zhCloudQuery)
+            host.scheduleCloudQuery(InputLanguage.CHINESE, raw, result.zhCloudQuery)
         } else if (shouldFetchJa) {
-            host.scheduleCloudQuery(InputLanguage.JAPANESE, raw, jaCloudQuery)
+            host.scheduleCloudQuery(InputLanguage.JAPANESE, raw, result.jaCloudQuery)
         }
+        return true
+    }
+
+    /**
+     * Ensures any in-flight async composing query matching the current composing raw is settled
+     * before Space / Number / Punctuation / candidate commit reads [ImeUiState.candidates],
+     * eliminating fast-typing race commits of stale candidates.
+     */
+    fun ensureComposingQuerySettled(): ImeUiState {
+        val pending = pendingComposingRequest ?: return uiState.value
+        val currentSeq = host.currentComposingQuerySeq()
+        val currentState = uiState.value
+        if (pending.seq != currentSeq ||
+            currentState.composingRaw != pending.raw ||
+            currentState.inputLanguage != pending.inputLanguage
+        ) {
+            pendingComposingRequest = null
+            return currentState
+        }
+        val awaited = host.awaitComposingQuery(pending.seq)
+        val result = if (awaited != null &&
+            awaited.seq == pending.seq &&
+            awaited.raw == pending.raw &&
+            awaited.inputLanguage == pending.inputLanguage
+        ) {
+            awaited
+        } else {
+            host.cancelComposingJobOnly(pending.seq)
+            computeComposingQuery(pending)
+        }
+        applyComposingQueryResult(pending, result)
+        return uiState.value
+    }
+
+    fun commitSelectedOrRaw(
+        trailingPunct: String? = null,
+        appendPunctOnRawFallback: Boolean = trailingPunct != null
+    ): Boolean {
+        val state = ensureComposingQuerySettled()
+        if (state.composingRaw.isEmpty()) return false
+        if (state.candidates.isNotEmpty()) {
+            commitCandidateAt(state.selectedCandidateIndex, trailingPunct = trailingPunct)
+        } else {
+            commitRawComposing()
+            if (appendPunctOnRawFallback && trailingPunct != null) {
+                host.commitDirectText(trailingPunct)
+            }
+        }
+        return true
+    }
+
+    fun commitCandidateOnCurrentPage(localSlot: Int): Boolean {
+        val state = ensureComposingQuerySettled()
+        val pages = CandidatePaginator.buildPages(state.candidates)
+        val safePage = state.pageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+        val pageRange = pages.getOrNull(safePage) ?: return false
+        val idx = pageRange.first + localSlot
+        if (idx !in pageRange.first..pageRange.last) return false
+        commitCandidateAt(idx)
+        return true
     }
 
     fun resetComposingOnly() {
+        pendingComposingRequest = null
+        host.cancelComposingQuery()
         host.cancelCloudQuery()
         pendingPhraseCode = ""
         pendingPhraseWord = ""
@@ -454,11 +683,11 @@ internal class ImeSessionController(
     }
 
     fun commitCandidateAt(index: Int, trailingPunct: String? = null) {
-        val state = uiState.value
+        val state = ensureComposingQuerySettled()
         val candidate = state.candidates.getOrNull(index) ?: return
         val raw = state.composingRaw
         val prevCtxWord = if (state.inputLanguage == InputLanguage.CHINESE && !state.isNoLearningField) {
-            PinyinBigramIndex.extractContextWord(preEditBuffer.buildQueryContext(host.readTextBeforeCursor(12)))
+            PinyinBigramIndex.extractContextWord(preEditBuffer.buildQueryContext(host.readComposingContextBeforeCursor(12)))
         } else ""
         val prevEnglishWord = if (state.inputLanguage == InputLanguage.ENGLISH && !state.isNoLearningField) {
             EnglishEngine.extractLastEnglishWord(host.readTextBeforeCursor(32))
@@ -595,50 +824,8 @@ internal class ImeSessionController(
             if (trailingPunct != null) {
                 host.commitDirectText(remaining + trailingPunct)
                 resetComposingOnly()
-            } else if (state.inputLanguage == InputLanguage.CHINESE &&
-                (remaining[0] in '2'..'9' ||
-                    (state.showSoftKeyboard &&
-                        settingsNow.effectiveChineseKeyLayout(host.isLandscape()) in setOf(ChineseKeyLayout.COMPACT_14, ChineseKeyLayout.COMPACT_18)))
-            ) {
-                updateComposing(remaining, remaining.length, lockedT9Syllables = emptyList())
             } else {
-                val (nextCands, nextDisplay, nextHint) = when (state.inputLanguage) {
-                    InputLanguage.CHINESE -> {
-                        val nextCtx = if (!state.isNoLearningField) {
-                            preEditBuffer.buildQueryContext(host.readTextBeforeCursor(12))
-                        } else commitValue
-                        val nr = PinyinEngine.queryAll(
-                            rawInput = remaining,
-                            symbolUsage = host.symbolUsageSnapshot(),
-                            settings = settingsNow,
-                            now = host.nowMs(),
-                            contextBeforeCursor = nextCtx
-                        )
-                        Triple(nr.candidates, nr.displayInfo.displayText, nr.displayInfo.correctedHint)
-                    }
-                    InputLanguage.JAPANESE -> {
-                        val nr = JapaneseEngine.queryAll(remaining)
-                        Triple(nr.candidates, nr.displayInfo.displayText, nr.displayInfo.correctedHint)
-                    }
-                    InputLanguage.ENGLISH -> {
-                        val nr = EnglishEngine.queryAll(remaining, settingsNow.enableEnglishAutoCorrect)
-                        Triple(nr.candidates, nr.displayInfo.displayText, nr.displayInfo.correctedHint)
-                    }
-                }
-                uiState.update {
-                    it.copy(
-                        composingRaw = remaining,
-                        composingDisplay = nextDisplay,
-                        composingHint = nextHint,
-                        composingCursor = remaining.length,
-                        preEditCommittedText = preEditBuffer.committedText,
-                        candidates = nextCands,
-                        candidateStripMode = CandidateStripMode.COMPOSING,
-                        selectedCandidateIndex = 0,
-                        pageIndex = 0
-                    )
-                }
-                host.syncFloatingImeBar()
+                updateComposing(remaining, remaining.length, lockedT9Syllables = emptyList())
             }
         } else {
             val fullCode = (if (preEditBuffer.isNotEmpty) preEditBuffer.committedCanonicalCode else pendingPhraseCode) + canonicalCode

@@ -12,6 +12,23 @@ import com.padkeyext.data.prefs.InputLanguage
  */
 internal interface ImeHostBridge {
     fun readTextBeforeCursor(maxChars: Int = 16): CharSequence?
+    fun readComposingContextBeforeCursor(maxChars: Int = 16): CharSequence? =
+        readTextBeforeCursor(maxChars)
+    fun invalidateComposingContextCache() {}
+    fun supportsAsyncComposing(): Boolean = false
+    fun currentComposingQuerySeq(): Long = 0L
+    fun beginComposingQuery(): Long = 0L
+    fun cancelComposingQuery() {}
+    fun cancelComposingJobOnly(expectedSeq: Long) {}
+    fun dispatchComposingQuery(
+        request: ComposingQueryRequest,
+        compute: (ComposingQueryRequest) -> ComposingQueryResult,
+        onResult: (ComposingQueryRequest, ComposingQueryResult) -> Unit
+    ) {
+        val result = compute(request)
+        onResult(request, result)
+    }
+    fun awaitComposingQuery(seq: Long): ComposingQueryResult? = null
     fun deleteSurroundingText(beforeLength: Int, afterLength: Int)
     fun sendSoftBackspace()
     fun commitDirectText(text: String, applySmartRules: Boolean = true)

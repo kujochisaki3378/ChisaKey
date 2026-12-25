@@ -12,7 +12,6 @@ import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
 import android.util.Log
@@ -29,11 +28,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import com.padkeyext.data.db.AppDatabase
-import com.padkeyext.data.db.SymbolUsageEntity
 import com.padkeyext.data.english.EnglishDictIndex
 import com.padkeyext.data.english.EnglishEngine
 import com.padkeyext.data.japanese.JapaneseDictIndex
-import com.padkeyext.data.pinyin.CloudPinyinClient
 import com.padkeyext.data.pinyin.ImeCandidate
 import com.padkeyext.data.pinyin.PinyinBigramIndex
 import com.padkeyext.data.pinyin.PinyinCollocationLm
@@ -59,7 +56,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -109,6 +105,8 @@ class PadKeyImeService : InputMethodService() {
 
     @Volatile
     internal var radicalDictLoading = false
+
+    internal lateinit var composingCoordinator: ImeComposingQueryCoordinator
 
     internal lateinit var session: ImeSessionController
 
@@ -161,7 +159,12 @@ class PadKeyImeService : InputMethodService() {
         hwRouter = ImeHardwareKeyboardRouter(this)
         softGesture = ImeSoftGestureEditController(this)
         inlineLexicon = ImeInlineLexiconController(this)
-        session = ImeSessionController(_uiState, createHostBridge())
+        composingCoordinator = ImeComposingQueryCoordinator(
+            scope = serviceScope,
+            computeDispatcher = Dispatchers.Default,
+            postToMain = { mainHandler.post(it) }
+        )
+        session = ImeSessionController(_uiState, createImeHostBridge())
 
         try {
             inputManager.registerInputDeviceListener(hwRouter.inputDeviceListener, mainHandler)
@@ -680,6 +683,20 @@ class PadKeyImeService : InputMethodService() {
         super.onFinishInput()
     }
 
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (::composingCoordinator.isInitialized) {
+            composingCoordinator.invalidateContextCache()
+        }
+    }
+
     override fun onUpdateCursorAnchorInfo(cursorAnchorInfo: CursorAnchorInfo?) {
         if (cursorAnchorInfo == null) return
         val hx = cursorAnchorInfo.insertionMarkerHorizontal
@@ -745,118 +762,6 @@ class PadKeyImeService : InputMethodService() {
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
         val handled = hwRouter.onKeyUp(keyCode, event)
         return handled ?: super.onKeyUp(keyCode, event)
-    }
-
-    private fun createHostBridge(): ImeHostBridge = object : ImeHostBridge {
-        override fun readTextBeforeCursor(maxChars: Int): CharSequence? =
-            this@PadKeyImeService.readContextBeforeCursor(maxChars)
-
-        override fun deleteSurroundingText(beforeLength: Int, afterLength: Int) {
-            currentInputConnection?.deleteSurroundingText(beforeLength, afterLength)
-        }
-
-        override fun sendSoftBackspace() = sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
-
-        override fun commitDirectText(text: String, applySmartRules: Boolean) =
-            softGesture.commitDirectText(text, applySmartRules)
-
-        override fun commitDirectSymbolOrPair(symbol: String) =
-            softGesture.commitDirectSymbolOrPair(symbol)
-
-        override fun markClipboardPasteUndoable(text: String) =
-            clipboard.markClipboardPasteUndoable(text)
-
-        override fun onEnglishAutoSpaceCommitted(uptimeMs: Long) {
-            softGesture.lastEnglishAutoSpaceAtMs = uptimeMs
-        }
-
-        override fun recordEnglishAutoCorrect(raw: String, committed: String, uptimeMs: Long) {
-            softGesture.lastEnglishAutoCorrectRaw = raw
-            softGesture.lastEnglishAutoCorrectCommitted = committed
-            softGesture.lastEnglishAutoCorrectAtMs = if (raw.isEmpty()) 0L else uptimeMs
-        }
-
-        override fun isLandscape(): Boolean = isCurrentlyLandscape()
-
-        override fun isEnglishPreferredEditor(): Boolean =
-            isEnglishPreferredField(currentInputEditorInfo)
-
-        override fun requestCursorTracking(enabled: Boolean) =
-            this@PadKeyImeService.requestCursorTracking(enabled)
-
-        override fun syncFloatingImeBar() = inlineLexicon.syncFloatingImeBar()
-
-        override fun onIdleSuggestionsReset() {
-            hwRouter.idleSuggestionNavigated = false
-        }
-
-        override fun refreshEnglishAutoCap() = this@PadKeyImeService.refreshEnglishAutoCap()
-
-        override fun ensureRadicalDictLoadedAsync(refreshComposing: Boolean, refreshSymbols: Boolean) =
-            this@PadKeyImeService.ensureRadicalDictLoadedAsync(refreshComposing, refreshSymbols)
-
-        override fun ensureJapaneseDictLoadedAsync(raw: String, cursorPos: Int) {
-            serviceScope.launch {
-                JapaneseDictIndex.ensureLoaded(applicationContext)
-                mainHandler.post {
-                    val latest = _uiState.value
-                    if (latest.inputLanguage == InputLanguage.JAPANESE && latest.composingRaw == raw) {
-                        updateComposing(latest.composingRaw, latest.composingCursor)
-                    }
-                }
-            }
-        }
-
-        override fun scheduleCloudQuery(lang: InputLanguage, raw: String, query: String) {
-            cloudJob = serviceScope.launch {
-                delay(130L)
-                val cloudWords = if (lang == InputLanguage.JAPANESE) {
-                    CloudPinyinClient.fetchJapaneseCandidates(query)
-                } else {
-                    CloudPinyinClient.fetchCandidates(query)
-                }
-                val topCloud = cloudWords.firstOrNull() ?: return@launch
-                mainHandler.post {
-                    val current = _uiState.value
-                    if (current.inputLanguage == lang &&
-                        current.composingRaw == raw &&
-                        current.candidates.none { it.text == topCloud }
-                    ) {
-                        val cloudCandidate = ImeCandidate(
-                            text = topCloud,
-                            annotation = "☁",
-                            consumedLength = raw.length,
-                            isCloud = true
-                        )
-                        val updated = ArrayList<ImeCandidate>(current.candidates.size + 1).apply {
-                            addAll(current.candidates)
-                            add(if (isNotEmpty()) 1 else 0, cloudCandidate)
-                        }
-                        _uiState.update { it.copy(candidates = updated) }
-                    }
-                }
-            }
-        }
-
-        override fun cancelCloudQuery() {
-            cloudJob?.cancel()
-        }
-
-        override fun recordChineseWordCommit(code: String, word: String) =
-            PinyinEngine.recordSelectionAsync(code, word, serviceScope, database)
-
-        override fun recordChineseBigramCommit(prev: String, next: String) =
-            PinyinBigramIndex.recordUserBigram(prev, next, serviceScope, database)
-
-        override fun recordEnglishWordCommit(word: String, prevEnglishWord: String) =
-            EnglishEngine.recordSelectionAsync(word, prevEnglishWord, serviceScope, database)
-
-        override fun recordSymbolUsage(symbol: String) = inlineLexicon.recordSymbolUsageAsync(symbol)
-
-        override fun symbolUsageSnapshot(): Map<String, SymbolUsageEntity> =
-            inlineLexicon.cachedSymbolUsage
-
-        override fun uptimeMs(): Long = SystemClock.uptimeMillis()
     }
 
     internal fun updateComposing(
@@ -956,6 +861,7 @@ class PadKeyImeService : InputMethodService() {
         session.resolveCanonicalPinyinCode(rawSegment, state, isFullComposing)
 
     internal fun moveCandidateSelection(delta: Int) {
+        session.ensureComposingQuerySettled()
         _uiState.update { state ->
             if (state.candidates.isEmpty()) return@update state
             val pages = CandidatePaginator.buildPages(state.candidates)
@@ -968,6 +874,7 @@ class PadKeyImeService : InputMethodService() {
     }
 
     internal fun changeCandidatePage(delta: Int) {
+        session.ensureComposingQuerySettled()
         _uiState.update { state ->
             if (state.candidates.isEmpty()) return@update state
             val pages = CandidatePaginator.buildPages(state.candidates)
@@ -1188,6 +1095,7 @@ class PadKeyImeService : InputMethodService() {
         hwRouter.destroy()
         softGesture.destroy()
         inlineLexicon.destroy()
+        composingCoordinator.destroy()
         lifecycleOwner.onDestroy()
         serviceScope.cancel()
         super.onDestroy()
