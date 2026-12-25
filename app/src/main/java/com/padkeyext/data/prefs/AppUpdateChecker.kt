@@ -7,7 +7,9 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
+import java.util.Locale
 
 data class AppReleaseInfo(
     val latestVersion: String,
@@ -36,7 +38,58 @@ object AppUpdateChecker {
     private const val MANIFEST_PATH = "docs/latest_version.json"
     private const val LATEST_RELEASE_API = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
     private const val FALLBACK_RELEASES_PAGE = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
+    private const val REPO_PATH_PREFIX = "/$REPO_OWNER/$REPO_NAME/"
     private const val MAX_RESPONSE_BYTES = 512 * 1024
+
+    private val TRUSTED_DIRECT_HOSTS: Set<String> = setOf("github.com")
+
+    private val TRUSTED_MIRROR_HOSTS: Set<String> = GithubMirrorRouter.RELEASE_MIRROR_PREFIXES
+        .mapNotNull { runCatching { URI(it).host?.lowercase(Locale.ROOT) }.getOrNull() }
+        .toSet()
+
+    internal fun isTrustedDirectGithubUrl(urlStr: String): Boolean {
+        val trimmed = urlStr.trim()
+        if (trimmed.isEmpty()) return false
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        if (uri.userInfo != null) return false
+        if (uri.port != -1 && uri.port != 443) return false
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+        if (host !in TRUSTED_DIRECT_HOSTS) return false
+        val rawPath = uri.rawPath ?: return false
+        if (!rawPath.startsWith(REPO_PATH_PREFIX, ignoreCase = true)) return false
+        val lowerPath = rawPath.lowercase(Locale.ROOT)
+        if (".." in lowerPath || "\\" in lowerPath || "%2e" in lowerPath || "%2f" in lowerPath || "%5c" in lowerPath) {
+            return false
+        }
+        return true
+    }
+
+    internal fun isTrustedMirrorUrl(urlStr: String): Boolean {
+        val trimmed = urlStr.trim()
+        if (trimmed.isEmpty()) return false
+        if (isTrustedDirectGithubUrl(trimmed)) return true
+        val customPrefix = GithubMirrorRouter.getCustomMirrorPrefix()
+        if (customPrefix.isNotEmpty() && trimmed.startsWith(customPrefix)) {
+            return isTrustedDirectGithubUrl(trimmed.removePrefix(customPrefix))
+        }
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        if (uri.userInfo != null) return false
+        if (uri.port != -1 && uri.port != 443) return false
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+        if (host !in TRUSTED_MIRROR_HOSTS) return false
+        val rawPath = uri.rawPath ?: return false
+        val embedded = rawPath.removePrefix("/").let { p ->
+            if (uri.rawQuery != null) "$p?${uri.rawQuery}" else p
+        }
+        return isTrustedDirectGithubUrl(embedded)
+    }
+
+    private fun isSafePathSegment(seg: String): Boolean {
+        if (seg.isEmpty() || ".." in seg) return false
+        return seg.none { it == '/' || it == '\\' || it == '?' || it == '#' || it == '@' || it == '%' || it.isWhitespace() }
+    }
 
     suspend fun checkLatestRelease(currentVersionName: String): Result<AppReleaseInfo> =
         withContext(Dispatchers.IO) {
@@ -93,18 +146,39 @@ object AppUpdateChecker {
         val tag = fields["tag"].orEmpty().trim().ifBlank { "v$rawVer" }
         val title = fields["title"].orEmpty().trim().ifBlank { "ChisaKey v$rawVer" }
         val notes = fields["notes"].orEmpty().trim().ifBlank { "前往 Release 页面查看详细更新日志。" }
-        val releaseUrl = fields["release_url"].orEmpty().trim()
-            .ifBlank { "https://github.com/$REPO_OWNER/$REPO_NAME/releases/tag/$tag" }
+        val rawReleaseUrl = fields["release_url"].orEmpty().trim()
+        if (rawReleaseUrl.isNotEmpty() && !isTrustedDirectGithubUrl(rawReleaseUrl)) {
+            throw IllegalArgumentException("更新清单中的 release_url 不在可信域名白名单内")
+        }
+        val releaseUrl = rawReleaseUrl.ifBlank {
+            if (!isSafePathSegment(tag)) {
+                throw IllegalArgumentException("更新清单中的 tag 包含非法路径字符")
+            }
+            "https://github.com/$REPO_OWNER/$REPO_NAME/releases/tag/$tag"
+        }
         val apkName = fields["apk_name"].orEmpty().trim()
-        val directApkUrl = fields["apk_url"].orEmpty().trim().ifBlank {
+        val rawApkUrl = fields["apk_url"].orEmpty().trim()
+        if (rawApkUrl.isNotEmpty() && !isTrustedDirectGithubUrl(rawApkUrl)) {
+            throw IllegalArgumentException("更新清单中的 apk_url 不在可信域名白名单内")
+        }
+        val directApkUrl = rawApkUrl.ifBlank {
             if (apkName.isNotEmpty()) {
+                if (!isSafePathSegment(tag) || !isSafePathSegment(apkName)) {
+                    throw IllegalArgumentException("更新清单中的 apk_name/tag 包含非法路径字符")
+                }
                 "https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/$tag/$apkName"
             } else {
                 releaseUrl
             }
         }
-        val mirrorApk = fields["mirror_apk_url"].orEmpty().trim()
-            .ifBlank { GithubMirrorRouter.primaryMirrorUrl(directApkUrl) }
+        if (!isTrustedDirectGithubUrl(releaseUrl) || !isTrustedDirectGithubUrl(directApkUrl)) {
+            throw IllegalArgumentException("更新清单中的下载或发布链接未通过可信域名校验")
+        }
+        val rawMirrorApk = fields["mirror_apk_url"].orEmpty().trim()
+        if (rawMirrorApk.isNotEmpty() && !isTrustedMirrorUrl(rawMirrorApk)) {
+            throw IllegalArgumentException("更新清单中的 mirror_apk_url 不在可信镜像域名白名单内")
+        }
+        val mirrorApk = rawMirrorApk.ifBlank { GithubMirrorRouter.primaryMirrorUrl(directApkUrl) }
         val backupMirrorApk = GithubMirrorRouter.backupMirrorUrl(directApkUrl)
 
         return AppReleaseInfo(
@@ -163,6 +237,43 @@ object AppUpdateChecker {
             return null
         }
 
+        fun skipJsonValue(): Boolean {
+            skipWs()
+            if (i >= n) return false
+            return when (json[i]) {
+                '"' -> readJsonString() != null
+                '{', '[' -> {
+                    val stack = ArrayList<Char>(8)
+                    while (i < n) {
+                        when (json[i]) {
+                            '"' -> if (readJsonString() == null) return false
+                            '{' -> {
+                                stack.add('}')
+                                i++
+                            }
+                            '[' -> {
+                                stack.add(']')
+                                i++
+                            }
+                            '}', ']' -> {
+                                if (stack.isEmpty() || stack[stack.lastIndex] != json[i]) return false
+                                stack.removeAt(stack.lastIndex)
+                                i++
+                                if (stack.isEmpty()) return true
+                            }
+                            else -> i++
+                        }
+                    }
+                    false
+                }
+                else -> {
+                    val start = i
+                    while (i < n && json[i] != ',' && json[i] != '}' && json[i] != ']' && !json[i].isWhitespace()) i++
+                    i > start
+                }
+            }
+        }
+
         skipWs()
         if (i >= n || json[i] != '{') return out
         i++
@@ -178,7 +289,7 @@ object AppUpdateChecker {
                 val value = readJsonString() ?: break
                 out[key] = value
             } else {
-                while (i < n && json[i] != ',' && json[i] != '}') i++
+                if (!skipJsonValue()) break
             }
             skipWs()
             if (i < n && json[i] == ',') i++
@@ -191,7 +302,12 @@ object AppUpdateChecker {
         val tagName = json.optString("tag_name").trim().removePrefix("v").removePrefix("V")
         if (tagName.isEmpty()) error("未读取到远程版本号")
 
-        val htmlUrl = json.optString("html_url").ifBlank { FALLBACK_RELEASES_PAGE }
+        val rawHtmlUrl = json.optString("html_url").trim()
+        val htmlUrl = if (rawHtmlUrl.isNotEmpty() && isTrustedDirectGithubUrl(rawHtmlUrl)) {
+            rawHtmlUrl
+        } else {
+            FALLBACK_RELEASES_PAGE
+        }
         val title = json.optString("name").ifBlank { "ChisaKey v$tagName" }
         val notes = json.optString("body").trim().ifBlank { "前往 GitHub Release 页面查看详细更新日志。" }
 
@@ -202,10 +318,13 @@ object AppUpdateChecker {
                 val a = assets.optJSONObject(i) ?: continue
                 val name = a.optString("name")
                 if (name.endsWith(".apk", ignoreCase = true)) {
-                    apkUrl = a.optString("browser_download_url")
+                    apkUrl = a.optString("browser_download_url").trim()
                     break
                 }
             }
+        }
+        if (apkUrl.isNotEmpty() && !isTrustedDirectGithubUrl(apkUrl)) {
+            throw IllegalArgumentException("GitHub Release API 返回的 apk_url 不在可信域名白名单内")
         }
         val effectiveApkUrl = apkUrl.ifBlank { htmlUrl }
         return AppReleaseInfo(

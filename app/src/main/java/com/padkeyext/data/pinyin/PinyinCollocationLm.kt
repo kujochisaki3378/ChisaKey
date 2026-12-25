@@ -313,12 +313,18 @@ object PinyinCollocationLm {
             val entryCount = buf.getInt(8)
             val arrayLength = buf.getInt(12)
             val segmentLength = buf.getInt(24)
+            val segmentCountLength = buf.getInt(32)
             val dataOff = buf.getInt(40)
-            if (entryCount <= 0 || arrayLength <= 0 || segmentLength <= 0 || (segmentLength and (segmentLength - 1)) != 0) {
-                return null
-            }
-            val expectedEnd = dataOff.toLong() + arrayLength.toLong() * 2L
-            return if (dataOff >= BF_HEADER_SIZE && expectedEnd <= len && expectedEnd <= Int.MAX_VALUE.toLong()) {
+            return if (
+                isValidBinaryFuseHeader(
+                    entryCount = entryCount,
+                    arrayLength = arrayLength,
+                    segmentLength = segmentLength,
+                    segmentCountLength = segmentCountLength,
+                    dataOff = dataOff,
+                    totalBytes = len
+                )
+            ) {
                 entryCount
             } else {
                 null
@@ -496,6 +502,24 @@ object PinyinCollocationLm {
         )
     }
 
+    private fun isValidBinaryFuseHeader(
+        entryCount: Int,
+        arrayLength: Int,
+        segmentLength: Int,
+        segmentCountLength: Int,
+        dataOff: Int,
+        totalBytes: Long
+    ): Boolean {
+        if (entryCount <= 0 || arrayLength <= 0) return false
+        if (segmentLength <= 0 || (segmentLength and (segmentLength - 1)) != 0) return false
+        if (segmentCountLength <= 0 || (segmentCountLength and (segmentLength - 1)) != 0) return false
+        val minArrayLen = segmentCountLength.toLong() + segmentLength.toLong() * 2L
+        if (minArrayLen > arrayLength.toLong()) return false
+        if (dataOff < BF_HEADER_SIZE) return false
+        val expectedEnd = dataOff.toLong() + arrayLength.toLong() * 2L
+        return expectedEnd <= totalBytes && expectedEnd <= Int.MAX_VALUE.toLong()
+    }
+
     private fun parseMappedBinaryFuse(rawBuf: ByteBuffer): MappedBinaryFuseLm? {
         val buf = rawBuf.duplicate().order(ByteOrder.LITTLE_ENDIAN)
         if (buf.capacity() < BF_HEADER_SIZE) return null
@@ -507,11 +531,18 @@ object PinyinCollocationLm {
         val segmentCountLength = buf.getInt(32)
         val maxWinLen = buf.getInt(36).coerceIn(4, 5)
         val dataOff = buf.getInt(40)
-        if (entryCount <= 0 || arrayLength <= 0 || segmentLength <= 0 || (segmentLength and (segmentLength - 1)) != 0) {
+        if (
+            !isValidBinaryFuseHeader(
+                entryCount = entryCount,
+                arrayLength = arrayLength,
+                segmentLength = segmentLength,
+                segmentCountLength = segmentCountLength,
+                dataOff = dataOff,
+                totalBytes = buf.capacity().toLong()
+            )
+        ) {
             return null
         }
-        val expectedEnd = dataOff.toLong() + arrayLength.toLong() * 2L
-        if (dataOff < BF_HEADER_SIZE || expectedEnd > buf.capacity().toLong()) return null
         val mins = DoubleArray(5)
         val spans = DoubleArray(5)
         for (s in 0 until 5) {

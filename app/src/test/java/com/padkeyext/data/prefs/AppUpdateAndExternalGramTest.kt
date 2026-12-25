@@ -1,0 +1,406 @@
+package com.padkeyext.data.prefs
+
+import com.padkeyext.data.pinyin.ExternalGramManager
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+class AppUpdateAndExternalGramTest {
+
+    @After
+    fun tearDown() {
+        GithubMirrorRouter.setCustomMirrorPrefixForTest("")
+    }
+
+    @Test
+    fun parseFlatJsonStringsSkipsNestedObjectsAndArraysWithoutTruncatingFollowingFields() {
+        val json = """
+            {
+              "meta": {
+                "channel": "stable",
+                "nested": {"note": "brace } and comma , inside string"},
+                "sizes": [1, 2, {"k": "v"}]
+              },
+              "highlights": ["item 1, with comma", "item 2 } with brace"],
+              "build_number": 23,
+              "prerelease": false,
+              "deprecated": null,
+              "version": "1.8.2",
+              "tag": "v1.8.2",
+              "title": "ChisaKey v1.8.2",
+              "notes": "line1\nline2",
+              "apk_url": "https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.2/ChisaKey-v1.8.2-release.apk",
+              "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.2"
+            }
+        """.trimIndent()
+
+        val parsed = AppUpdateChecker.parseFlatJsonStrings(json)
+        assertEquals("1.8.2", parsed["version"])
+        assertEquals("v1.8.2", parsed["tag"])
+        assertEquals("ChisaKey v1.8.2", parsed["title"])
+        assertEquals("line1\nline2", parsed["notes"])
+        assertEquals(
+            "https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.2/ChisaKey-v1.8.2-release.apk",
+            parsed["apk_url"]
+        )
+        assertEquals(
+            "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.2",
+            parsed["release_url"]
+        )
+
+        val info = AppUpdateChecker.parseStaticManifest(json, "1.8.1", "test")
+        assertTrue(info.hasUpdate)
+        assertEquals("1.8.2", info.latestVersion)
+    }
+
+    @Test
+    fun parseStaticManifestRejectsUntrustedDomainsInApkMirrorAndReleaseUrls() {
+        val evilCases = listOf(
+            "evil apk_url host" to """
+                {
+                  "version": "1.8.2",
+                  "tag": "v1.8.2",
+                  "apk_url": "https://evil.example.com/ChisaKey-v1.8.2.apk",
+                  "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.2"
+                }
+            """.trimIndent(),
+            "spoofed github subdomain apk_url" to """
+                {
+                  "version": "1.8.2",
+                  "tag": "v1.8.2",
+                  "apk_url": "https://github.com.evil.example/kujochisaki3378/ChisaKey/releases/download/v1.8.2/app.apk",
+                  "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.2"
+                }
+            """.trimIndent(),
+            "userinfo bypass apk_url" to """
+                {
+                  "version": "1.8.2",
+                  "tag": "v1.8.2",
+                  "apk_url": "https://github.com@evil.example/kujochisaki3378/ChisaKey/releases/download/v1.8.2/app.apk",
+                  "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.2"
+                }
+            """.trimIndent(),
+            "different github owner apk_url" to """
+                {
+                  "version": "1.8.2",
+                  "tag": "v1.8.2",
+                  "apk_url": "https://github.com/attacker/ChisaKey/releases/download/v1.8.2/evil.apk",
+                  "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.2"
+                }
+            """.trimIndent(),
+            "plaintext http apk_url" to """
+                {
+                  "version": "1.8.2",
+                  "tag": "v1.8.2",
+                  "apk_url": "http://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.2/app.apk",
+                  "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.2"
+                }
+            """.trimIndent(),
+            "evil mirror_apk_url" to """
+                {
+                  "version": "1.8.2",
+                  "tag": "v1.8.2",
+                  "apk_url": "https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.2/app.apk",
+                  "mirror_apk_url": "https://evil-mirror.example/https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.2/app.apk",
+                  "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.2"
+                }
+            """.trimIndent(),
+            "trusted mirror proxying attacker repo" to """
+                {
+                  "version": "1.8.2",
+                  "tag": "v1.8.2",
+                  "apk_url": "https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.2/app.apk",
+                  "mirror_apk_url": "https://gh-proxy.org/https://github.com/attacker/malware/releases/download/v1.8.2/evil.apk",
+                  "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.2"
+                }
+            """.trimIndent(),
+            "evil release_url" to """
+                {
+                  "version": "1.8.2",
+                  "tag": "v1.8.2",
+                  "apk_url": "https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.2/app.apk",
+                  "release_url": "https://evil.example.com/phishing"
+                }
+            """.trimIndent()
+        )
+
+        for ((label, payload) in evilCases) {
+            try {
+                AppUpdateChecker.parseStaticManifest(payload, "1.8.1", "compromised-mirror")
+                fail("Expected untrusted manifest to be rejected for case: $label")
+            } catch (_: IllegalArgumentException) {
+                // Expected
+            } catch (_: SecurityException) {
+                // Also acceptable
+            }
+        }
+    }
+
+    @Test
+    fun parseStaticManifestAcceptsTrustedMirrorAndCustomMirrorUrls() {
+        val trustedManifest = """
+            {
+              "version": "1.8.2",
+              "tag": "v1.8.2",
+              "apk_url": "https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.2/ChisaKey-v1.8.2-release.apk",
+              "mirror_apk_url": "https://edgeone.gh-proxy.org/https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.2/ChisaKey-v1.8.2-release.apk",
+              "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.2"
+            }
+        """.trimIndent()
+        val info = AppUpdateChecker.parseStaticManifest(trustedManifest, "1.8.1", "国内镜像 (EdgeOne)")
+        assertTrue(info.hasUpdate)
+        assertEquals(
+            "https://edgeone.gh-proxy.org/https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.2/ChisaKey-v1.8.2-release.apk",
+            info.mirrorApkDownloadUrl
+        )
+        assertFalse(info.apkDownloadUrl.isBlank())
+
+        // User-configured custom mirror prefix pointing to official repo is also accepted
+        GithubMirrorRouter.setCustomMirrorPrefixForTest("my-worker.example.com")
+        val customManifest = """
+            {
+              "version": "1.8.2",
+              "tag": "v1.8.2",
+              "apk_url": "https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.2/ChisaKey-v1.8.2-release.apk",
+              "mirror_apk_url": "https://my-worker.example.com/https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.2/ChisaKey-v1.8.2-release.apk",
+              "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.2"
+            }
+        """.trimIndent()
+        val customInfo = AppUpdateChecker.parseStaticManifest(customManifest, "1.8.1", "自定义镜像源")
+        assertTrue(customInfo.mirrorApkDownloadUrl.startsWith("https://my-worker.example.com/"))
+    }
+
+    @Test
+    fun externalGramCatalogCarriesValidBuiltInSha256AndVerifiesOptionalHash() {
+        val hex64 = Regex("^[0-9a-f]{64}$")
+        for (spec in ExternalGramManager.catalog) {
+            assertTrue(
+                "Catalog pack ${spec.id} must have a 64-hex built-in SHA-256, got '${spec.expectedSha256}'",
+                hex64.matches(spec.expectedSha256)
+            )
+        }
+
+        val tmp = File.createTempFile("ckbf_sha_", ".bin")
+        tmp.deleteOnExit()
+        tmp.writeBytes("ChisaKey-SHA256-Test-Payload".toByteArray(Charsets.UTF_8))
+        val actual = ExternalGramManager.computeFileSha256(tmp)
+        assertTrue(hex64.matches(actual))
+
+        // Blank expectedSha256 is optional (no-op)
+        ExternalGramManager.verifyOptionalSha256(tmp, "")
+        // Exact match (case-insensitive) passes
+        ExternalGramManager.verifyOptionalSha256(tmp, actual.uppercase())
+        // Mismatch throws IntegrityCheckException
+        try {
+            ExternalGramManager.verifyOptionalSha256(tmp, "0".repeat(64))
+            fail("Expected SHA-256 mismatch to throw IntegrityCheckException")
+        } catch (_: ExternalGramManager.IntegrityCheckException) {
+            // Expected
+        }
+    }
+
+    @Test
+    fun externalGramParseContentRangeHandlesValidAndMalformedHeaders() {
+        val ok = ExternalGramManager.parseContentRange("bytes 4096-8191/16384")
+        assertNotNull(ok)
+        assertEquals(4096L, ok!!.start)
+        assertEquals(8191L, ok.end)
+        assertEquals(16384L, ok.total)
+
+        val unknownTotal = ExternalGramManager.parseContentRange("bytes 0-1023/*")
+        assertNotNull(unknownTotal)
+        assertNull(unknownTotal!!.total)
+
+        assertNull(ExternalGramManager.parseContentRange(null))
+        assertNull(ExternalGramManager.parseContentRange(""))
+        assertNull(ExternalGramManager.parseContentRange("items 0-10/20"))
+        assertNull(ExternalGramManager.parseContentRange("bytes 100-50/200"))
+        assertNull(ExternalGramManager.parseContentRange("bytes 0-200/200"))
+    }
+
+    @Test
+    fun externalGramCrossMirrorResumeVerifiesOverlapAndPreventsMisSplicing() = runBlocking {
+        fun makeValidCkbfBytes(seedByte: Byte, size: Int = 16384): ByteArray {
+            val out = ByteArray(size) { i -> ((i * 31 + seedByte.toInt()) and 0xFF).toByte() }
+            val buf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+            buf.putInt(0, 0x46424B43) // "CKBF"
+            buf.putInt(4, 1) // version 1
+            buf.putInt(8, 10)
+            val arrayLen = (size - 96) / 2
+            buf.putInt(12, arrayLen)
+            buf.putInt(24, 4)
+            buf.putInt(28, arrayLen / 4 - 2)
+            buf.putInt(32, (arrayLen / 4 - 2) * 4)
+            buf.putInt(36, 4)
+            buf.putInt(40, 96)
+            return out
+        }
+
+        val goodPayload = makeValidCkbfBytes(seedByte = 1)
+        val stalePayload = makeValidCkbfBytes(seedByte = 99) // Different content, same size & CKBF header
+        val rangeRequests = AtomicInteger(0)
+        val fullRequests = AtomicInteger(0)
+
+        val running = AtomicBoolean(true)
+        val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val serverThread = Thread {
+            while (running.get()) {
+                val sock = try {
+                    server.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                try {
+                    sock.use { s ->
+                        val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.ISO_8859_1))
+                        reader.readLine() ?: return@use // request line
+                        var rangeHdr: String? = null
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                            if (line.startsWith("Range:", ignoreCase = true)) {
+                                rangeHdr = line.substringAfter(':').trim()
+                            }
+                        }
+                        val out = s.getOutputStream()
+                        if (rangeHdr != null && rangeHdr.startsWith("bytes=")) {
+                            rangeRequests.incrementAndGet()
+                            val start = rangeHdr.removePrefix("bytes=").substringBefore("-").toInt()
+                            val slice = goodPayload.copyOfRange(start, goodPayload.size)
+                            val headers = buildString {
+                                append("HTTP/1.1 206 Partial Content\r\n")
+                                append("Content-Type: application/octet-stream\r\n")
+                                append("ETag: \"good-v1\"\r\n")
+                                append("Content-Range: bytes $start-${goodPayload.size - 1}/${goodPayload.size}\r\n")
+                                append("Content-Length: ${slice.size}\r\n")
+                                append("Connection: close\r\n\r\n")
+                            }
+                            out.write(headers.toByteArray(Charsets.ISO_8859_1))
+                            out.write(slice)
+                        } else {
+                            fullRequests.incrementAndGet()
+                            val headers = buildString {
+                                append("HTTP/1.1 200 OK\r\n")
+                                append("Content-Type: application/octet-stream\r\n")
+                                append("ETag: \"good-v1\"\r\n")
+                                append("Content-Length: ${goodPayload.size}\r\n")
+                                append("Connection: close\r\n\r\n")
+                            }
+                            out.write(headers.toByteArray(Charsets.ISO_8859_1))
+                            out.write(goodPayload)
+                        }
+                        out.flush()
+                    }
+                } catch (_: Exception) {
+                    // ignore test teardown
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+        try {
+            val port = server.localPort
+            val mirrorAUrl = "http://127.0.0.1:$port/mirror-a/model.ckbf"
+            val mirrorBUrl = "http://127.0.0.1:$port/mirror-b/model.ckbf"
+
+            // Case 1: Matching cross-mirror partial resumes cleanly via 4KB overlap check (no full re-download)
+            val part1 = File.createTempFile("ckbf_part_ok_", ".part")
+            val meta1 = File.createTempFile("ckbf_meta_ok_", ".meta")
+            part1.deleteOnExit()
+            meta1.deleteOnExit()
+            part1.writeBytes(goodPayload.copyOfRange(0, 8192))
+            ExternalGramManager.writePartialMeta(
+                meta1,
+                ExternalGramManager.PartialDownloadMeta(
+                    packId = "ckbf_test",
+                    sourceUrl = mirrorAUrl,
+                    totalBytes = goodPayload.size.toLong(),
+                    etag = "\"good-v1\""
+                )
+            )
+            ExternalGramManager.downloadResumableToFile(
+                urlStr = mirrorBUrl,
+                dest = part1,
+                partMetaFile = meta1,
+                packId = "ckbf_test",
+                fallbackTotalBytes = goodPayload.size.toLong()
+            )
+            assertEquals("Expected 1 Range request for matching cross-mirror resume", 1, rangeRequests.get())
+            assertEquals("Expected 0 full re-downloads when overlap matched", 0, fullRequests.get())
+            assertArrayEquals("Resumed file must be byte-identical to source", goodPayload, part1.readBytes())
+
+            // Case 2: Divergent cross-mirror partial (same size & header, different bytes) MUST NOT splice;
+            // overlap check detects mismatch, wipes stale part, and cleanly fetches full file from mirror B.
+            rangeRequests.set(0)
+            fullRequests.set(0)
+            val part2 = File.createTempFile("ckbf_part_bad_", ".part")
+            val meta2 = File.createTempFile("ckbf_meta_bad_", ".meta")
+            part2.deleteOnExit()
+            meta2.deleteOnExit()
+            part2.writeBytes(stalePayload.copyOfRange(0, 8192))
+            ExternalGramManager.writePartialMeta(
+                meta2,
+                ExternalGramManager.PartialDownloadMeta(
+                    packId = "ckbf_test",
+                    sourceUrl = mirrorAUrl,
+                    totalBytes = stalePayload.size.toLong(),
+                    etag = "" // even without ETag, overlap window catches divergence!
+                )
+            )
+            ExternalGramManager.downloadResumableToFile(
+                urlStr = mirrorBUrl,
+                dest = part2,
+                partMetaFile = meta2,
+                packId = "ckbf_test",
+                fallbackTotalBytes = goodPayload.size.toLong()
+            )
+            assertEquals("Expected initial Range probe before detecting mismatch", 1, rangeRequests.get())
+            assertEquals("Expected automatic clean full retry after overlap mismatch", 1, fullRequests.get())
+            assertArrayEquals("Cleanly recovered file must match mirror B byte-for-byte", goodPayload, part2.readBytes())
+
+            // Case 3: Corrupted HTML error page saved as partial is wiped before sending Range
+            rangeRequests.set(0)
+            fullRequests.set(0)
+            val part3 = File.createTempFile("ckbf_part_html_", ".part")
+            val meta3 = File.createTempFile("ckbf_meta_html_", ".meta")
+            part3.deleteOnExit()
+            meta3.deleteOnExit()
+            part3.writeBytes("<html><body>502 Bad Gateway</body></html>".toByteArray(Charsets.UTF_8))
+            ExternalGramManager.writePartialMeta(
+                meta3,
+                ExternalGramManager.PartialDownloadMeta(packId = "ckbf_test", sourceUrl = mirrorAUrl)
+            )
+            ExternalGramManager.downloadResumableToFile(
+                urlStr = mirrorBUrl,
+                dest = part3,
+                partMetaFile = meta3,
+                packId = "ckbf_test",
+                fallbackTotalBytes = goodPayload.size.toLong()
+            )
+            assertEquals("HTML partial must be wiped before attempting Range", 0, rangeRequests.get())
+            assertEquals("Expected direct full download after wiping HTML partial", 1, fullRequests.get())
+            assertArrayEquals(goodPayload, part3.readBytes())
+        } finally {
+            running.set(false)
+            runCatching { server.close() }
+            serverThread.join(2000)
+        }
+    }
+}

@@ -131,4 +131,196 @@ class PinyinCollocationLmTest {
         assertTrue("Expected 安全 in top 3 for anqua, got ${anqua.take(8)}", idxSafe in 0..2)
         assertTrue("Expected 安全 before 安全部 for anqua, got ${anqua.take(8)}", idxDept < 0 || idxSafe < idxDept)
     }
+
+    @Test
+    fun prefixCacheInvalidatesWhenFuzzyDisabledPairsChanges() {
+        val dictFile = listOf(
+            File("src/main/assets/pinyin_dict.bin"),
+            File("app/src/main/assets/pinyin_dict.bin"),
+            File("../app/src/main/assets/pinyin_dict.bin")
+        ).first { it.isFile }
+        val bigramFile = listOf(
+            File("src/main/assets/pinyin_bigram.bin"),
+            File("app/src/main/assets/pinyin_bigram.bin"),
+            File("../app/src/main/assets/pinyin_bigram.bin")
+        ).first { it.isFile }
+        PinyinDictIndex.loadFromFileForTest(dictFile)
+        PinyinBigramIndex.loadFromFileForTest(bigramFile)
+
+        // Prefix: "danwei..." where fuzzy an_ang maps "dan" -> "dang" (党/当)
+        val prefix = "danweigongzuo"
+        val extended = "danweigongzuode"
+        val withAnAng = com.padkeyext.data.prefs.PadKeySettings(
+            fuzzyNasal = true,
+            fuzzyDisabledPairs = emptySet()
+        )
+        val withoutAnAng = com.padkeyext.data.prefs.PadKeySettings(
+            fuzzyNasal = true,
+            fuzzyDisabledPairs = setOf("an_ang")
+        )
+
+        // Cold decode with an_ang disabled
+        PinyinLatticeDecoder.invalidatePrefixCache()
+        val coldDisabled = PinyinLatticeDecoder.composeLatticeSentences(
+            extended, withoutAnAng, now = 1_760_000_000_000L
+        )
+
+        // Warm cache with an_ang enabled, then decode extended with an_ang disabled
+        PinyinLatticeDecoder.invalidatePrefixCache()
+        PinyinLatticeDecoder.composeLatticeSentences(
+            prefix, withAnAng, now = 1_760_000_000_000L
+        )
+        val warmAfterDisable = PinyinLatticeDecoder.composeLatticeSentences(
+            extended, withoutAnAng, now = 1_760_000_000_000L
+        )
+        assertEquals(
+            "Prefix cache must miss when fuzzyDisabledPairs changes",
+            0,
+            PinyinLatticeDecoder.lastReusedPrefixPositionsForTest
+        )
+        assertEquals(
+            "Prefix cache must not leak stale fuzzy edges when fuzzyDisabledPairs changes",
+            coldDisabled,
+            warmAfterDisable
+        )
+    }
+
+    @Test
+    fun prefixCacheReusesShuangpinApostrophePrefixesAndMatchesColdDecode() {
+        val dictFile = listOf(
+            File("src/main/assets/pinyin_dict.bin"),
+            File("app/src/main/assets/pinyin_dict.bin"),
+            File("../app/src/main/assets/pinyin_dict.bin")
+        ).first { it.isFile }
+        val bigramFile = listOf(
+            File("src/main/assets/pinyin_bigram.bin"),
+            File("app/src/main/assets/pinyin_bigram.bin"),
+            File("../app/src/main/assets/pinyin_bigram.bin")
+        ).first { it.isFile }
+        PinyinDictIndex.loadFromFileForTest(dictFile)
+        PinyinBigramIndex.loadFromFileForTest(bigramFile)
+
+        val settings = com.padkeyext.data.prefs.PadKeySettings()
+        val steps = listOf(
+            "kai'zhan'wang'luo",
+            "kai'zhan'wang'luo'yun'xing",
+            "kai'zhan'wang'luo'yun'xing'ren'gong",
+            "kai'zhan'wang'luo'yun'xing'ren'gong'zhi'neng"
+        )
+        val fullSample = steps.last()
+
+        PinyinLatticeDecoder.invalidatePrefixCache()
+        val cold = PinyinLatticeDecoder.composeLatticeSentences(
+            fullSample, settings, now = 1_760_000_000_000L
+        )
+
+        PinyinLatticeDecoder.invalidatePrefixCache()
+        for (step in steps) {
+            PinyinLatticeDecoder.composeLatticeSentences(
+                step, settings, now = 1_760_000_000_000L
+            )
+        }
+        val reusedOnFinalStep = PinyinLatticeDecoder.lastReusedPrefixPositionsForTest
+        assertTrue(
+            "Shuangpin apostrophe-delimited input must reuse prefix cache positions, got $reusedOnFinalStep",
+            reusedOnFinalStep > 0
+        )
+
+        // Compare warm decode on the final step directly against cold decode
+        PinyinLatticeDecoder.invalidatePrefixCache()
+        for (step in steps.dropLast(1)) {
+            PinyinLatticeDecoder.composeLatticeSentences(step, settings, now = 1_760_000_000_000L)
+        }
+        val warm = PinyinLatticeDecoder.composeLatticeSentences(
+            fullSample, settings, now = 1_760_000_000_000L
+        )
+        assertTrue(PinyinLatticeDecoder.lastReusedPrefixPositionsForTest > 0)
+        assertEquals("Warm Shuangpin prefix cache diverged from cold decode", cold, warm)
+
+        // Apostrophe boundary change at the start must never leak mismatched edges
+        val withSep = "xi'an'zhong'guo'ren'min'da'xue"
+        val withoutSep = "xian'zhong'guo'ren'min'da'xue"
+        PinyinLatticeDecoder.invalidatePrefixCache()
+        val coldNoSep = PinyinLatticeDecoder.composeLatticeSentences(
+            withoutSep, settings, now = 1_760_000_000_000L
+        )
+        PinyinLatticeDecoder.invalidatePrefixCache()
+        PinyinLatticeDecoder.composeLatticeSentences(withSep, settings, now = 1_760_000_000_000L)
+        val warmNoSep = PinyinLatticeDecoder.composeLatticeSentences(
+            withoutSep, settings, now = 1_760_000_000_000L
+        )
+        assertEquals(0, PinyinLatticeDecoder.lastReusedPrefixPositionsForTest)
+        assertEquals(coldNoSep, warmNoSep)
+    }
+
+    @Test
+    fun malformedCkbfHeadersAreRejectedBeforeLookupCanThrow() {
+        fun buildSyntheticCkbf(
+            entryCount: Int = 10,
+            arrayLength: Int = 16,
+            segmentLength: Int = 4,
+            segmentCount: Int = 2,
+            segmentCountLength: Int = 8,
+            dataOff: Int = 96,
+            payloadShorts: Int = arrayLength
+        ): File {
+            val f = File.createTempFile("ckbf_test_", ".ckbf")
+            f.deleteOnExit()
+            val totalSize = dataOff + payloadShorts * 2
+            val buf = java.nio.ByteBuffer.allocate(maxOf(96, totalSize)).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            buf.putInt(0, 0x46424B43) // "CKBF"
+            buf.putInt(4, 1) // version 1
+            buf.putInt(8, entryCount)
+            buf.putInt(12, arrayLength)
+            buf.putLong(16, 0x123456789ABCDEF0L)
+            buf.putInt(24, segmentLength)
+            buf.putInt(28, segmentCount)
+            buf.putInt(32, segmentCountLength)
+            buf.putInt(36, 4)
+            buf.putInt(40, dataOff)
+            f.writeBytes(buf.array())
+            return f
+        }
+
+        val malformedFiles = listOf(
+            "zero segmentCountLength" to buildSyntheticCkbf(
+                arrayLength = 16, segmentLength = 4, segmentCountLength = 0
+            ),
+            "negative segmentCountLength" to buildSyntheticCkbf(
+                arrayLength = 16, segmentLength = 4, segmentCountLength = -8
+            ),
+            "segmentCountLength + 2*segmentLength > arrayLength" to buildSyntheticCkbf(
+                arrayLength = 16, segmentLength = 4, segmentCountLength = 12
+            ),
+            "segmentCountLength not multiple of segmentLength (xor overflow)" to buildSyntheticCkbf(
+                arrayLength = 13, segmentLength = 4, segmentCountLength = 5
+            ),
+            "segmentLength*2 int overflow" to buildSyntheticCkbf(
+                arrayLength = 16, segmentLength = 1 shl 30, segmentCountLength = 1 shl 30
+            )
+        )
+
+        try {
+            for ((label, badFile) in malformedFiles) {
+                org.junit.Assert.assertNull(
+                    "validateExternalLmFile must reject malformed CKBF ($label)",
+                    PinyinCollocationLm.validateExternalLmFile(badFile)
+                )
+                org.junit.Assert.assertFalse(
+                    "loadExternalGram must reject malformed CKBF ($label)",
+                    PinyinCollocationLm.loadExternalGram(badFile)
+                )
+            }
+
+            // Positive control: valid synthetic CKBF mounts and looks up safely
+            val validFile = buildSyntheticCkbf(
+                entryCount = 10, arrayLength = 16, segmentLength = 4, segmentCount = 2, segmentCountLength = 8
+            )
+            assertEquals(10, PinyinCollocationLm.validateExternalLmFile(validFile))
+            assertTrue(PinyinCollocationLm.loadExternalGram(validFile))
+            assertEquals(0.0, PinyinCollocationLm.lookupScore("测试词组"), 1e-9)
+        } finally {
+            PinyinCollocationLm.clearExternalGram()
+        }
+    }
 }

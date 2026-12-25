@@ -11,11 +11,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
+import java.util.Locale
 
 data class ExternalLmPackSpec(
     val id: String,
@@ -25,7 +29,8 @@ data class ExternalLmPackSpec(
     val fileName: String,
     val url: String,
     val approxBytes: Long,
-    val minFreeSpaceBytes: Long
+    val minFreeSpaceBytes: Long,
+    val expectedSha256: String = ""
 )
 
 data class ExternalGramState(
@@ -68,6 +73,25 @@ object ExternalGramManager {
     private const val META_FILE_NAME = "external.meta"
     private const val MIN_IMPORT_BUFFER_BYTES = 32L * 1024L * 1024L
     private const val MAX_LM_FILE_BYTES = 1_500L * 1024L * 1024L
+    private const val RESUME_OVERLAP_BYTES = 4096L
+    private val CONTENT_RANGE_REGEX = Regex("""^bytes\s+(\d+)-(\d+)/(\d+|\*)$""", RegexOption.IGNORE_CASE)
+
+    internal class IntegrityCheckException(message: String) : IOException(message)
+
+    private class PartialMismatchException(message: String) : IOException(message)
+
+    internal data class ContentRangeSpec(
+        val start: Long,
+        val end: Long,
+        val total: Long?
+    )
+
+    internal data class PartialDownloadMeta(
+        val packId: String,
+        val sourceUrl: String = "",
+        val totalBytes: Long = 0L,
+        val etag: String = ""
+    )
 
     private const val RELEASE_BASE =
         "https://github.com/kujochisaki3378/ChisaKey/releases/download/models-v1"
@@ -81,7 +105,8 @@ object ExternalGramManager {
             fileName = "chisakey-lm-wanxiang-60m.ckbf",
             url = "$RELEASE_BASE/chisakey-lm-wanxiang-60m.ckbf",
             approxBytes = 62_783_584L,
-            minFreeSpaceBytes = 96L * 1024L * 1024L
+            minFreeSpaceBytes = 96L * 1024L * 1024L,
+            expectedSha256 = "be212c7549cdf122805817d1a738da1387d35519df2ed01c556b220c9518d2e7"
         ),
         ExternalLmPackSpec(
             id = "ckbf_full",
@@ -91,7 +116,8 @@ object ExternalGramManager {
             fileName = "chisakey-lm-wanxiang-full.ckbf",
             url = "$RELEASE_BASE/chisakey-lm-wanxiang-full.ckbf",
             approxBytes = 136_314_976L,
-            minFreeSpaceBytes = 180L * 1024L * 1024L
+            minFreeSpaceBytes = 180L * 1024L * 1024L,
+            expectedSha256 = "9b167bcce382228aa154edb12989dc2122cb0e8f5e6baee4373c2e9afc886384"
         )
     )
 
@@ -130,13 +156,114 @@ object ExternalGramManager {
         file.writeText("$cleanName\t$enabled\t$cleanPack", Charsets.UTF_8)
     }
 
+    internal fun readPartialMeta(file: File): PartialDownloadMeta {
+        if (!file.isFile) return PartialDownloadMeta(packId = "")
+        return runCatching {
+            val parts = file.readText(Charsets.UTF_8).trim().split('\t')
+            val packId = parts.getOrNull(0).orEmpty().trim()
+            val sourceUrl = parts.getOrNull(1).orEmpty().trim()
+            val totalBytes = parts.getOrNull(2)?.trim()?.toLongOrNull() ?: 0L
+            val etag = parts.getOrNull(3).orEmpty().trim()
+            PartialDownloadMeta(packId, sourceUrl, totalBytes.coerceAtLeast(0L), etag)
+        }.getOrDefault(PartialDownloadMeta(packId = ""))
+    }
+
+    internal fun writePartialMeta(file: File, meta: PartialDownloadMeta) {
+        fun clean(s: String): String = s.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ').trim()
+        file.parentFile?.mkdirs()
+        file.writeText(
+            "${clean(meta.packId)}\t${clean(meta.sourceUrl)}\t${meta.totalBytes.coerceAtLeast(0L)}\t${clean(meta.etag)}",
+            Charsets.UTF_8
+        )
+    }
+
+    internal fun parseContentRange(header: String?): ContentRangeSpec? {
+        val raw = header?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        val m = CONTENT_RANGE_REGEX.matchEntire(raw) ?: return null
+        val start = m.groupValues[1].toLongOrNull() ?: return null
+        val end = m.groupValues[2].toLongOrNull() ?: return null
+        if (start < 0L || end < start) return null
+        val totalToken = m.groupValues[3]
+        val total = if (totalToken == "*") {
+            null
+        } else {
+            val t = totalToken.toLongOrNull() ?: return null
+            if (t <= end) return null
+            t
+        }
+        return ContentRangeSpec(start = start, end = end, total = total)
+    }
+
+    internal fun hasValidCkbfOrGramPrefix(file: File): Boolean {
+        if (!file.isFile) return true
+        val len = file.length()
+        if (len < 8L) return true
+        val head = ByteArray(minOf(len, 17L).toInt())
+        val read = runCatching {
+            FileInputStream(file).use { fis ->
+                var off = 0
+                while (off < head.size) {
+                    val r = fis.read(head, off, head.size - off)
+                    if (r < 0) break
+                    off += r
+                }
+                off
+            }
+        }.getOrDefault(0)
+        if (read < 8) return true
+        // CKBF v1 magic ("CKBF" + LE int 1)
+        if (head[0] == 'C'.code.toByte() &&
+            head[1] == 'K'.code.toByte() &&
+            head[2] == 'B'.code.toByte() &&
+            head[3] == 'F'.code.toByte() &&
+            head[4] == 1.toByte() &&
+            head[5] == 0.toByte() &&
+            head[6] == 0.toByte() &&
+            head[7] == 0.toByte()
+        ) {
+            return true
+        }
+        // Rime::Grammar/1.0 prefix
+        val gramMagic = "Rime::Grammar/1.0"
+        val checkLen = minOf(read, gramMagic.length)
+        for (i in 0 until checkLen) {
+            if ((head[i].toInt() and 0xFF) != gramMagic[i].code) return false
+        }
+        return true
+    }
+
+    internal fun computeFileSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(64 * 1024)
+        FileInputStream(file).use { fis ->
+            while (true) {
+                val read = fis.read(buf)
+                if (read < 0) break
+                if (read > 0) digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
+    }
+
+    internal fun verifyOptionalSha256(file: File, expectedSha256: String) {
+        val normalizedExpected = expectedSha256.trim().lowercase(Locale.ROOT)
+        if (normalizedExpected.isEmpty()) return
+        val actual = computeFileSha256(file)
+        if (actual != normalizedExpected) {
+            throw IntegrityCheckException(
+                "模型文件 SHA-256 校验失败（预期 ${normalizedExpected.take(12)}，实际 ${actual.take(12)}）"
+            )
+        }
+    }
+
     private fun readPartialInfo(context: Context): Pair<String, Long> {
         val pFile = partFile(context)
         val pmFile = partMetaFile(context)
         if (!pFile.isFile || !pmFile.isFile) return "" to 0L
         val len = pFile.length()
         if (len <= 0L) return "" to 0L
-        val packId = runCatching { pmFile.readText(Charsets.UTF_8).trim() }.getOrDefault("")
+        val packId = readPartialMeta(pmFile).packId
         return if (packId.isNotEmpty()) packId to len else "" to 0L
     }
 
@@ -314,11 +441,11 @@ object ExternalGramManager {
             val pFile = partFile(context)
             val pmFile = partMetaFile(context)
 
-            // Keep resumable progress only if the partial file belongs to the same pack
-            val prevPackId = if (pmFile.isFile) runCatching { pmFile.readText(Charsets.UTF_8).trim() }.getOrDefault("") else ""
-            if (prevPackId != spec.id) {
+            // Keep resumable progress only if the partial file belongs to the same pack and has a valid prefix
+            val prevMeta = readPartialMeta(pmFile)
+            if (prevMeta.packId != spec.id || (pFile.isFile && !hasValidCkbfOrGramPrefix(pFile))) {
                 pFile.delete()
-                pmFile.writeText(spec.id, Charsets.UTF_8)
+                writePartialMeta(pmFile, PartialDownloadMeta(packId = spec.id))
             }
             val existingBytes = if (pFile.isFile) pFile.length() else 0L
             val neededFree = (spec.minFreeSpaceBytes - existingBytes).coerceAtLeast(32L * 1024L * 1024L)
@@ -348,8 +475,23 @@ object ExternalGramManager {
                         statusMessage = "正在连接 $sourceLabel..."
                     )
                     val attempt = runCatching {
-                        downloadResumableToFile(urlStr, pFile, spec.approxBytes)
-                        installValidatedTmp(context, pFile, spec.fileName, packId = spec.id)
+                        downloadResumableToFile(
+                            urlStr = urlStr,
+                            dest = pFile,
+                            partMetaFile = pmFile,
+                            packId = spec.id,
+                            fallbackTotalBytes = spec.approxBytes
+                        )
+                        if (spec.expectedSha256.isNotBlank()) {
+                            _state.value = _state.value.copy(statusMessage = "正在校验模型 SHA-256 完整性...")
+                        }
+                        installValidatedTmp(
+                            context = context,
+                            tmp = pFile,
+                            displayName = spec.fileName,
+                            packId = spec.id,
+                            expectedSha256 = spec.expectedSha256
+                        )
                         pmFile.delete()
                     }
                     if (attempt.isSuccess) {
@@ -366,9 +508,10 @@ object ExternalGramManager {
                         restoreIdleWithMessage(context, msg)
                         throw err
                     }
-                    // If validation failed on a completed file, wipe corrupted part so next mirror starts fresh
-                    if (pFile.isFile && pFile.length() >= spec.approxBytes) {
+                    // If integrity/header validation failed (or completed file is corrupted), wipe part so next mirror starts fresh
+                    if (err is IntegrityCheckException || (pFile.isFile && pFile.length() >= spec.approxBytes)) {
                         pFile.delete()
+                        pmFile.delete()
                     }
                     lastError = err
                 }
@@ -389,8 +532,64 @@ object ExternalGramManager {
             }
         }
 
-    private suspend fun downloadResumableToFile(urlStr: String, dest: File, fallbackTotalBytes: Long) {
-        val existingLen = if (dest.isFile) dest.length() else 0L
+    internal suspend fun downloadResumableToFile(
+        urlStr: String,
+        dest: File,
+        partMetaFile: File,
+        packId: String,
+        fallbackTotalBytes: Long
+    ) {
+        try {
+            downloadResumableOnce(
+                urlStr = urlStr,
+                dest = dest,
+                partMetaFile = partMetaFile,
+                packId = packId,
+                fallbackTotalBytes = fallbackTotalBytes,
+                allowResume = true
+            )
+        } catch (mismatch: PartialMismatchException) {
+            Log.w(TAG, "Resetting mismatched partial before fresh retry from $urlStr: ${mismatch.message}")
+            dest.delete()
+            partMetaFile.delete()
+            downloadResumableOnce(
+                urlStr = urlStr,
+                dest = dest,
+                partMetaFile = partMetaFile,
+                packId = packId,
+                fallbackTotalBytes = fallbackTotalBytes,
+                allowResume = false
+            )
+        }
+    }
+
+    private suspend fun downloadResumableOnce(
+        urlStr: String,
+        dest: File,
+        partMetaFile: File,
+        packId: String,
+        fallbackTotalBytes: Long,
+        allowResume: Boolean
+    ) {
+        var partMeta = readPartialMeta(partMetaFile)
+        var existingLen = if (allowResume && dest.isFile) dest.length() else 0L
+        if (existingLen > 0L && (
+                (partMeta.packId.isNotEmpty() && partMeta.packId != packId) ||
+                    !hasValidCkbfOrGramPrefix(dest) ||
+                    (partMeta.totalBytes > 0L && existingLen > partMeta.totalBytes) ||
+                    existingLen > MAX_LM_FILE_BYTES
+                )
+        ) {
+            dest.delete()
+            partMetaFile.delete()
+            existingLen = 0L
+            partMeta = PartialDownloadMeta(packId = packId)
+        }
+
+        val isCrossMirror = existingLen > 0L && partMeta.sourceUrl.isNotEmpty() && partMeta.sourceUrl != urlStr
+        val overlapBytes = if (existingLen > 0L) minOf(RESUME_OVERLAP_BYTES, existingLen) else 0L
+        val rangeStart = existingLen - overlapBytes
+
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 8_000
@@ -398,21 +597,78 @@ object ExternalGramManager {
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", "ChisaKey-IME/1.8")
             if (existingLen > 0L) {
-                setRequestProperty("Range", "bytes=$existingLen-")
+                setRequestProperty("Range", "bytes=$rangeStart-")
+                if (!isCrossMirror && partMeta.etag.isNotEmpty()) {
+                    setRequestProperty("If-Range", partMeta.etag)
+                }
             }
         }
         try {
             val code = conn.responseCode
+            val contentType = conn.contentType.orEmpty().lowercase(Locale.ROOT)
+            if (contentType.contains("text/html")) {
+                throw IOException("镜像返回 HTML 页面而非模型文件")
+            }
+            val respEtag = conn.getHeaderField("ETag")?.trim().orEmpty()
             when {
                 code == HttpURLConnection.HTTP_PARTIAL && existingLen > 0L -> {
-                    val remaining = conn.contentLengthLong.takeIf { it > 0L } ?: (fallbackTotalBytes - existingLen).coerceAtLeast(0L)
-                    val total = maxOf(existingLen + remaining, fallbackTotalBytes)
+                    val cr = parseContentRange(conn.getHeaderField("Content-Range"))
+                        ?: throw PartialMismatchException("HTTP 206 缺少有效 Content-Range 响应头")
+                    if (cr.start != rangeStart) {
+                        throw PartialMismatchException("Content-Range 起始偏移不匹配（${cr.start} != $rangeStart）")
+                    }
+                    if (cr.total != null && partMeta.totalBytes > 0L && cr.total != partMeta.totalBytes) {
+                        throw PartialMismatchException("跨镜像文件总大小不一致（${cr.total} != ${partMeta.totalBytes}）")
+                    }
+                    val bothStrongEtags = partMeta.etag.isNotEmpty() && respEtag.isNotEmpty() &&
+                        !partMeta.etag.startsWith("W/") && !respEtag.startsWith("W/")
+                    if (bothStrongEtags && partMeta.etag != respEtag) {
+                        throw PartialMismatchException("跨镜像 ETag 不一致（$respEtag != ${partMeta.etag}）")
+                    }
+                    val remaining = conn.contentLengthLong.takeIf { it > 0L }
+                        ?: ((cr.end - cr.start + 1L).coerceAtLeast(0L))
+                    val resolvedTotal = cr.total
+                        ?: maxOf(rangeStart + remaining, fallbackTotalBytes)
                     conn.inputStream.use { input ->
-                        copyStreamWithProgress(input, dest, append = true, startBytes = existingLen, expectedTotalBytes = total)
+                        if (overlapBytes > 0L) {
+                            val overlapLen = overlapBytes.toInt()
+                            val incomingOverlap = readExactBytes(input, overlapLen)
+                                ?: throw PartialMismatchException("续传重叠校验窗口提前结束")
+                            val existingOverlap = readFileSlice(dest, rangeStart, overlapLen)
+                            if (!incomingOverlap.contentEquals(existingOverlap)) {
+                                throw PartialMismatchException("跨镜像续传校验窗口字节不一致，已阻止错拼")
+                            }
+                        }
+                        writePartialMeta(
+                            partMetaFile,
+                            PartialDownloadMeta(
+                                packId = packId,
+                                sourceUrl = urlStr,
+                                totalBytes = resolvedTotal,
+                                etag = respEtag.ifEmpty { partMeta.etag }
+                            )
+                        )
+                        copyStreamWithProgress(
+                            input = input,
+                            dest = dest,
+                            append = true,
+                            startBytes = existingLen,
+                            expectedTotalBytes = maxOf(resolvedTotal, fallbackTotalBytes)
+                        )
                     }
                 }
                 code in 200..299 -> {
-                    val total = conn.contentLengthLong.takeIf { it > 0L } ?: fallbackTotalBytes
+                    val contentLen = conn.contentLengthLong.takeIf { it > 0L } ?: 0L
+                    val total = if (contentLen > 0L) contentLen else fallbackTotalBytes
+                    writePartialMeta(
+                        partMetaFile,
+                        PartialDownloadMeta(
+                            packId = packId,
+                            sourceUrl = urlStr,
+                            totalBytes = contentLen,
+                            etag = respEtag
+                        )
+                    )
                     conn.inputStream.use { input ->
                         copyStreamWithProgress(input, dest, append = false, startBytes = 0L, expectedTotalBytes = total)
                     }
@@ -421,6 +677,7 @@ object ExternalGramManager {
                     // Range not satisfiable -> either already complete or stale partial; let validator check or reset
                     if (PinyinCollocationLm.validateExternalLmFile(dest) == null) {
                         dest.delete()
+                        partMetaFile.delete()
                         throw IOException("HTTP 416，已重置断点请重试")
                     }
                 }
@@ -429,6 +686,27 @@ object ExternalGramManager {
         } finally {
             conn.disconnect()
         }
+    }
+
+    private suspend fun readExactBytes(input: InputStream, count: Int): ByteArray? {
+        val out = ByteArray(count)
+        var offset = 0
+        while (offset < count) {
+            currentCoroutineContext().ensureActive()
+            val read = input.read(out, offset, count - offset)
+            if (read < 0) return null
+            offset += read
+        }
+        return out
+    }
+
+    private fun readFileSlice(file: File, offset: Long, count: Int): ByteArray {
+        val out = ByteArray(count)
+        RandomAccessFile(file, "r").use { raf ->
+            raf.seek(offset)
+            raf.readFully(out)
+        }
+        return out
     }
 
     private suspend fun copyStreamWithProgress(
@@ -469,9 +747,16 @@ object ExternalGramManager {
         )
     }
 
-    private fun installValidatedTmp(context: Context, tmp: File, displayName: String, packId: String) {
+    private fun installValidatedTmp(
+        context: Context,
+        tmp: File,
+        displayName: String,
+        packId: String,
+        expectedSha256: String = ""
+    ) {
         val count = PinyinCollocationLm.validateExternalLmFile(tmp)
-            ?: throw IOException("不是有效的 .ckbf 或 Rime .gram 模型文件，或下载不完整")
+            ?: throw IntegrityCheckException("不是有效的 .ckbf 或 Rime .gram 模型文件，或下载不完整")
+        verifyOptionalSha256(tmp, expectedSha256)
         synchronized(lock) {
             PinyinCollocationLm.clearExternalGram()
             val out = lmFile(context)

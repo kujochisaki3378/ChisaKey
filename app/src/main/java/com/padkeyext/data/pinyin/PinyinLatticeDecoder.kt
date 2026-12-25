@@ -18,9 +18,11 @@ internal object PinyinLatticeDecoder {
     private data class PrefixCacheKey(
         val version: Long,
         val allowPhraseCalibration: Boolean,
+        val hasApostrophe: Boolean,
         val fuzzyRetroflex: Boolean,
         val fuzzyNasal: Boolean,
         val fuzzyInitialNLFR: Boolean,
+        val fuzzyDisabledPairs: Set<String>,
         val hidePersonNameCandidates: Boolean,
         val customPersonNameSet: Set<String>,
         val hasLm: Boolean,
@@ -29,9 +31,11 @@ internal object PinyinLatticeDecoder {
 
     private class PrefixCacheEntry(
         val cleanInput: String,
+        val hardBoundaries: BooleanArray,
         val key: PrefixCacheKey,
         val isCleanLongFull: Boolean,
-        val wordEdgesFrom: Array<List<SpanWordCand>>
+        val wordEdgesFrom: Array<List<SpanWordCand>>,
+        val maxPathEndFrom: IntArray
     )
 
     private val prefixCacheLock = Any()
@@ -39,11 +43,29 @@ internal object PinyinLatticeDecoder {
     @Volatile
     private var cachedPrefix: PrefixCacheEntry? = null
 
+    @Volatile
+    internal var lastReusedPrefixPositionsForTest: Int = 0
+
     internal fun invalidatePrefixCache() {
         PinyinLexiconEpoch.bump()
         synchronized(prefixCacheLock) {
             cachedPrefix = null
+            lastReusedPrefixPositionsForTest = 0
         }
+    }
+
+    private fun commonBoundaryPrefixLength(
+        prevClean: String,
+        prevHard: BooleanArray,
+        curClean: String,
+        curHard: BooleanArray
+    ): Int {
+        val limit = minOf(prevClean.length, curClean.length)
+        var k = 0
+        while (k < limit && prevClean[k] == curClean[k] && prevHard[k] == curHard[k]) {
+            k++
+        }
+        return k
     }
 
     private fun isCarvingValidSyllable(
@@ -158,29 +180,37 @@ internal object PinyinLatticeDecoder {
         val isCleanLongFull = n >= 16 && !hasApostrophe &&
             primaryInvalidCount == 0
         val hasIncompleteTrailingPrefix = PinyinDisplayFormatter.isTrailingIncompletePrefix(primarySeg)
-        val cacheKey = if (!hasApostrophe) {
-            PrefixCacheKey(
-                version = PinyinLexiconEpoch.current(),
-                allowPhraseCalibration = allowPhraseCalibration,
-                fuzzyRetroflex = settings.fuzzyRetroflex,
-                fuzzyNasal = settings.fuzzyNasal,
-                fuzzyInitialNLFR = settings.fuzzyInitialNLFR,
-                hidePersonNameCandidates = settings.hidePersonNameCandidates,
-                customPersonNameSet = customPersonNameSet,
-                hasLm = hasLm,
-                hasBigram = hasBigram
-            )
-        } else {
-            null
-        }
-        val prevSnapshot = if (cacheKey != null) cachedPrefix else null
-        val canReusePrefix = prevSnapshot != null &&
+        val cacheKey = PrefixCacheKey(
+            version = PinyinLexiconEpoch.current(),
+            allowPhraseCalibration = allowPhraseCalibration,
+            hasApostrophe = hasApostrophe,
+            fuzzyRetroflex = settings.fuzzyRetroflex,
+            fuzzyNasal = settings.fuzzyNasal,
+            fuzzyInitialNLFR = settings.fuzzyInitialNLFR,
+            fuzzyDisabledPairs = settings.fuzzyDisabledPairs,
+            hidePersonNameCandidates = settings.hidePersonNameCandidates,
+            customPersonNameSet = customPersonNameSet,
+            hasLm = hasLm,
+            hasBigram = hasBigram
+        )
+        val prevSnapshot = cachedPrefix
+        val matchedPrefixLen = if (
+            prevSnapshot != null &&
             prevSnapshot.key == cacheKey &&
             prevSnapshot.isCleanLongFull == isCleanLongFull &&
-            prevSnapshot.cleanInput.length >= 8 &&
-            n > prevSnapshot.cleanInput.length &&
-            lattice.cleanInput.startsWith(prevSnapshot.cleanInput)
-        val safePrefixEnd = if (canReusePrefix) prevSnapshot!!.cleanInput.length - 6 else 0
+            prevSnapshot.cleanInput.length >= 8
+        ) {
+            commonBoundaryPrefixLength(
+                prevSnapshot.cleanInput,
+                prevSnapshot.hardBoundaries,
+                lattice.cleanInput,
+                lattice.hardBoundaries
+            )
+        } else {
+            0
+        }
+        val safePrefixEnd = if (matchedPrefixLen >= 8) matchedPrefixLen - 6 else 0
+        val canReusePrefix = safePrefixEnd > 0
 
         // Custom person names are ALWAYS preserved inside multi-word sentence DAGs even when the filter is ON.
         fun isFilteredName(word: String, weight: Int): Boolean =
@@ -246,13 +276,14 @@ internal object PinyinLatticeDecoder {
             lattice.edgesFrom[pos].any { it.isInitialAbbr && it.end == pos + 1 && isCarvingValidSyllable(lattice.cleanInput, it, lattice.hardBoundaries) }
         }
 
+        val maxPathEndFrom = IntArray(n)
+        var reusedPositions = 0
         for (i in 0 until n) {
-            if (canReusePrefix && i < safePrefixEnd) {
-                val cachedEdges = prevSnapshot!!.wordEdgesFrom[i]
-                if (cachedEdges.all { it.end < safePrefixEnd }) {
-                    wordEdgesFrom[i] = cachedEdges
-                    continue
-                }
+            if (canReusePrefix && i < safePrefixEnd && prevSnapshot!!.maxPathEndFrom[i] < safePrefixEnd) {
+                wordEdgesFrom[i] = prevSnapshot.wordEdgesFrom[i]
+                maxPathEndFrom[i] = prevSnapshot.maxPathEndFrom[i]
+                reusedPositions++
+                continue
             }
             fullPathBuffer.clear()
             mixedPathBuffer.clear()
@@ -262,7 +293,10 @@ internal object PinyinLatticeDecoder {
                 dfsAcc.clear()
                 collectMixedPaths(i, 0, dfsAcc, 0, hasNonFull = false)
             }
-            if (fullPathBuffer.isEmpty() && mixedPathBuffer.isEmpty()) continue
+            if (fullPathBuffer.isEmpty() && mixedPathBuffer.isEmpty()) {
+                maxPathEndFrom[i] = i
+                continue
+            }
 
             perEndBest.clear()
             val perEndFuzzySingle = HashMap<Int, HashSet<String>>(4)
@@ -438,8 +472,18 @@ internal object PinyinLatticeDecoder {
                 }
             }
 
-            for (path in fullPathBuffer) processSpanPath(path)
-            for (path in mixedPathBuffer) processSpanPath(path)
+            var maxPathEnd = i
+            for (path in fullPathBuffer) {
+                val end = path.last().end
+                if (end > maxPathEnd) maxPathEnd = end
+                processSpanPath(path)
+            }
+            for (path in mixedPathBuffer) {
+                val end = path.last().end
+                if (end > maxPathEnd) maxPathEnd = end
+                processSpanPath(path)
+            }
+            maxPathEndFrom[i] = maxPathEnd
 
             if (perEndBest.isNotEmpty()) {
                 val cands = ArrayList<SpanWordCand>(perEndBest.size * 3)
@@ -466,13 +510,16 @@ internal object PinyinLatticeDecoder {
             }
         }
 
-        if (cacheKey != null && n >= 8) {
+        lastReusedPrefixPositionsForTest = reusedPositions
+        if (n >= 8) {
             synchronized(prefixCacheLock) {
                 cachedPrefix = PrefixCacheEntry(
                     cleanInput = lattice.cleanInput,
+                    hardBoundaries = lattice.hardBoundaries,
                     key = cacheKey,
                     isCleanLongFull = isCleanLongFull,
-                    wordEdgesFrom = wordEdgesFrom
+                    wordEdgesFrom = wordEdgesFrom,
+                    maxPathEndFrom = maxPathEndFrom
                 )
             }
         }

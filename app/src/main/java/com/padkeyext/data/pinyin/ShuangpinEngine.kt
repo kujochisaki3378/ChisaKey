@@ -98,12 +98,14 @@ object ShuangpinEngine {
     )
 
     private val mspyFinals: Map<Char, List<String>> = ziranmaFinals + mapOf(
-        'y' to listOf("uai", "v", "ing"),
-        'v' to listOf("ui", "ve", "ue"),
-        't' to listOf("ue")
+        ';' to listOf("ing"),
+        'y' to listOf("uai", "ing"),
+        'v' to listOf("ui", "v", "ve", "ue"),
+        't' to listOf("ue", "ve")
     )
 
     private val sogouFinals: Map<Char, List<String>> = ziranmaFinals + mapOf(
+        ';' to listOf("ing"),
         'y' to listOf("uai", "ing"),
         'v' to listOf("ui", "v", "ve")
     )
@@ -153,19 +155,20 @@ object ShuangpinEngine {
         val init = initialFor(c1)
         val candidates = finalsMap[c2] ?: return null
         for (f in candidates) {
+            // Canonicalize n/l + ue/ve -> nve/lve first (pinyin_dict.bin indexes 虐/略 under nve/lve, not nue/lue)
+            if ((f == "ue" || f == "ve") && (c1 == 'n' || c1 == 'l')) {
+                val alt = "${c1}ve"
+                if (PinyinSegmenter.isValidSyllable(alt)) return alt
+            }
             val syl = init + f
             if (PinyinSegmenter.isValidSyllable(syl)) return syl
-            // Handle j/q/x/y + v -> ju/qu/xu/yu and n/l + ve -> nve/lve
+            // Handle j/q/x/y + v -> ju/qu/xu/yu and j/q/x/y + ve -> jue/que/xue/yue
             if (f == "v" && c1 in charArrayOf('j', 'q', 'x', 'y')) {
                 val alt = "${c1}u"
                 if (PinyinSegmenter.isValidSyllable(alt)) return alt
             }
             if (f == "ve" && c1 in charArrayOf('j', 'q', 'x', 'y')) {
                 val alt = "${c1}ue"
-                if (PinyinSegmenter.isValidSyllable(alt)) return alt
-            }
-            if (f == "ue" && c1 in charArrayOf('n', 'l')) {
-                val alt = "${c1}ve"
                 if (PinyinSegmenter.isValidSyllable(alt)) return alt
             }
         }
