@@ -91,9 +91,12 @@ class ChisaV11FeaturesTest {
         AppPrefs.setEnableMixedCnEnInput(false)
         AppPrefs.setEnableEnglishPrediction(false)
 
-        assertTrue(AppPrefs.settings.value.enableCandidateTrackpad)
-        assertTrue(AppPrefs.settings.value.candidateTrackpadOnLeft)
-        assertEquals(142, AppPrefs.settings.value.candidateTrackpadWidthDp)
+        assertTrue(AppPrefs.settings.value.effectiveEnableCandidateTrackpad(true))
+        assertTrue(AppPrefs.settings.value.effectiveEnableCandidateTrackpad(false))
+        assertTrue(AppPrefs.settings.value.effectiveCandidateTrackpadOnLeft(true))
+        assertTrue(AppPrefs.settings.value.effectiveCandidateTrackpadOnLeft(false))
+        assertEquals(142, AppPrefs.settings.value.effectiveCandidateTrackpadWidthDp(true))
+        assertEquals(142, AppPrefs.settings.value.effectiveCandidateTrackpadWidthDp(false))
         assertFalse(AppPrefs.settings.value.enableSoftHapticFeedback)
         assertFalse(AppPrefs.settings.value.enableSoftKeyPopup)
         assertEquals(2, AppPrefs.settings.value.softFloatingWidthLevel)
@@ -103,7 +106,8 @@ class ChisaV11FeaturesTest {
 
         // Clamp bounds check
         AppPrefs.setCandidateTrackpadWidthDp(999)
-        assertEquals(AppPrefs.MAX_CANDIDATE_TRACKPAD_WIDTH_DP, AppPrefs.settings.value.candidateTrackpadWidthDp)
+        assertEquals(AppPrefs.MAX_CANDIDATE_TRACKPAD_WIDTH_DP, AppPrefs.settings.value.effectiveCandidateTrackpadWidthDp(true))
+        assertEquals(AppPrefs.MAX_CANDIDATE_TRACKPAD_WIDTH_DP, AppPrefs.settings.value.effectiveCandidateTrackpadWidthDp(false))
         AppPrefs.setSoftFloatingOpacityPercent(10)
         assertEquals(AppPrefs.MIN_FLOATING_OPACITY_PERCENT, AppPrefs.settings.value.softFloatingOpacityPercent)
 

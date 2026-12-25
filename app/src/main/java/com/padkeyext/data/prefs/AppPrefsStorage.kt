@@ -156,10 +156,6 @@ internal object AppPrefsStorage {
             enableAutoPairBrackets = sp.getBoolean(KEY_ENABLE_AUTO_PAIR, true),
             enableAutoSpaceCjkLatin = sp.getBoolean(KEY_ENABLE_AUTO_SPACE_CJK_LATIN, false),
             enableAutoSpaceMathOperators = sp.getBoolean(KEY_ENABLE_AUTO_SPACE_MATH_OPS, false),
-            enableCandidateTrackpad = sp.getBoolean(KEY_ENABLE_CANDIDATE_TRACKPAD, true),
-            candidateTrackpadOnLeft = sp.getBoolean(KEY_CANDIDATE_TRACKPAD_ON_LEFT, false),
-            candidateTrackpadWidthDp = sp.getInt(KEY_CANDIDATE_TRACKPAD_WIDTH_DP, AppPrefs.DEFAULT_CANDIDATE_TRACKPAD_WIDTH_DP)
-                .coerceIn(AppPrefs.MIN_CANDIDATE_TRACKPAD_WIDTH_DP, AppPrefs.MAX_CANDIDATE_TRACKPAD_WIDTH_DP),
             enableSoftHapticFeedback = sp.getBoolean(KEY_ENABLE_SOFT_HAPTIC, true),
             enableSoftKeyPopup = sp.getBoolean(KEY_ENABLE_SOFT_KEY_POPUP, true),
             softFloatingWidthLevel = sp.getInt(KEY_SOFT_FLOATING_WIDTH_LEVEL, 1).coerceIn(0, 2),
@@ -201,9 +197,6 @@ internal object AppPrefsStorage {
             symbolTrackpadSameSideAsTabs = sp.getBoolean(KEY_SYM_TRACKPAD_SAME_SIDE, false),
             symbolShowTrackpadOnPhone = sp.getBoolean(KEY_SYM_SHOW_TRACKPAD_PHONE, false),
             phoneClipboardPreviewExpanded = sp.getBoolean(KEY_PHONE_CLIP_PREVIEW_EXPANDED, false),
-            softKeyboardBottomChinEnabled = sp.getBoolean(KEY_SOFT_BOTTOM_CHIN_ENABLED, true),
-            softKeyboardBottomChinHeightDp = sp.getInt(KEY_SOFT_BOTTOM_CHIN_HEIGHT_DP, AppPrefs.DEFAULT_BOTTOM_CHIN_HEIGHT_DP)
-                .coerceIn(AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP, AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP),
             softBottomChinRightAction = sp.getString(KEY_SOFT_BOTTOM_CHIN_RIGHT_ACTION, AppPrefs.CHIN_ACTION_CLIPBOARD)
                 ?.takeIf { it in AppPrefs.VALID_CHIN_ACTIONS } ?: AppPrefs.CHIN_ACTION_CLIPBOARD,
             enableDynamicKeyHitTarget = sp.getBoolean(KEY_ENABLE_DYNAMIC_KEY_HIT, true),
@@ -211,7 +204,6 @@ internal object AppPrefsStorage {
             keyTouchOffsetJson = sp.getString(KEY_TOUCH_OFFSET_JSON, "{}") ?: "{}",
             shuangpinScheme = ShuangpinScheme.fromId(sp.getString(KEY_SHUANGPIN_SCHEME, null)),
             shuangpinDisplayRawKeys = sp.getBoolean(KEY_SHUANGPIN_DISPLAY_RAW_KEYS, false),
-            enableChineseT9 = sp.getBoolean(KEY_ENABLE_CHINESE_T9, false),
             enableNextWordPrediction = sp.getBoolean(KEY_ENABLE_NEXT_WORD_PREDICTION, true),
             enablePostDeleteCorrection = sp.getBoolean(KEY_ENABLE_POST_DELETE_CORRECTION, true),
             syncSoftHwInputSettings = sp.getBoolean(KEY_SYNC_SOFT_HW_INPUT, true),
@@ -237,24 +229,7 @@ internal object AppPrefsStorage {
             ),
             cursorGlideTriggerDp = sp.getInt(KEY_CURSOR_GLIDE_TRIGGER_DP, AppPrefs.DEFAULT_CURSOR_GLIDE_TRIGGER_DP)
                 .coerceIn(AppPrefs.MIN_CURSOR_GLIDE_TRIGGER_DP, AppPrefs.MAX_CURSOR_GLIDE_TRIGGER_DP),
-            chineseKeyLayout = run {
-                val savedLayout = sp.getString(KEY_CHINESE_KEY_LAYOUT, null)
-                if (savedLayout != null) {
-                    ChineseKeyLayout.fromId(savedLayout)
-                } else if (sp.getBoolean(KEY_ENABLE_CHINESE_T9, false)) {
-                    ChineseKeyLayout.T9_9
-                } else {
-                    ChineseKeyLayout.QWERTY_26
-                }
-            },
-            softShowNumberRow = sp.getBoolean(KEY_SOFT_SHOW_NUMBER_ROW, false),
             softKeyFlickMap = AppPrefsSerialization.parseStringMapJson(sp.getString(KEY_SOFT_KEY_FLICK_MAP, null)),
-            softBottomRowOrder = SoftBottomKey.normalizeOrder(
-                sp.getString(KEY_SOFT_BOTTOM_ROW_ORDER, null)?.split(',') ?: SoftBottomKey.defaultOrderIds
-            ),
-            softBottomRowHidden = SoftBottomKey.normalizeHidden(
-                sp.getStringSet(KEY_SOFT_BOTTOM_ROW_HIDDEN, emptySet())?.toSet() ?: emptySet()
-            ),
             enableLongPressSubLabel = sp.getBoolean(
                 KEY_ENABLE_LONG_PRESS_SUB,
                 sp.getBoolean(KEY_ENABLE_FLICK_UP_SUB, true)
@@ -276,14 +251,9 @@ internal object AppPrefsStorage {
                 ?.filter { it.isNotEmpty() }
                 ?: emptyList(),
             forceSoftKeyboardIgnoreHw = sp.getBoolean(KEY_FORCE_SOFT_IGNORE_HW, false),
-            softBottomChinHorizontalPaddingDp = sp.getInt(
-                KEY_SOFT_BOTTOM_CHIN_HORIZ_PADDING_DP,
-                AppPrefs.DEFAULT_BOTTOM_CHIN_HORIZ_PADDING_DP
-            ).coerceIn(AppPrefs.MIN_BOTTOM_CHIN_HORIZ_PADDING_DP, AppPrefs.MAX_BOTTOM_CHIN_HORIZ_PADDING_DP),
             softHapticCompatChannel = sp.getBoolean(KEY_SOFT_HAPTIC_COMPAT_CHANNEL, false),
             splitRepeatExtraMidlineKeys = sp.getBoolean(KEY_SPLIT_REPEAT_EXTRA_MIDLINE, true),
             splitVerticalRaiseDp = sp.getInt(KEY_SPLIT_VERTICAL_RAISE_DP, 0).coerceIn(0, 160),
-            compactLeftSymbolRail = landRail,
             enableSpatialTouchGuard = sp.getBoolean(KEY_ENABLE_SPATIAL_TOUCH_GUARD, true),
             softCapsLockMode = SoftCapsLockMode.fromCode(
                 sp.getInt(KEY_SOFT_CAPS_LOCK_MODE, SoftCapsLockMode.BOTH.code)
@@ -294,7 +264,6 @@ internal object AppPrefsStorage {
                 ?.mapNotNull { it.toIntOrNull() }?.toSet() ?: emptySet(),
             blockedSuggestSymbols = sp.getStringSet(KEY_BLOCKED_SUGGEST_SYMBOLS, emptySet())?.toSet() ?: emptySet(),
             demotedSuggestSymbols = sp.getStringSet(KEY_DEMOTED_SUGGEST_SYMBOLS, emptySet())?.toSet() ?: emptySet(),
-            softPinnedPinyinRow = sp.getBoolean(KEY_SOFT_PINNED_PINYIN_ROW, false),
             kbSystemLightThemeId = sp.getString(KEY_KB_SYSTEM_LIGHT_THEME_ID, "light") ?: "light",
             kbSystemDarkThemeId = sp.getString(KEY_KB_SYSTEM_DARK_THEME_ID, "dark") ?: "dark",
             cnShiftSingleTapCapsLock = sp.getBoolean(KEY_CN_SHIFT_SINGLE_TAP_CAPS, false),

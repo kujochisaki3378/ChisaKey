@@ -255,13 +255,15 @@ class ChemFormulaAndV161Test {
 
         val sampleSettings = com.padkeyext.data.prefs.PadKeySettings(
             softKeyFlickMap = mapOf("q" to "1", "a" to "(ﾟ∀。)"),
-            softBottomChinHorizontalPaddingDp = 44,
+            landscapeSoftProfile = com.padkeyext.data.prefs.AppPrefs.DEFAULT_LANDSCAPE_PROFILE.copy(
+                bottomChinHorizontalPaddingDp = 44
+            ),
             forceSoftKeyboardIgnoreHw = true
         )
         val layoutJson = com.padkeyext.data.prefs.AppPrefs.exportSoftLayoutProfileJson(sampleSettings)
         assertTrue(layoutJson.contains("\"softKeyFlickMap\""))
         assertTrue(layoutJson.contains("(ﾟ∀。)"))
-        assertEquals(44, sampleSettings.softBottomChinHorizontalPaddingDp)
+        assertEquals(44, sampleSettings.effectiveBottomChinHorizontalPaddingDp(isLandscape = true))
         assertTrue(sampleSettings.forceSoftKeyboardIgnoreHw)
     }
 }

@@ -1,9 +1,11 @@
 package com.padkeyext.data.prefs
 
+import android.content.SharedPreferences
 import com.padkeyext.data.pinyin.PinyinDisplayFormatter
 import com.padkeyext.data.pinyin.PinyinEngine
 import com.padkeyext.data.pinyin.PinyinExtraRecall
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -185,6 +187,10 @@ class SettingsAndArchitectureContractTest {
             "compactLeftSymbolRail",
             "softPinnedPinyinRow"
         )
+        val settingsFields = PadKeySettings::class.java.declaredFields
+            .filter { !it.isSynthetic && !Modifier.isStatic(it.modifiers) && it.name != "Companion" }
+            .map { it.name }
+            .toSet()
         val softFields = SoftKeyboardSettingsSlice::class.java.declaredFields
             .filter { !it.isSynthetic && !Modifier.isStatic(it.modifiers) }
             .map { it.name }
@@ -195,6 +201,10 @@ class SettingsAndArchitectureContractTest {
             .toSet()
 
         assertTrue(
+            "Dead shadow fields re-added to PadKeySettings: ${settingsFields intersect prunedShadows}",
+            (settingsFields intersect prunedShadows).isEmpty()
+        )
+        assertTrue(
             "Dead shadow fields re-added to SoftKeyboardSettingsSlice: ${softFields intersect prunedShadows}",
             (softFields intersect prunedShadows).isEmpty()
         )
@@ -202,6 +212,133 @@ class SettingsAndArchitectureContractTest {
             "Dead shadow fields re-added to OverlayPanelSettingsSlice: ${overlayFields intersect prunedShadows}",
             (overlayFields intersect prunedShadows).isEmpty()
         )
+
+        // Ensure exportSettingsJson does not re-emit duplicate top-level legacy shadow keys
+        val serContent = resolveProjectFile("src/main/java/com/padkeyext/data/prefs/AppPrefsSerialization.kt")
+            .readText(Charsets.UTF_8)
+        val exportStart = serContent.indexOf("fun exportSettingsJson(")
+        val exportEnd = serContent.indexOf("fun importSettingsJson(")
+        assertTrue(exportStart >= 0 && exportEnd > exportStart)
+        val exportBlock = serContent.substring(exportStart, exportEnd)
+        val leakedExports = prunedShadows.filter { exportBlock.contains("\"$it\"") }
+        assertTrue(
+            "Legacy shadow keys must not be exported at top-level in exportSettingsJson: $leakedExports",
+            leakedExports.isEmpty()
+        )
+
+        // Ensure legacy top-level keys remain supported on import migration
+        val codecContent = resolveProjectFile("src/main/java/com/padkeyext/data/prefs/AppPrefsProfileCodec.kt")
+            .readText(Charsets.UTF_8)
+        val missingLegacyImportKeys = prunedShadows.filterNot { codecContent.contains("\"$it\"") }
+        assertTrue(
+            "Legacy backup JSON keys missing from AppPrefsProfileCodec migration: $missingLegacyImportKeys",
+            missingLegacyImportKeys.isEmpty()
+        )
+        val importEnd = serContent.indexOf("fun exportSoftLayoutProfileJson(")
+        val importBlock = serContent.substring(exportEnd, importEnd)
+        assertTrue(
+            "importSettingsJson must delegate legacy top-level key migration into landscape/portrait profiles",
+            importBlock.contains("applyLegacyTopLevelJsonToProfile")
+        )
+    }
+
+    @Test
+    fun legacySharedPrefsAndBackupKeysMigrateIntoOrientationProfiles() {
+        val legacySp = MapSharedPreferences(
+            mapOf(
+                KEY_ENABLE_CHINESE_T9 to true,
+                KEY_COMPACT_LEFT_SYMBOL_RAIL to false,
+                KEY_SOFT_BOTTOM_CHIN_ENABLED to false,
+                KEY_SOFT_BOTTOM_CHIN_HEIGHT_DP to 48,
+                KEY_SOFT_BOTTOM_CHIN_HORIZ_PADDING_DP to 24,
+                KEY_SOFT_SHOW_NUMBER_ROW to true,
+                KEY_SOFT_PINNED_PINYIN_ROW to true,
+                KEY_ENABLE_CANDIDATE_TRACKPAD to false,
+                KEY_CANDIDATE_TRACKPAD_ON_LEFT to true,
+                KEY_CANDIDATE_TRACKPAD_WIDTH_DP to 196,
+                KEY_SOFT_BOTTOM_ROW_ORDER to "num123,symbol,comma,space,period,lang,enter",
+                KEY_SOFT_BOTTOM_ROW_HIDDEN to setOf("comma")
+            )
+        )
+        val migrated = AppPrefsStorage.readSettings(legacySp)
+        for (isLand in listOf(true, false)) {
+            assertEquals(ChineseKeyLayout.T9_9, migrated.effectiveChineseKeyLayout(isLand))
+            assertFalse(migrated.effectiveBottomChinEnabled(isLand))
+            assertEquals(48, migrated.effectiveBottomChinHeightDp(isLand))
+            assertEquals(24, migrated.effectiveBottomChinHorizontalPaddingDp(isLand))
+            assertTrue(migrated.effectiveShowNumberRow(isLand))
+            assertTrue(migrated.effectivePinnedPinyinRow(isLand))
+            assertFalse(migrated.effectiveEnableCandidateTrackpad(isLand))
+            assertTrue(migrated.effectiveCandidateTrackpadOnLeft(isLand))
+            assertEquals(196, migrated.effectiveCandidateTrackpadWidthDp(isLand))
+            assertEquals("num123", migrated.effectiveBottomRowOrder(isLand).first())
+            assertEquals(setOf("comma"), migrated.effectiveBottomRowHidden(isLand))
+        }
+        assertFalse(migrated.effectiveCompactLeftSymbolRail(isLandscape = true))
+
+        // Explicit orientation keys take precedence over legacy keys
+        val mixedSp = MapSharedPreferences(
+            mapOf(
+                KEY_CHINESE_KEY_LAYOUT to ChineseKeyLayout.COMPACT_14.id,
+                KEY_LANDSCAPE_CHINESE_LAYOUT to ChineseKeyLayout.COMPACT_18.id,
+                KEY_SOFT_SHOW_NUMBER_ROW to true,
+                KEY_PORTRAIT_SHOW_NUMBER_ROW to false
+            )
+        )
+        val mixed = AppPrefsStorage.readSettings(mixedSp)
+        assertEquals(ChineseKeyLayout.COMPACT_18, mixed.effectiveChineseKeyLayout(isLandscape = true))
+        assertEquals(ChineseKeyLayout.COMPACT_14, mixed.effectiveChineseKeyLayout(isLandscape = false))
+        assertTrue(mixed.effectiveShowNumberRow(isLandscape = true))
+        assertFalse(mixed.effectiveShowNumberRow(isLandscape = false))
+
+        // Legacy backup JSON migration helper into orientation profile
+        val migratedProfile = AppPrefsProfileCodec.applyLegacyTopLevelProfileOverrides(
+            base = AppPrefs.DEFAULT_PORTRAIT_PROFILE,
+            legacyLayoutId = null,
+            legacyEnableChineseT9 = true,
+            legacyCompactLeftSymbolRail = true,
+            legacyBottomChinEnabled = false,
+            legacyBottomChinHeightDp = 999,
+            legacyBottomChinHorizPadDp = 1,
+            legacyShowNumberRow = true,
+            legacyPinnedPinyinRow = true,
+            legacyEnableCandidateTrackpad = false,
+            legacyCandidateTrackpadOnLeft = true,
+            legacyCandidateTrackpadWidthDp = 999,
+            legacyBottomRowOrder = listOf("num123", "space"),
+            legacyBottomRowHidden = setOf("comma", "space")
+        )
+        assertEquals(ChineseKeyLayout.T9_9, migratedProfile.chineseKeyLayout)
+        assertTrue(migratedProfile.compactLeftSymbolRail)
+        assertFalse(migratedProfile.bottomChinEnabled)
+        assertEquals(AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP, migratedProfile.bottomChinHeightDp)
+        assertEquals(AppPrefs.MIN_BOTTOM_CHIN_HORIZ_PADDING_DP, migratedProfile.bottomChinHorizontalPaddingDp)
+        assertTrue(migratedProfile.showNumberRow)
+        assertTrue(migratedProfile.pinnedPinyinRow)
+        assertFalse(migratedProfile.enableCandidateTrackpad)
+        assertTrue(migratedProfile.candidateTrackpadOnLeft)
+        assertEquals(AppPrefs.MAX_CANDIDATE_TRACKPAD_WIDTH_DP, migratedProfile.candidateTrackpadWidthDp)
+        assertEquals("num123", migratedProfile.bottomRowOrder.first())
+        assertEquals(setOf("comma"), migratedProfile.bottomRowHidden)
+    }
+
+    private class MapSharedPreferences(
+        private val data: Map<String, Any?>
+    ) : SharedPreferences {
+        override fun getAll(): MutableMap<String, *> = data.toMutableMap()
+        override fun getString(key: String?, defValue: String?): String? =
+            if (key != null && data.containsKey(key)) data[key] as? String ?: defValue else defValue
+        @Suppress("UNCHECKED_CAST")
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+            if (key != null && data.containsKey(key)) (data[key] as? Set<String>)?.toMutableSet() ?: defValues else defValues
+        override fun getInt(key: String?, defValue: Int): Int = (data[key] as? Int) ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = (data[key] as? Long) ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = (data[key] as? Float) ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = (data[key] as? Boolean) ?: defValue
+        override fun contains(key: String?): Boolean = key != null && data.containsKey(key)
+        override fun edit(): SharedPreferences.Editor = throw UnsupportedOperationException("Read-only test prefs")
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {}
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {}
     }
 
     @Test
@@ -267,7 +404,6 @@ class SettingsAndArchitectureContractTest {
             "ime/ImeHardwareKeyboardRouter.kt" to 1032,
             "ui/overlay/OverlayClipboardPanel.kt" to 1028,
             "data/symbol/SymbolRepository.kt" to 1009,
-            "data/prefs/AppPrefsSerialization.kt" to 953,
             "data/pinyin/PinyinDictIndex.kt" to 945,
             "ui/overlay/OverlayPanel.kt" to 936,
             "ui/SettingsAppearanceSection.kt" to 934,

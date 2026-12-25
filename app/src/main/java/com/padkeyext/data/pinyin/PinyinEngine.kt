@@ -260,7 +260,8 @@ object PinyinEngine {
         symbolUsage: Map<String, SymbolUsageEntity>,
         settings: PadKeySettings = AppPrefs.settings.value,
         now: Long = System.currentTimeMillis(),
-        contextBeforeCursor: CharSequence? = null
+        contextBeforeCursor: CharSequence? = null,
+        isLandscape: Boolean = false
     ): PinyinQueryResult {
         if (rawInput.isEmpty()) {
             return PinyinQueryResult(emptyList(), ComposingDisplayInfo(""), "")
@@ -270,7 +271,7 @@ object PinyinEngine {
             (!isShuangpin || (rawInput.length >= 2 && rawInput[1].isDigit()) ||
                 (ChemFormulaEngine.isChemModeRaw(rawInput) && rawInput.length >= 3 && rawInput.substring(2).any { !it.isLetter() }))
         if (isExplicitVMode) {
-            return VModeEngine.query(rawInput, symbolUsage, now, compactLayout = settings.effectiveChineseKeyLayout())
+            return VModeEngine.query(rawInput, symbolUsage, now, compactLayout = settings.effectiveChineseKeyLayout(isLandscape))
         }
         if (isUrlOrEmailRaw(rawInput)) {
             val emailCands = if ('@' in rawInput) {

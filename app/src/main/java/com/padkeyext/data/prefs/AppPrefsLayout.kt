@@ -245,13 +245,11 @@ internal class AppPrefsLayoutOpsImpl : AppPrefsLayoutOps {
 
     override fun setEnableCandidateTrackpad(enabled: Boolean) = store.persistAndUpdate(
         {
-            putBoolean(KEY_ENABLE_CANDIDATE_TRACKPAD, enabled)
             putBoolean(KEY_LANDSCAPE_ENABLE_CAND_TRACKPAD, enabled)
             putBoolean(KEY_PORTRAIT_ENABLE_CAND_TRACKPAD, enabled)
         },
         {
             it.copy(
-                enableCandidateTrackpad = enabled,
                 landscapeSoftProfile = it.landscapeSoftProfile.copy(enableCandidateTrackpad = enabled),
                 portraitSoftProfile = it.portraitSoftProfile.copy(enableCandidateTrackpad = enabled)
             )
@@ -260,27 +258,17 @@ internal class AppPrefsLayoutOpsImpl : AppPrefsLayoutOps {
 
     override fun setEnableCandidateTrackpad(isLandscape: Boolean, enabled: Boolean) {
         val key = if (isLandscape) KEY_LANDSCAPE_ENABLE_CAND_TRACKPAD else KEY_PORTRAIT_ENABLE_CAND_TRACKPAD
-        store.persistAndUpdate(
-            { putBoolean(key, enabled) },
-            {
-                if (isLandscape) {
-                    it.copy(enableCandidateTrackpad = enabled, landscapeSoftProfile = it.landscapeSoftProfile.copy(enableCandidateTrackpad = enabled))
-                } else {
-                    it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(enableCandidateTrackpad = enabled))
-                }
-            }
-        )
+        store.editPrefs { putBoolean(key, enabled) }
+        store.updateSoftProfile(isLandscape) { it.copy(enableCandidateTrackpad = enabled) }
     }
 
     override fun setCandidateTrackpadOnLeft(onLeft: Boolean) = store.persistAndUpdate(
         {
-            putBoolean(KEY_CANDIDATE_TRACKPAD_ON_LEFT, onLeft)
             putBoolean(KEY_LANDSCAPE_CAND_TRACKPAD_LEFT, onLeft)
             putBoolean(KEY_PORTRAIT_CAND_TRACKPAD_LEFT, onLeft)
         },
         {
             it.copy(
-                candidateTrackpadOnLeft = onLeft,
                 landscapeSoftProfile = it.landscapeSoftProfile.copy(candidateTrackpadOnLeft = onLeft),
                 portraitSoftProfile = it.portraitSoftProfile.copy(candidateTrackpadOnLeft = onLeft)
             )
@@ -289,29 +277,19 @@ internal class AppPrefsLayoutOpsImpl : AppPrefsLayoutOps {
 
     override fun setCandidateTrackpadOnLeft(isLandscape: Boolean, onLeft: Boolean) {
         val key = if (isLandscape) KEY_LANDSCAPE_CAND_TRACKPAD_LEFT else KEY_PORTRAIT_CAND_TRACKPAD_LEFT
-        store.persistAndUpdate(
-            { putBoolean(key, onLeft) },
-            {
-                if (isLandscape) {
-                    it.copy(candidateTrackpadOnLeft = onLeft, landscapeSoftProfile = it.landscapeSoftProfile.copy(candidateTrackpadOnLeft = onLeft))
-                } else {
-                    it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(candidateTrackpadOnLeft = onLeft))
-                }
-            }
-        )
+        store.editPrefs { putBoolean(key, onLeft) }
+        store.updateSoftProfile(isLandscape) { it.copy(candidateTrackpadOnLeft = onLeft) }
     }
 
     override fun setCandidateTrackpadWidthDp(widthDp: Int) {
         val clamped = widthDp.coerceIn(AppPrefs.MIN_CANDIDATE_TRACKPAD_WIDTH_DP, AppPrefs.MAX_CANDIDATE_TRACKPAD_WIDTH_DP)
         store.persistAndUpdate(
             {
-                putInt(KEY_CANDIDATE_TRACKPAD_WIDTH_DP, clamped)
                 putInt(KEY_LANDSCAPE_CAND_TRACKPAD_W_DP, clamped)
                 putInt(KEY_PORTRAIT_CAND_TRACKPAD_W_DP, clamped)
             },
             {
                 it.copy(
-                    candidateTrackpadWidthDp = clamped,
                     landscapeSoftProfile = it.landscapeSoftProfile.copy(candidateTrackpadWidthDp = clamped),
                     portraitSoftProfile = it.portraitSoftProfile.copy(candidateTrackpadWidthDp = clamped)
                 )
@@ -322,28 +300,17 @@ internal class AppPrefsLayoutOpsImpl : AppPrefsLayoutOps {
     override fun setCandidateTrackpadWidthDp(isLandscape: Boolean, widthDp: Int) {
         val clamped = widthDp.coerceIn(AppPrefs.MIN_CANDIDATE_TRACKPAD_WIDTH_DP, AppPrefs.MAX_CANDIDATE_TRACKPAD_WIDTH_DP)
         val key = if (isLandscape) KEY_LANDSCAPE_CAND_TRACKPAD_W_DP else KEY_PORTRAIT_CAND_TRACKPAD_W_DP
-        store.persistAndUpdate(
-            { putInt(key, clamped) },
-            {
-                if (isLandscape) {
-                    it.copy(candidateTrackpadWidthDp = clamped, landscapeSoftProfile = it.landscapeSoftProfile.copy(candidateTrackpadWidthDp = clamped))
-                } else {
-                    it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(candidateTrackpadWidthDp = clamped))
-                }
-            }
-        )
+        store.editPrefs { putInt(key, clamped) }
+        store.updateSoftProfile(isLandscape) { it.copy(candidateTrackpadWidthDp = clamped) }
     }
-
 
     override fun setSoftKeyboardBottomChinEnabled(enabled: Boolean) = store.persistAndUpdate(
         {
-            putBoolean(KEY_SOFT_BOTTOM_CHIN_ENABLED, enabled)
             putBoolean(KEY_LANDSCAPE_BOTTOM_CHIN_ENABLED, enabled)
             putBoolean(KEY_PORTRAIT_BOTTOM_CHIN_ENABLED, enabled)
         },
         {
             it.copy(
-                softKeyboardBottomChinEnabled = enabled,
                 landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomChinEnabled = enabled),
                 portraitSoftProfile = it.portraitSoftProfile.copy(bottomChinEnabled = enabled)
             )
@@ -352,29 +319,19 @@ internal class AppPrefsLayoutOpsImpl : AppPrefsLayoutOps {
 
     override fun setSoftKeyboardBottomChinEnabled(isLandscape: Boolean, enabled: Boolean) {
         val key = if (isLandscape) KEY_LANDSCAPE_BOTTOM_CHIN_ENABLED else KEY_PORTRAIT_BOTTOM_CHIN_ENABLED
-        store.persistAndUpdate(
-            { putBoolean(key, enabled) },
-            {
-                if (isLandscape) {
-                    it.copy(softKeyboardBottomChinEnabled = enabled, landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomChinEnabled = enabled))
-                } else {
-                    it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(bottomChinEnabled = enabled))
-                }
-            }
-        )
+        store.editPrefs { putBoolean(key, enabled) }
+        store.updateSoftProfile(isLandscape) { it.copy(bottomChinEnabled = enabled) }
     }
 
     override fun setSoftKeyboardBottomChinHeightDp(heightDp: Int) {
         val clamped = heightDp.coerceIn(AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP, AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP)
         store.persistAndUpdate(
             {
-                putInt(KEY_SOFT_BOTTOM_CHIN_HEIGHT_DP, clamped)
                 putInt(KEY_LANDSCAPE_BOTTOM_CHIN_HEIGHT_DP, clamped)
                 putInt(KEY_PORTRAIT_BOTTOM_CHIN_HEIGHT_DP, clamped)
             },
             {
                 it.copy(
-                    softKeyboardBottomChinHeightDp = clamped,
                     landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomChinHeightDp = clamped),
                     portraitSoftProfile = it.portraitSoftProfile.copy(bottomChinHeightDp = clamped)
                 )
@@ -385,29 +342,19 @@ internal class AppPrefsLayoutOpsImpl : AppPrefsLayoutOps {
     override fun setSoftKeyboardBottomChinHeightDp(isLandscape: Boolean, heightDp: Int) {
         val clamped = heightDp.coerceIn(AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP, AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP)
         val key = if (isLandscape) KEY_LANDSCAPE_BOTTOM_CHIN_HEIGHT_DP else KEY_PORTRAIT_BOTTOM_CHIN_HEIGHT_DP
-        store.persistAndUpdate(
-            { putInt(key, clamped) },
-            {
-                if (isLandscape) {
-                    it.copy(softKeyboardBottomChinHeightDp = clamped, landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomChinHeightDp = clamped))
-                } else {
-                    it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(bottomChinHeightDp = clamped))
-                }
-            }
-        )
+        store.editPrefs { putInt(key, clamped) }
+        store.updateSoftProfile(isLandscape) { it.copy(bottomChinHeightDp = clamped) }
     }
 
     override fun setSoftBottomChinHorizontalPaddingDp(paddingDp: Int) {
         val clamped = paddingDp.coerceIn(AppPrefs.MIN_BOTTOM_CHIN_HORIZ_PADDING_DP, AppPrefs.MAX_BOTTOM_CHIN_HORIZ_PADDING_DP)
         store.persistAndUpdate(
             {
-                putInt(KEY_SOFT_BOTTOM_CHIN_HORIZ_PADDING_DP, clamped)
                 putInt(KEY_LANDSCAPE_BOTTOM_CHIN_HORIZ_PAD_DP, clamped)
                 putInt(KEY_PORTRAIT_BOTTOM_CHIN_HORIZ_PAD_DP, clamped)
             },
             {
                 it.copy(
-                    softBottomChinHorizontalPaddingDp = clamped,
                     landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomChinHorizontalPaddingDp = clamped),
                     portraitSoftProfile = it.portraitSoftProfile.copy(bottomChinHorizontalPaddingDp = clamped)
                 )
@@ -418,16 +365,8 @@ internal class AppPrefsLayoutOpsImpl : AppPrefsLayoutOps {
     override fun setSoftBottomChinHorizontalPaddingDp(isLandscape: Boolean, paddingDp: Int) {
         val clamped = paddingDp.coerceIn(AppPrefs.MIN_BOTTOM_CHIN_HORIZ_PADDING_DP, AppPrefs.MAX_BOTTOM_CHIN_HORIZ_PADDING_DP)
         val key = if (isLandscape) KEY_LANDSCAPE_BOTTOM_CHIN_HORIZ_PAD_DP else KEY_PORTRAIT_BOTTOM_CHIN_HORIZ_PAD_DP
-        store.persistAndUpdate(
-            { putInt(key, clamped) },
-            {
-                if (isLandscape) {
-                    it.copy(softBottomChinHorizontalPaddingDp = clamped, landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomChinHorizontalPaddingDp = clamped))
-                } else {
-                    it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(bottomChinHorizontalPaddingDp = clamped))
-                }
-            }
-        )
+        store.editPrefs { putInt(key, clamped) }
+        store.updateSoftProfile(isLandscape) { it.copy(bottomChinHorizontalPaddingDp = clamped) }
     }
 
     override fun setSoftBottomChinRightAction(action: String) {
@@ -440,13 +379,11 @@ internal class AppPrefsLayoutOpsImpl : AppPrefsLayoutOps {
 
     override fun setSoftShowNumberRow(enabled: Boolean) = store.persistAndUpdate(
         {
-            putBoolean(KEY_SOFT_SHOW_NUMBER_ROW, enabled)
             putBoolean(KEY_LANDSCAPE_SHOW_NUMBER_ROW, enabled)
             putBoolean(KEY_PORTRAIT_SHOW_NUMBER_ROW, enabled)
         },
         {
             it.copy(
-                softShowNumberRow = enabled,
                 landscapeSoftProfile = it.landscapeSoftProfile.copy(showNumberRow = enabled),
                 portraitSoftProfile = it.portraitSoftProfile.copy(showNumberRow = enabled)
             )
@@ -455,27 +392,17 @@ internal class AppPrefsLayoutOpsImpl : AppPrefsLayoutOps {
 
     override fun setSoftShowNumberRow(isLandscape: Boolean, enabled: Boolean) {
         val key = if (isLandscape) KEY_LANDSCAPE_SHOW_NUMBER_ROW else KEY_PORTRAIT_SHOW_NUMBER_ROW
-        store.persistAndUpdate(
-            { putBoolean(key, enabled) },
-            {
-                if (isLandscape) {
-                    it.copy(softShowNumberRow = enabled, landscapeSoftProfile = it.landscapeSoftProfile.copy(showNumberRow = enabled))
-                } else {
-                    it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(showNumberRow = enabled))
-                }
-            }
-        )
+        store.editPrefs { putBoolean(key, enabled) }
+        store.updateSoftProfile(isLandscape) { it.copy(showNumberRow = enabled) }
     }
 
     override fun setSoftPinnedPinyinRow(enabled: Boolean) = store.persistAndUpdate(
         {
-            putBoolean(KEY_SOFT_PINNED_PINYIN_ROW, enabled)
             putBoolean(KEY_LANDSCAPE_PINNED_PINYIN_ROW, enabled)
             putBoolean(KEY_PORTRAIT_PINNED_PINYIN_ROW, enabled)
         },
         {
             it.copy(
-                softPinnedPinyinRow = enabled,
                 landscapeSoftProfile = it.landscapeSoftProfile.copy(pinnedPinyinRow = enabled),
                 portraitSoftProfile = it.portraitSoftProfile.copy(pinnedPinyinRow = enabled)
             )
@@ -484,16 +411,8 @@ internal class AppPrefsLayoutOpsImpl : AppPrefsLayoutOps {
 
     override fun setSoftPinnedPinyinRow(isLandscape: Boolean, enabled: Boolean) {
         val key = if (isLandscape) KEY_LANDSCAPE_PINNED_PINYIN_ROW else KEY_PORTRAIT_PINNED_PINYIN_ROW
-        store.persistAndUpdate(
-            { putBoolean(key, enabled) },
-            {
-                if (isLandscape) {
-                    it.copy(softPinnedPinyinRow = enabled, landscapeSoftProfile = it.landscapeSoftProfile.copy(pinnedPinyinRow = enabled))
-                } else {
-                    it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(pinnedPinyinRow = enabled))
-                }
-            }
-        )
+        store.editPrefs { putBoolean(key, enabled) }
+        store.updateSoftProfile(isLandscape) { it.copy(pinnedPinyinRow = enabled) }
     }
 
     override fun setSoftBottomRowOrder(orderIds: List<String>) {
@@ -501,13 +420,11 @@ internal class AppPrefsLayoutOpsImpl : AppPrefsLayoutOps {
         val joined = normalized.joinToString(",")
         store.persistAndUpdate(
             {
-                putString(KEY_SOFT_BOTTOM_ROW_ORDER, joined)
                 putString(KEY_LANDSCAPE_BOTTOM_ROW_ORDER, joined)
                 putString(KEY_PORTRAIT_BOTTOM_ROW_ORDER, joined)
             },
             {
                 it.copy(
-                    softBottomRowOrder = normalized,
                     landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomRowOrder = normalized),
                     portraitSoftProfile = it.portraitSoftProfile.copy(bottomRowOrder = normalized)
                 )
@@ -518,32 +435,22 @@ internal class AppPrefsLayoutOpsImpl : AppPrefsLayoutOps {
     override fun setSoftBottomRowOrder(isLandscape: Boolean, orderIds: List<String>) {
         val normalized = SoftBottomKey.normalizeOrder(orderIds)
         val key = if (isLandscape) KEY_LANDSCAPE_BOTTOM_ROW_ORDER else KEY_PORTRAIT_BOTTOM_ROW_ORDER
-        store.persistAndUpdate(
-            { putString(key, normalized.joinToString(",")) },
-            {
-                if (isLandscape) {
-                    it.copy(softBottomRowOrder = normalized, landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomRowOrder = normalized))
-                } else {
-                    it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(bottomRowOrder = normalized))
-                }
-            }
-        )
+        store.editPrefs { putString(key, normalized.joinToString(",")) }
+        store.updateSoftProfile(isLandscape) { it.copy(bottomRowOrder = normalized) }
     }
 
     override fun toggleSoftBottomKeyVisible(keyId: String) {
         val spec = SoftBottomKey.fromId(keyId) ?: return
         if (!spec.canHide) return
-        val cur = store.current().softBottomRowHidden
+        val cur = store.current().effectiveBottomRowHidden(isLandscape = true)
         val next = if (keyId in cur) cur - keyId else cur + keyId
         store.persistAndUpdate(
             {
-                putStringSet(KEY_SOFT_BOTTOM_ROW_HIDDEN, next)
                 putStringSet(KEY_LANDSCAPE_BOTTOM_ROW_HIDDEN, next)
                 putStringSet(KEY_PORTRAIT_BOTTOM_ROW_HIDDEN, next)
             },
             {
                 it.copy(
-                    softBottomRowHidden = next,
                     landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomRowHidden = next),
                     portraitSoftProfile = it.portraitSoftProfile.copy(bottomRowHidden = next)
                 )
@@ -557,16 +464,8 @@ internal class AppPrefsLayoutOpsImpl : AppPrefsLayoutOps {
         val cur = store.current().effectiveBottomRowHidden(isLandscape)
         val next = if (keyId in cur) cur - keyId else cur + keyId
         val key = if (isLandscape) KEY_LANDSCAPE_BOTTOM_ROW_HIDDEN else KEY_PORTRAIT_BOTTOM_ROW_HIDDEN
-        store.persistAndUpdate(
-            { putStringSet(key, next) },
-            {
-                if (isLandscape) {
-                    it.copy(softBottomRowHidden = next, landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomRowHidden = next))
-                } else {
-                    it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(bottomRowHidden = next))
-                }
-            }
-        )
+        store.editPrefs { putStringSet(key, next) }
+        store.updateSoftProfile(isLandscape) { it.copy(bottomRowHidden = next) }
     }
 
     override fun resetSoftBottomRow() {
@@ -574,17 +473,13 @@ internal class AppPrefsLayoutOpsImpl : AppPrefsLayoutOps {
         val joined = defOrder.joinToString(",")
         store.persistAndUpdate(
             {
-                putString(KEY_SOFT_BOTTOM_ROW_ORDER, joined)
                 putString(KEY_LANDSCAPE_BOTTOM_ROW_ORDER, joined)
                 putString(KEY_PORTRAIT_BOTTOM_ROW_ORDER, joined)
-                putStringSet(KEY_SOFT_BOTTOM_ROW_HIDDEN, emptySet())
                 putStringSet(KEY_LANDSCAPE_BOTTOM_ROW_HIDDEN, emptySet())
                 putStringSet(KEY_PORTRAIT_BOTTOM_ROW_HIDDEN, emptySet())
             },
             {
                 it.copy(
-                    softBottomRowOrder = defOrder,
-                    softBottomRowHidden = emptySet(),
                     landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomRowOrder = defOrder, bottomRowHidden = emptySet()),
                     portraitSoftProfile = it.portraitSoftProfile.copy(bottomRowOrder = defOrder, bottomRowHidden = emptySet())
                 )
@@ -596,34 +491,21 @@ internal class AppPrefsLayoutOpsImpl : AppPrefsLayoutOps {
         val defOrder = SoftBottomKey.defaultOrderIds
         val orderKey = if (isLandscape) KEY_LANDSCAPE_BOTTOM_ROW_ORDER else KEY_PORTRAIT_BOTTOM_ROW_ORDER
         val hiddenKey = if (isLandscape) KEY_LANDSCAPE_BOTTOM_ROW_HIDDEN else KEY_PORTRAIT_BOTTOM_ROW_HIDDEN
-        store.persistAndUpdate(
-            { putString(orderKey, defOrder.joinToString(",")); putStringSet(hiddenKey, emptySet()) },
-            {
-                if (isLandscape) {
-                    it.copy(softBottomRowOrder = defOrder, softBottomRowHidden = emptySet(), landscapeSoftProfile = it.landscapeSoftProfile.copy(bottomRowOrder = defOrder, bottomRowHidden = emptySet()))
-                } else {
-                    it.copy(portraitSoftProfile = it.portraitSoftProfile.copy(bottomRowOrder = defOrder, bottomRowHidden = emptySet()))
-                }
-            }
-        )
+        store.editPrefs { putString(orderKey, defOrder.joinToString(",")); putStringSet(hiddenKey, emptySet()) }
+        store.updateSoftProfile(isLandscape) { it.copy(bottomRowOrder = defOrder, bottomRowHidden = emptySet()) }
     }
 
     override fun setEnableChineseT9(enabled: Boolean) =
         setChineseKeyLayout(if (enabled) ChineseKeyLayout.T9_9 else ChineseKeyLayout.QWERTY_26)
 
     override fun setChineseKeyLayout(layout: ChineseKeyLayout) {
-        val isT9 = layout == ChineseKeyLayout.T9_9
         store.persistAndUpdate(
             {
-                putString(KEY_CHINESE_KEY_LAYOUT, layout.id)
                 putString(KEY_LANDSCAPE_CHINESE_LAYOUT, layout.id)
                 putString(KEY_PORTRAIT_CHINESE_LAYOUT, layout.id)
-                putBoolean(KEY_ENABLE_CHINESE_T9, isT9)
             },
             {
                 it.copy(
-                    chineseKeyLayout = layout,
-                    enableChineseT9 = isT9,
                     landscapeSoftProfile = it.landscapeSoftProfile.copy(chineseKeyLayout = layout),
                     portraitSoftProfile = it.portraitSoftProfile.copy(chineseKeyLayout = layout)
                 )
@@ -632,45 +514,36 @@ internal class AppPrefsLayoutOpsImpl : AppPrefsLayoutOps {
     }
 
     override fun setChineseKeyLayout(isLandscape: Boolean, layout: ChineseKeyLayout) {
-        val isT9 = layout == ChineseKeyLayout.T9_9
         val key = if (isLandscape) KEY_LANDSCAPE_CHINESE_LAYOUT else KEY_PORTRAIT_CHINESE_LAYOUT
-        store.persistAndUpdate(
-            {
-                putString(key, layout.id)
-                putString(KEY_CHINESE_KEY_LAYOUT, layout.id)
-                putBoolean(KEY_ENABLE_CHINESE_T9, isT9)
-            },
-            { cur ->
-                val nextLand = if (isLandscape) cur.landscapeSoftProfile.copy(chineseKeyLayout = layout) else cur.landscapeSoftProfile
-                val nextPort = if (!isLandscape) cur.portraitSoftProfile.copy(chineseKeyLayout = layout) else cur.portraitSoftProfile
-                cur.copy(chineseKeyLayout = layout, enableChineseT9 = isT9, landscapeSoftProfile = nextLand, portraitSoftProfile = nextPort)
-            }
-        )
+        store.editPrefs { putString(key, layout.id) }
+        store.updateSoftProfile(isLandscape) { it.copy(chineseKeyLayout = layout) }
     }
 
     override fun cycleChineseKeyLayout(isLandscape: Boolean?): ChineseKeyLayout {
         val order = ChineseKeyLayout.entries
-        val cur = if (isLandscape != null) store.current().effectiveChineseKeyLayout(isLandscape) else store.current().effectiveChineseKeyLayout()
+        val cur = store.current().effectiveChineseKeyLayout(isLandscape ?: true)
         val next = order[(order.indexOf(cur) + 1) % order.size]
         if (isLandscape != null) setChineseKeyLayout(isLandscape, next) else setChineseKeyLayout(next)
         return next
     }
 
     override fun setCompactLeftSymbolRail(enabled: Boolean) = store.persistAndUpdate(
-        { putBoolean(KEY_COMPACT_LEFT_SYMBOL_RAIL, enabled) },
-        { it.copy(compactLeftSymbolRail = enabled) }
+        {
+            putBoolean(KEY_LANDSCAPE_COMPACT_RAIL, enabled)
+            putBoolean(KEY_PORTRAIT_COMPACT_RAIL, enabled)
+        },
+        {
+            it.copy(
+                landscapeSoftProfile = it.landscapeSoftProfile.copy(compactLeftSymbolRail = enabled),
+                portraitSoftProfile = it.portraitSoftProfile.copy(compactLeftSymbolRail = enabled)
+            )
+        }
     )
 
     override fun setCompactLeftSymbolRail(isLandscape: Boolean, enabled: Boolean) {
         val key = if (isLandscape) KEY_LANDSCAPE_COMPACT_RAIL else KEY_PORTRAIT_COMPACT_RAIL
-        store.persistAndUpdate(
-            { putBoolean(key, enabled) },
-            { cur ->
-                val nextLand = if (isLandscape) cur.landscapeSoftProfile.copy(compactLeftSymbolRail = enabled) else cur.landscapeSoftProfile
-                val nextPort = if (!isLandscape) cur.portraitSoftProfile.copy(compactLeftSymbolRail = enabled) else cur.portraitSoftProfile
-                cur.copy(compactLeftSymbolRail = nextLand.compactLeftSymbolRail, landscapeSoftProfile = nextLand, portraitSoftProfile = nextPort)
-            }
-        )
+        store.editPrefs { putBoolean(key, enabled) }
+        store.updateSoftProfile(isLandscape) { it.copy(compactLeftSymbolRail = enabled) }
     }
 
 }

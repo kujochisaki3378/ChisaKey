@@ -116,8 +116,10 @@ class ChisaV13FeaturesTest {
         assertFalse(defaults.symbolTrackpadSameSideAsTabs)
         assertFalse(defaults.symbolShowTrackpadOnPhone)
         assertFalse(defaults.phoneClipboardPreviewExpanded)
-        assertTrue(defaults.softKeyboardBottomChinEnabled)
-        assertEquals(AppPrefs.DEFAULT_BOTTOM_CHIN_HEIGHT_DP, defaults.softKeyboardBottomChinHeightDp)
+        assertTrue(defaults.effectiveBottomChinEnabled(isLandscape = true))
+        assertTrue(defaults.effectiveBottomChinEnabled(isLandscape = false))
+        assertEquals(AppPrefs.DEFAULT_BOTTOM_CHIN_HEIGHT_DP, defaults.effectiveBottomChinHeightDp(isLandscape = true))
+        assertEquals(AppPrefs.DEFAULT_BOTTOM_CHIN_HEIGHT_DP, defaults.effectiveBottomChinHeightDp(isLandscape = false))
         assertTrue(defaults.enableDynamicKeyHitTarget)
         assertTrue(defaults.enableDynamicKeyHitAutoLearn)
 
@@ -126,7 +128,8 @@ class ChisaV13FeaturesTest {
         AppPrefs.setKeyTouchOffsetJson("a:120,20,5")
         val updated = AppPrefs.settings.value
         assertTrue(updated.symbolTrackpadSameSideAsTabs)
-        assertEquals(AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP, updated.softKeyboardBottomChinHeightDp)
+        assertEquals(AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP, updated.effectiveBottomChinHeightDp(isLandscape = true))
+        assertEquals(AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP, updated.effectiveBottomChinHeightDp(isLandscape = false))
         assertEquals("a:120,20,5", updated.keyTouchOffsetJson)
 
         AppPrefs.resetKeyTouchOffsets()

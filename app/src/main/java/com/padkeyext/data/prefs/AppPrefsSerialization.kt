@@ -8,82 +8,11 @@ import org.json.JSONObject
 
 internal object AppPrefsSerialization {
 
-    internal fun profileToJson(p: SoftKeyboardOrientationProfile): JSONObject = JSONObject().apply {
-        put("splitEnabled", p.splitEnabled)
-        put("splitHalfPercent", p.splitHalfPercent)
-        put("heightLevel", p.heightLevel)
-        put("numpadLeft", p.numpadLeft)
-        put("floating", p.floating)
-        put("floatingAlign", p.floatingAlign)
-        put("symbolTrackpadReleaseToCommit", p.symbolTrackpadReleaseToCommit)
-        put("symbolTrackpadOnLeft", p.symbolTrackpadOnLeft)
-        put("symbolSidebarWidthDp", p.symbolSidebarWidthDp)
-        put("symbolTrackpadWidthDp", p.symbolTrackpadWidthDp)
-        put("chineseKeyLayout", p.chineseKeyLayout.id)
-        put("compactLeftSymbolRail", p.compactLeftSymbolRail)
-        put("bottomChinEnabled", p.bottomChinEnabled)
-        put("bottomChinHeightDp", p.bottomChinHeightDp)
-        put("bottomChinHorizontalPaddingDp", p.bottomChinHorizontalPaddingDp)
-        put("showNumberRow", p.showNumberRow)
-        put("pinnedPinyinRow", p.pinnedPinyinRow)
-        put("enableCandidateTrackpad", p.enableCandidateTrackpad)
-        put("candidateTrackpadOnLeft", p.candidateTrackpadOnLeft)
-        put("candidateTrackpadWidthDp", p.candidateTrackpadWidthDp)
-        put("bottomRowOrder", JSONArray(p.bottomRowOrder))
-        put("bottomRowHidden", JSONArray(p.bottomRowHidden.toList()))
-    }
+    internal fun profileToJson(p: SoftKeyboardOrientationProfile): JSONObject =
+        AppPrefsProfileCodec.profileToJson(p)
 
-    internal fun profileFromJson(obj: JSONObject?, fallback: SoftKeyboardOrientationProfile): SoftKeyboardOrientationProfile {
-        if (obj == null) return fallback
-        val bOrder = obj.optJSONArray("bottomRowOrder")?.let { arr ->
-            val list = mutableListOf<String>()
-            for (i in 0 until arr.length()) list.add(arr.optString(i))
-            SoftBottomKey.normalizeOrder(list)
-        } ?: fallback.bottomRowOrder
-        val bHidden = obj.optJSONArray("bottomRowHidden")?.let { arr ->
-            SoftBottomKey.normalizeHidden(
-                buildSet {
-                    for (i in 0 until arr.length()) {
-                        val v = arr.optString(i).trim()
-                        if (v.isNotEmpty()) add(v)
-                    }
-                }
-            )
-        } ?: fallback.bottomRowHidden
-        return SoftKeyboardOrientationProfile(
-            splitEnabled = obj.optBoolean("splitEnabled", fallback.splitEnabled),
-            splitHalfPercent = obj.optInt("splitHalfPercent", fallback.splitHalfPercent)
-                .coerceIn(AppPrefs.MIN_SPLIT_HALF_PERCENT, AppPrefs.MAX_SPLIT_HALF_PERCENT),
-            heightLevel = obj.optInt("heightLevel", fallback.heightLevel).coerceIn(0, 2),
-            numpadLeft = obj.optBoolean("numpadLeft", fallback.numpadLeft),
-            floating = obj.optBoolean("floating", fallback.floating),
-            floatingAlign = obj.optInt("floatingAlign", fallback.floatingAlign).coerceIn(0, 2),
-            symbolTrackpadReleaseToCommit = obj.optBoolean(
-                "symbolTrackpadReleaseToCommit",
-                fallback.symbolTrackpadReleaseToCommit
-            ),
-            symbolTrackpadOnLeft = obj.optBoolean("symbolTrackpadOnLeft", fallback.symbolTrackpadOnLeft),
-            symbolSidebarWidthDp = obj.optInt("symbolSidebarWidthDp", fallback.symbolSidebarWidthDp)
-                .coerceIn(AppPrefs.MIN_SYMBOL_SIDEBAR_WIDTH_DP, AppPrefs.MAX_SYMBOL_SIDEBAR_WIDTH_DP),
-            symbolTrackpadWidthDp = obj.optInt("symbolTrackpadWidthDp", fallback.symbolTrackpadWidthDp)
-                .coerceIn(AppPrefs.MIN_SYMBOL_TRACKPAD_WIDTH_DP, AppPrefs.MAX_SYMBOL_TRACKPAD_WIDTH_DP),
-            chineseKeyLayout = ChineseKeyLayout.fromId(obj.optString("chineseKeyLayout", fallback.chineseKeyLayout.id)),
-            compactLeftSymbolRail = obj.optBoolean("compactLeftSymbolRail", fallback.compactLeftSymbolRail),
-            bottomChinEnabled = obj.optBoolean("bottomChinEnabled", fallback.bottomChinEnabled),
-            bottomChinHeightDp = obj.optInt("bottomChinHeightDp", fallback.bottomChinHeightDp)
-                .coerceIn(AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP, AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP),
-            bottomChinHorizontalPaddingDp = obj.optInt("bottomChinHorizontalPaddingDp", fallback.bottomChinHorizontalPaddingDp)
-                .coerceIn(AppPrefs.MIN_BOTTOM_CHIN_HORIZ_PADDING_DP, AppPrefs.MAX_BOTTOM_CHIN_HORIZ_PADDING_DP),
-            showNumberRow = obj.optBoolean("showNumberRow", fallback.showNumberRow),
-            pinnedPinyinRow = obj.optBoolean("pinnedPinyinRow", fallback.pinnedPinyinRow),
-            enableCandidateTrackpad = obj.optBoolean("enableCandidateTrackpad", fallback.enableCandidateTrackpad),
-            candidateTrackpadOnLeft = obj.optBoolean("candidateTrackpadOnLeft", fallback.candidateTrackpadOnLeft),
-            candidateTrackpadWidthDp = obj.optInt("candidateTrackpadWidthDp", fallback.candidateTrackpadWidthDp)
-                .coerceIn(AppPrefs.MIN_CANDIDATE_TRACKPAD_WIDTH_DP, AppPrefs.MAX_CANDIDATE_TRACKPAD_WIDTH_DP),
-            bottomRowOrder = bOrder,
-            bottomRowHidden = bHidden
-        )
-    }
+    internal fun profileFromJson(obj: JSONObject?, fallback: SoftKeyboardOrientationProfile): SoftKeyboardOrientationProfile =
+        AppPrefsProfileCodec.profileFromJson(obj, fallback)
 
     /**
      * Accepts an imported learned-touch-offset payload only when it is non-blank and actually
@@ -170,16 +99,12 @@ internal object AppPrefsSerialization {
             put("softHapticCompatChannel", s.softHapticCompatChannel)
             put("splitRepeatExtraMidlineKeys", s.splitRepeatExtraMidlineKeys)
             put("splitVerticalRaiseDp", s.splitVerticalRaiseDp)
-            put("compactLeftSymbolRail", s.compactLeftSymbolRail)
             put("enableSpatialTouchGuard", s.enableSpatialTouchGuard)
             put("enableSoftKeyPopup", s.enableSoftKeyPopup)
         }
         if (selection.includeSoftLayout) {
             put("landscapeSoftProfile", profileToJson(s.landscapeSoftProfile))
             put("portraitSoftProfile", profileToJson(s.portraitSoftProfile))
-            put("enableCandidateTrackpad", s.enableCandidateTrackpad)
-            put("candidateTrackpadOnLeft", s.candidateTrackpadOnLeft)
-            put("candidateTrackpadWidthDp", s.candidateTrackpadWidthDp)
             put("softFloatingWidthLevel", s.softFloatingWidthLevel)
             put("softFloatingOpacityPercent", s.softFloatingOpacityPercent)
             put("softToolbarOrder", JSONArray(s.softToolbarOrder))
@@ -191,17 +116,10 @@ internal object AppPrefsSerialization {
             put("symbolTrackpadSameSideAsTabs", s.symbolTrackpadSameSideAsTabs)
             put("symbolShowTrackpadOnPhone", s.symbolShowTrackpadOnPhone)
             put("phoneClipboardPreviewExpanded", s.phoneClipboardPreviewExpanded)
-            put("softKeyboardBottomChinEnabled", s.softKeyboardBottomChinEnabled)
-            put("softKeyboardBottomChinHeightDp", s.softKeyboardBottomChinHeightDp)
             put("softBottomChinRightAction", s.softBottomChinRightAction)
-            put("enableChineseT9", s.enableChineseT9)
-            put("chineseKeyLayout", s.chineseKeyLayout.id)
-            put("softShowNumberRow", s.softShowNumberRow)
             put("softKeyFlickMap", JSONObject().apply {
                 s.softKeyFlickMap.forEach { (k, v) -> put(k, v) }
             })
-            put("softBottomRowOrder", JSONArray(s.softBottomRowOrder))
-            put("softBottomRowHidden", JSONArray(s.softBottomRowHidden.toList()))
         }
         if (selection.includeAppearance) {
             put("kbThemeId", s.kbThemeId)
@@ -218,9 +136,7 @@ internal object AppPrefsSerialization {
             put("kbSystemDarkThemeId", s.kbSystemDarkThemeId)
         }
         if (selection.includeSoftLayout) {
-            put("softBottomChinHorizontalPaddingDp", s.softBottomChinHorizontalPaddingDp)
             put("softCapsLockMode", s.softCapsLockMode.code)
-            put("softPinnedPinyinRow", s.softPinnedPinyinRow)
             put("cnShiftSingleTapCapsLock", s.cnShiftSingleTapCapsLock)
             put("softLetterLongPressMode", s.softLetterLongPressMode.code)
             put("softLongPressDelayMs", s.softLongPressDelayMs)
@@ -261,8 +177,10 @@ internal object AppPrefsSerialization {
                 }
             }
         } ?: cur.ignoredPackages
-        val land = profileFromJson(obj.optJSONObject("landscapeSoftProfile"), cur.landscapeSoftProfile)
-        val port = profileFromJson(obj.optJSONObject("portraitSoftProfile"), cur.portraitSoftProfile)
+        val landFallback = AppPrefsProfileCodec.applyLegacyTopLevelJsonToProfile(obj, cur.landscapeSoftProfile)
+        val portFallback = AppPrefsProfileCodec.applyLegacyTopLevelJsonToProfile(obj, cur.portraitSoftProfile)
+        val land = profileFromJson(obj.optJSONObject("landscapeSoftProfile"), landFallback)
+        val port = profileFromJson(obj.optJSONObject("portraitSoftProfile"), portFallback)
         val toolbarOrder = obj.optJSONArray("softToolbarOrder")?.let { arr ->
             val list = mutableListOf<String>()
             for (i in 0 until arr.length()) list.add(arr.optString(i))
@@ -304,10 +222,6 @@ internal object AppPrefsSerialization {
             enableAutoPairBrackets = obj.optBoolean("enableAutoPairBrackets", cur.enableAutoPairBrackets),
             enableAutoSpaceCjkLatin = obj.optBoolean("enableAutoSpaceCjkLatin", cur.enableAutoSpaceCjkLatin),
             enableAutoSpaceMathOperators = obj.optBoolean("enableAutoSpaceMathOperators", cur.enableAutoSpaceMathOperators),
-            enableCandidateTrackpad = obj.optBoolean("enableCandidateTrackpad", cur.enableCandidateTrackpad),
-            candidateTrackpadOnLeft = obj.optBoolean("candidateTrackpadOnLeft", cur.candidateTrackpadOnLeft),
-            candidateTrackpadWidthDp = obj.optInt("candidateTrackpadWidthDp", cur.candidateTrackpadWidthDp)
-                .coerceIn(AppPrefs.MIN_CANDIDATE_TRACKPAD_WIDTH_DP, AppPrefs.MAX_CANDIDATE_TRACKPAD_WIDTH_DP),
             enableSoftHapticFeedback = obj.optBoolean("enableSoftHapticFeedback", cur.enableSoftHapticFeedback),
             enableSoftKeyPopup = obj.optBoolean("enableSoftKeyPopup", cur.enableSoftKeyPopup),
             softFloatingWidthLevel = obj.optInt("softFloatingWidthLevel", cur.softFloatingWidthLevel).coerceIn(0, 2),
@@ -338,9 +252,6 @@ internal object AppPrefsSerialization {
             symbolTrackpadSameSideAsTabs = obj.optBoolean("symbolTrackpadSameSideAsTabs", cur.symbolTrackpadSameSideAsTabs),
             symbolShowTrackpadOnPhone = obj.optBoolean("symbolShowTrackpadOnPhone", cur.symbolShowTrackpadOnPhone),
             phoneClipboardPreviewExpanded = obj.optBoolean("phoneClipboardPreviewExpanded", cur.phoneClipboardPreviewExpanded),
-            softKeyboardBottomChinEnabled = obj.optBoolean("softKeyboardBottomChinEnabled", cur.softKeyboardBottomChinEnabled),
-            softKeyboardBottomChinHeightDp = obj.optInt("softKeyboardBottomChinHeightDp", cur.softKeyboardBottomChinHeightDp)
-                .coerceIn(AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP, AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP),
             softBottomChinRightAction = obj.optString("softBottomChinRightAction", cur.softBottomChinRightAction)
                 .takeIf { it in AppPrefs.VALID_CHIN_ACTIONS } ?: cur.softBottomChinRightAction,
             enableDynamicKeyHitTarget = obj.optBoolean("enableDynamicKeyHitTarget", cur.enableDynamicKeyHitTarget),
@@ -351,7 +262,6 @@ internal object AppPrefsSerialization {
             ),
             shuangpinScheme = ShuangpinScheme.fromId(obj.optString("shuangpinScheme", cur.shuangpinScheme.id)),
             shuangpinDisplayRawKeys = obj.optBoolean("shuangpinDisplayRawKeys", cur.shuangpinDisplayRawKeys),
-            enableChineseT9 = obj.optBoolean("enableChineseT9", cur.enableChineseT9),
             enableNextWordPrediction = obj.optBoolean("enableNextWordPrediction", cur.enableNextWordPrediction),
             enablePostDeleteCorrection = obj.optBoolean("enablePostDeleteCorrection", cur.enablePostDeleteCorrection),
             syncSoftHwInputSettings = obj.optBoolean("syncSoftHwInputSettings", cur.syncSoftHwInputSettings),
@@ -362,20 +272,8 @@ internal object AppPrefsSerialization {
             cursorGlideMode = CursorGlideMode.fromCode(obj.optInt("cursorGlideMode", cur.cursorGlideMode.code)),
             cursorGlideTriggerDp = obj.optInt("cursorGlideTriggerDp", cur.cursorGlideTriggerDp)
                 .coerceIn(AppPrefs.MIN_CURSOR_GLIDE_TRIGGER_DP, AppPrefs.MAX_CURSOR_GLIDE_TRIGGER_DP),
-            chineseKeyLayout = ChineseKeyLayout.fromId(obj.optString("chineseKeyLayout", cur.chineseKeyLayout.id)),
-            softShowNumberRow = obj.optBoolean("softShowNumberRow", cur.softShowNumberRow),
             softKeyFlickMap = obj.optJSONObject("softKeyFlickMap")?.let { parseStringMapJson(it.toString()) }
                 ?: cur.softKeyFlickMap,
-            softBottomRowOrder = obj.optJSONArray("softBottomRowOrder")?.let { arr ->
-                val list = mutableListOf<String>()
-                for (i in 0 until arr.length()) list.add(arr.optString(i))
-                SoftBottomKey.normalizeOrder(list)
-            } ?: cur.softBottomRowOrder,
-            softBottomRowHidden = obj.optJSONArray("softBottomRowHidden")?.let { arr ->
-                SoftBottomKey.normalizeHidden(buildSet {
-                    for (i in 0 until arr.length()) add(arr.optString(i))
-                })
-            } ?: cur.softBottomRowHidden,
             enableLongPressSubLabel = obj.optBoolean("enableLongPressSubLabel", cur.enableLongPressSubLabel),
             hwCandidateBarScalePercent = obj.optInt("hwCandidateBarScalePercent", cur.hwCandidateBarScalePercent)
                 .coerceIn(AppPrefs.MIN_HW_BAR_SCALE_PERCENT, AppPrefs.MAX_HW_BAR_SCALE_PERCENT),
@@ -388,15 +286,10 @@ internal object AppPrefsSerialization {
             softHapticCompatChannel = obj.optBoolean("softHapticCompatChannel", cur.softHapticCompatChannel),
             splitRepeatExtraMidlineKeys = obj.optBoolean("splitRepeatExtraMidlineKeys", cur.splitRepeatExtraMidlineKeys),
             splitVerticalRaiseDp = obj.optInt("splitVerticalRaiseDp", cur.splitVerticalRaiseDp).coerceIn(0, 160),
-            compactLeftSymbolRail = obj.optBoolean("compactLeftSymbolRail", cur.compactLeftSymbolRail),
             enableSpatialTouchGuard = obj.optBoolean("enableSpatialTouchGuard", cur.enableSpatialTouchGuard),
             softSpacebarGraphic = obj.optBoolean("softSpacebarGraphic", cur.softSpacebarGraphic),
             enableChemPinyinSuggest = obj.optBoolean("enableChemPinyinSuggest", cur.enableChemPinyinSuggest),
             forceSoftKeyboardIgnoreHw = obj.optBoolean("forceSoftKeyboardIgnoreHw", cur.forceSoftKeyboardIgnoreHw),
-            softBottomChinHorizontalPaddingDp = obj.optInt(
-                "softBottomChinHorizontalPaddingDp",
-                cur.softBottomChinHorizontalPaddingDp
-            ).coerceIn(AppPrefs.MIN_BOTTOM_CHIN_HORIZ_PADDING_DP, AppPrefs.MAX_BOTTOM_CHIN_HORIZ_PADDING_DP),
             pinnedSymbols = obj.optJSONArray("pinnedSymbols")?.let { arr ->
                 buildList {
                     for (i in 0 until arr.length()) {
@@ -432,7 +325,6 @@ internal object AppPrefsSerialization {
                     }
                 }
             } ?: cur.demotedSuggestSymbols,
-            softPinnedPinyinRow = obj.optBoolean("softPinnedPinyinRow", cur.softPinnedPinyinRow),
             kbSystemLightThemeId = obj.optString("kbSystemLightThemeId", cur.kbSystemLightThemeId).ifBlank { "light" },
             kbSystemDarkThemeId = obj.optString("kbSystemDarkThemeId", cur.kbSystemDarkThemeId).ifBlank { "dark" },
             cnShiftSingleTapCapsLock = obj.optBoolean("cnShiftSingleTapCapsLock", cur.cnShiftSingleTapCapsLock),
@@ -572,9 +464,6 @@ internal object AppPrefsSerialization {
             putBoolean(KEY_ENABLE_AUTO_PAIR, updated.enableAutoPairBrackets)
             putBoolean(KEY_ENABLE_AUTO_SPACE_CJK_LATIN, updated.enableAutoSpaceCjkLatin)
             putBoolean(KEY_ENABLE_AUTO_SPACE_MATH_OPS, updated.enableAutoSpaceMathOperators)
-            putBoolean(KEY_ENABLE_CANDIDATE_TRACKPAD, updated.enableCandidateTrackpad)
-            putBoolean(KEY_CANDIDATE_TRACKPAD_ON_LEFT, updated.candidateTrackpadOnLeft)
-            putInt(KEY_CANDIDATE_TRACKPAD_WIDTH_DP, updated.candidateTrackpadWidthDp)
             putBoolean(KEY_ENABLE_SOFT_HAPTIC, updated.enableSoftHapticFeedback)
             putBoolean(KEY_ENABLE_SOFT_KEY_POPUP, updated.enableSoftKeyPopup)
             putInt(KEY_SOFT_FLOATING_WIDTH_LEVEL, updated.softFloatingWidthLevel)
@@ -604,15 +493,12 @@ internal object AppPrefsSerialization {
             putBoolean(KEY_SYM_TRACKPAD_SAME_SIDE, updated.symbolTrackpadSameSideAsTabs)
             putBoolean(KEY_SYM_SHOW_TRACKPAD_PHONE, updated.symbolShowTrackpadOnPhone)
             putBoolean(KEY_PHONE_CLIP_PREVIEW_EXPANDED, updated.phoneClipboardPreviewExpanded)
-            putBoolean(KEY_SOFT_BOTTOM_CHIN_ENABLED, updated.softKeyboardBottomChinEnabled)
-            putInt(KEY_SOFT_BOTTOM_CHIN_HEIGHT_DP, updated.softKeyboardBottomChinHeightDp)
             putString(KEY_SOFT_BOTTOM_CHIN_RIGHT_ACTION, updated.softBottomChinRightAction)
             putBoolean(KEY_ENABLE_DYNAMIC_KEY_HIT, updated.enableDynamicKeyHitTarget)
             putBoolean(KEY_ENABLE_DYNAMIC_KEY_AUTOLEARN, updated.enableDynamicKeyHitAutoLearn)
             putString(KEY_TOUCH_OFFSET_JSON, updated.keyTouchOffsetJson)
             putString(KEY_SHUANGPIN_SCHEME, updated.shuangpinScheme.id)
             putBoolean(KEY_SHUANGPIN_DISPLAY_RAW_KEYS, updated.shuangpinDisplayRawKeys)
-            putBoolean(KEY_ENABLE_CHINESE_T9, updated.enableChineseT9)
             putBoolean(KEY_ENABLE_NEXT_WORD_PREDICTION, updated.enableNextWordPrediction)
             putBoolean(KEY_ENABLE_POST_DELETE_CORRECTION, updated.enablePostDeleteCorrection)
             putBoolean(KEY_SYNC_SOFT_HW_INPUT, updated.syncSoftHwInputSettings)
@@ -622,11 +508,7 @@ internal object AppPrefsSerialization {
             putInt(KEY_HW_POST_DELETE_MODE, updated.hwPostDeleteMode.code)
             putInt(KEY_CURSOR_GLIDE_MODE, updated.cursorGlideMode.code)
             putInt(KEY_CURSOR_GLIDE_TRIGGER_DP, updated.cursorGlideTriggerDp)
-            putString(KEY_CHINESE_KEY_LAYOUT, updated.chineseKeyLayout.id)
-            putBoolean(KEY_SOFT_SHOW_NUMBER_ROW, updated.softShowNumberRow)
             putString(KEY_SOFT_KEY_FLICK_MAP, serializeStringMap(updated.softKeyFlickMap))
-            putString(KEY_SOFT_BOTTOM_ROW_ORDER, updated.softBottomRowOrder.joinToString(","))
-            putStringSet(KEY_SOFT_BOTTOM_ROW_HIDDEN, updated.softBottomRowHidden)
             putBoolean(KEY_ENABLE_LONG_PRESS_SUB, updated.enableLongPressSubLabel)
             putInt(KEY_HW_BAR_SCALE_PERCENT, updated.hwCandidateBarScalePercent)
             putInt(KEY_HW_SOFT_KB_POLICY, updated.hwSoftKeyboardPolicy.code)
@@ -634,24 +516,17 @@ internal object AppPrefsSerialization {
             putBoolean(KEY_SOFT_HAPTIC_COMPAT_CHANNEL, updated.softHapticCompatChannel)
             putBoolean(KEY_SPLIT_REPEAT_EXTRA_MIDLINE, updated.splitRepeatExtraMidlineKeys)
             putInt(KEY_SPLIT_VERTICAL_RAISE_DP, updated.splitVerticalRaiseDp)
-            putBoolean(KEY_COMPACT_LEFT_SYMBOL_RAIL, updated.compactLeftSymbolRail)
             putBoolean(KEY_ENABLE_SPATIAL_TOUCH_GUARD, updated.enableSpatialTouchGuard)
             putBoolean(KEY_SOFT_SPACEBAR_GRAPHIC, updated.softSpacebarGraphic)
             putBoolean(KEY_ENABLE_CHEM_PINYIN_SUGGEST, updated.enableChemPinyinSuggest)
             putBoolean(KEY_FORCE_SOFT_IGNORE_HW, updated.forceSoftKeyboardIgnoreHw)
-            putInt(KEY_SOFT_BOTTOM_CHIN_HORIZ_PADDING_DP, updated.softBottomChinHorizontalPaddingDp)
             putString(KEY_PINNED_SYMBOLS, updated.pinnedSymbols.joinToString("\u001F"))
-            putString(KEY_LANDSCAPE_CHINESE_LAYOUT, land.chineseKeyLayout.id)
-            putString(KEY_PORTRAIT_CHINESE_LAYOUT, port.chineseKeyLayout.id)
-            putBoolean(KEY_LANDSCAPE_COMPACT_RAIL, land.compactLeftSymbolRail)
-            putBoolean(KEY_PORTRAIT_COMPACT_RAIL, port.compactLeftSymbolRail)
             putInt(KEY_SOFT_CAPS_LOCK_MODE, updated.softCapsLockMode.code)
             putString(KEY_CUSTOM_THEME_PRESETS, serializeCustomThemePresetsJson(updated.customThemePresets))
             putBoolean(KEY_ENABLE_DIRECT_SYMBOL_SUGGEST, updated.enableDirectSymbolSuggest)
             putStringSet(KEY_DISABLED_SYMBOL_SUGGEST_CATS, updated.disabledSymbolSuggestCategories.map { it.toString() }.toSet())
             putStringSet(KEY_BLOCKED_SUGGEST_SYMBOLS, updated.blockedSuggestSymbols)
             putStringSet(KEY_DEMOTED_SUGGEST_SYMBOLS, updated.demotedSuggestSymbols)
-            putBoolean(KEY_SOFT_PINNED_PINYIN_ROW, updated.softPinnedPinyinRow)
             putString(KEY_KB_SYSTEM_LIGHT_THEME_ID, updated.kbSystemLightThemeId)
             putString(KEY_KB_SYSTEM_DARK_THEME_ID, updated.kbSystemDarkThemeId)
             putBoolean(KEY_CN_SHIFT_SINGLE_TAP_CAPS, updated.cnShiftSingleTapCapsLock)
@@ -676,19 +551,20 @@ internal object AppPrefsSerialization {
         return updated
     }
 
-    fun exportSoftLayoutProfileJson(s: PadKeySettings): String = buildString {
+    fun exportSoftLayoutProfileJson(s: PadKeySettings, isLandscape: Boolean = true): String = buildString {
+        val profile = s.softProfile(isLandscape)
         appendLine("{")
         appendLine("  \"format\": \"chisakey_layout_v1\",")
-        appendLine("  \"chineseKeyLayout\": \"${jsonEscape(s.effectiveChineseKeyLayout().id)}\",")
-        appendLine("  \"softShowNumberRow\": ${s.softShowNumberRow},")
+        appendLine("  \"chineseKeyLayout\": \"${jsonEscape(profile.chineseKeyLayout.id)}\",")
+        appendLine("  \"softShowNumberRow\": ${profile.showNumberRow},")
         appendLine("  \"enableFlickUpSubLabel\": ${s.enableFlickUpSubLabel},")
         appendLine("  \"cursorGlideMode\": ${s.cursorGlideMode.code},")
         appendLine("  \"cursorGlideTriggerDp\": ${s.cursorGlideTriggerDp},")
         append("  \"softBottomRowOrder\": [")
-        append(s.softBottomRowOrder.joinToString(", ") { "\"${jsonEscape(it)}\"" })
+        append(profile.bottomRowOrder.joinToString(", ") { "\"${jsonEscape(it)}\"" })
         appendLine("],")
         append("  \"softBottomRowHidden\": [")
-        append(s.softBottomRowHidden.joinToString(", ") { "\"${jsonEscape(it)}\"" })
+        append(profile.bottomRowHidden.joinToString(", ") { "\"${jsonEscape(it)}\"" })
         appendLine("],")
         append("  \"softKeyFlickMap\": {")
         append(s.softKeyFlickMap.entries.joinToString(", ") { (k, v) -> "\"${jsonEscape(k)}\": \"${jsonEscape(v)}\"" })
@@ -727,39 +603,51 @@ internal object AppPrefsSerialization {
                 return out
             }
 
-            val layout = ChineseKeyLayout.fromId((obj["chineseKeyLayout"] as? String) ?: cur.chineseKeyLayout.id)
-            val showNum = (obj["softShowNumberRow"] as? Boolean) ?: cur.softShowNumberRow
+            val baseProfile = cur.softProfile(isLandscape = true)
+            val layout = ChineseKeyLayout.fromId((obj["chineseKeyLayout"] as? String) ?: baseProfile.chineseKeyLayout.id)
+            val showNum = (obj["softShowNumberRow"] as? Boolean) ?: baseProfile.showNumberRow
             val flickOn = (obj["enableFlickUpSubLabel"] as? Boolean) ?: cur.enableFlickUpSubLabel
             val glideMode = CursorGlideMode.fromCode((obj["cursorGlideMode"] as? Number)?.toInt() ?: cur.cursorGlideMode.code)
             val glideDp = ((obj["cursorGlideTriggerDp"] as? Number)?.toInt() ?: cur.cursorGlideTriggerDp)
                 .coerceIn(AppPrefs.MIN_CURSOR_GLIDE_TRIGGER_DP, AppPrefs.MAX_CURSOR_GLIDE_TRIGGER_DP)
             val bottomOrder = optStrList("softBottomRowOrder")?.let { SoftBottomKey.normalizeOrder(it) }
-                ?: cur.softBottomRowOrder
+                ?: baseProfile.bottomRowOrder
             val bottomHidden = optStrList("softBottomRowHidden")?.let { SoftBottomKey.normalizeHidden(it.toSet()) }
-                ?: cur.softBottomRowHidden
+                ?: baseProfile.bottomRowHidden
             val flickMap = optStrMap("softKeyFlickMap") ?: cur.softKeyFlickMap
+            val joinedOrder = bottomOrder.joinToString(",")
 
             prefs?.edit()?.apply {
-                putString(KEY_CHINESE_KEY_LAYOUT, layout.id)
-                putBoolean(KEY_ENABLE_CHINESE_T9, layout == ChineseKeyLayout.T9_9)
-                putBoolean(KEY_SOFT_SHOW_NUMBER_ROW, showNum)
+                putString(KEY_LANDSCAPE_CHINESE_LAYOUT, layout.id)
+                putString(KEY_PORTRAIT_CHINESE_LAYOUT, layout.id)
+                putBoolean(KEY_LANDSCAPE_SHOW_NUMBER_ROW, showNum)
+                putBoolean(KEY_PORTRAIT_SHOW_NUMBER_ROW, showNum)
                 putBoolean(KEY_ENABLE_FLICK_UP_SUB, flickOn)
                 putInt(KEY_CURSOR_GLIDE_MODE, glideMode.code)
                 putInt(KEY_CURSOR_GLIDE_TRIGGER_DP, glideDp)
-                putString(KEY_SOFT_BOTTOM_ROW_ORDER, bottomOrder.joinToString(","))
-                putStringSet(KEY_SOFT_BOTTOM_ROW_HIDDEN, bottomHidden)
+                putString(KEY_LANDSCAPE_BOTTOM_ROW_ORDER, joinedOrder)
+                putString(KEY_PORTRAIT_BOTTOM_ROW_ORDER, joinedOrder)
+                putStringSet(KEY_LANDSCAPE_BOTTOM_ROW_HIDDEN, bottomHidden)
+                putStringSet(KEY_PORTRAIT_BOTTOM_ROW_HIDDEN, bottomHidden)
                 putString(KEY_SOFT_KEY_FLICK_MAP, serializeStringMap(flickMap))
                 apply()
             }
             cur.copy(
-                chineseKeyLayout = layout,
-                enableChineseT9 = layout == ChineseKeyLayout.T9_9,
-                softShowNumberRow = showNum,
+                landscapeSoftProfile = cur.landscapeSoftProfile.copy(
+                    chineseKeyLayout = layout,
+                    showNumberRow = showNum,
+                    bottomRowOrder = bottomOrder,
+                    bottomRowHidden = bottomHidden
+                ),
+                portraitSoftProfile = cur.portraitSoftProfile.copy(
+                    chineseKeyLayout = layout,
+                    showNumberRow = showNum,
+                    bottomRowOrder = bottomOrder,
+                    bottomRowHidden = bottomHidden
+                ),
                 enableFlickUpSubLabel = flickOn,
                 cursorGlideMode = glideMode,
                 cursorGlideTriggerDp = glideDp,
-                softBottomRowOrder = bottomOrder,
-                softBottomRowHidden = bottomHidden,
                 softKeyFlickMap = flickMap
             )
         } catch (_: Exception) {

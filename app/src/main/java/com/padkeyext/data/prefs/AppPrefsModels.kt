@@ -253,9 +253,6 @@ data class PadKeySettings(
     val enableAutoPairBrackets: Boolean = true,
     val enableAutoSpaceCjkLatin: Boolean = false,
     val enableAutoSpaceMathOperators: Boolean = false,
-    val enableCandidateTrackpad: Boolean = true,
-    val candidateTrackpadOnLeft: Boolean = false,
-    val candidateTrackpadWidthDp: Int = AppPrefs.DEFAULT_CANDIDATE_TRACKPAD_WIDTH_DP,
     val enableSoftHapticFeedback: Boolean = true,
     val enableSoftKeyPopup: Boolean = true,
     val softFloatingWidthLevel: Int = 1, // 0=small(310dp), 1=medium(360dp), 2=large(420dp)
@@ -291,8 +288,6 @@ data class PadKeySettings(
     val symbolTrackpadSameSideAsTabs: Boolean = false,
     val symbolShowTrackpadOnPhone: Boolean = false,
     val phoneClipboardPreviewExpanded: Boolean = false,
-    val softKeyboardBottomChinEnabled: Boolean = true,
-    val softKeyboardBottomChinHeightDp: Int = AppPrefs.DEFAULT_BOTTOM_CHIN_HEIGHT_DP,
     val softBottomChinRightAction: String = AppPrefs.CHIN_ACTION_CLIPBOARD,
     val enableDynamicKeyHitTarget: Boolean = true,
     val enableDynamicKeyHitAutoLearn: Boolean = true,
@@ -300,7 +295,6 @@ data class PadKeySettings(
     // v1.4.0: Shuangpin, T9 Chinese 9-key, offline next-word prediction & post-delete correction
     val shuangpinScheme: ShuangpinScheme = ShuangpinScheme.OFF,
     val shuangpinDisplayRawKeys: Boolean = false,
-    val enableChineseT9: Boolean = false,
     val enableNextWordPrediction: Boolean = true,
     val enablePostDeleteCorrection: Boolean = true,
     // v1.5.0: Soft/HW split prediction & delete correction, safe cursor glide, 14/18-key, deep customization
@@ -311,11 +305,7 @@ data class PadKeySettings(
     val hwPostDeleteMode: PostDeleteMode = PostDeleteMode.CANDIDATES_ONLY,
     val cursorGlideMode: CursorGlideMode = CursorGlideMode.FULL_KEYBOARD,
     val cursorGlideTriggerDp: Int = AppPrefs.DEFAULT_CURSOR_GLIDE_TRIGGER_DP,
-    val chineseKeyLayout: ChineseKeyLayout = ChineseKeyLayout.QWERTY_26,
-    val softShowNumberRow: Boolean = false,
     val softKeyFlickMap: Map<String, String> = emptyMap(),
-    val softBottomRowOrder: List<String> = SoftBottomKey.defaultOrderIds,
-    val softBottomRowHidden: Set<String> = emptySet(),
     // v1.6.0: Split flick vs long-press, HW bar scale, smart HW/soft keyboard policy, graded haptics, onboarding
     val enableLongPressSubLabel: Boolean = true,
     val hwCandidateBarScalePercent: Int = AppPrefs.DEFAULT_HW_BAR_SCALE_PERCENT,
@@ -328,25 +318,22 @@ data class PadKeySettings(
     val enabledExtDictPacks: Set<String> = emptySet(),
     // v1.6.3: Long-press pinned favorite symbols (ordered, newest pin first)
     val pinnedSymbols: List<String> = emptyList(),
-    // v1.6.4: Force soft keyboard (ignore OEM ghost HW keyboard detection) & customizable bottom chin inset
+    // v1.6.4: Force soft keyboard (ignore OEM ghost HW keyboard detection)
     val forceSoftKeyboardIgnoreHw: Boolean = false,
-    val softBottomChinHorizontalPaddingDp: Int = AppPrefs.DEFAULT_BOTTOM_CHIN_HORIZ_PADDING_DP,
     // v1.7.0: Compatible haptic channel (CONTEXT_CLICK / LONG_PRESS for OriginOS 7 / custom ROMs)
     val softHapticCompatChannel: Boolean = false,
     // v1.7.0 Phase 1: Equal-width 5-5-5 split with optional inward-growing Y/T/B, split vertical raise,
-    // 14/18-key left quick symbol rail, and 0.25-core spatial touch guard
+    // and 0.25-core spatial touch guard
     val splitRepeatExtraMidlineKeys: Boolean = true,
     val splitVerticalRaiseDp: Int = 0,
-    val compactLeftSymbolRail: Boolean = true,
     val enableSpatialTouchGuard: Boolean = true,
-    // v1.7.1: Caps lock trigger mode, custom theme presets, symbol suggestion filter/demote/block, pinned pinyin row
+    // v1.7.1: Caps lock trigger mode, custom theme presets, symbol suggestion filter/demote/block
     val softCapsLockMode: SoftCapsLockMode = SoftCapsLockMode.BOTH,
     override val customThemePresets: List<CustomThemePreset> = emptyList(),
     val enableDirectSymbolSuggest: Boolean = true,
     val disabledSymbolSuggestCategories: Set<Int> = emptySet(),
     val blockedSuggestSymbols: Set<String> = emptySet(),
     val demotedSuggestSymbols: Set<String> = emptySet(),
-    val softPinnedPinyinRow: Boolean = false,
     // v1.7.1 Batch 2: System day/night theme pairing, Chinese uppercase ergonomics, custom next-word prediction rules
     override val kbSystemLightThemeId: String = "light",
     override val kbSystemDarkThemeId: String = "dark",
@@ -380,11 +367,6 @@ data class PadKeySettings(
         if (isSoft) softPostDeleteMode
         else if (!enableHwIdleSuggestions) PostDeleteMode.OFF
         else if (syncSoftHwInputSettings) softPostDeleteMode else hwPostDeleteMode
-
-    fun effectiveChineseKeyLayout(): ChineseKeyLayout =
-        if (chineseKeyLayout != ChineseKeyLayout.QWERTY_26) chineseKeyLayout
-        else if (enableChineseT9) ChineseKeyLayout.T9_9
-        else ChineseKeyLayout.QWERTY_26
 
     fun effectiveChineseKeyLayout(isLandscape: Boolean): ChineseKeyLayout =
         softProfile(isLandscape).chineseKeyLayout

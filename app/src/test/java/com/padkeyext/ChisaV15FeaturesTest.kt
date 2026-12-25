@@ -165,27 +165,35 @@ class ChisaV15FeaturesTest {
 
     @Test
     fun softLayoutProfileJson_roundTripsCustomLayoutAndFlickMap() {
-        val custom = PadKeySettings(
+        val customProfile = AppPrefs.DEFAULT_LANDSCAPE_PROFILE.copy(
             chineseKeyLayout = ChineseKeyLayout.COMPACT_14,
-            softShowNumberRow = true,
+            showNumberRow = true,
+            bottomRowOrder = listOf("num123", "symbol", "comma", "space", "period", "lang", "enter"),
+            bottomRowHidden = setOf("comma")
+        )
+        val custom = PadKeySettings(
+            landscapeSoftProfile = customProfile,
+            portraitSoftProfile = customProfile,
             cursorGlideMode = CursorGlideMode.SPACE_ONLY,
             cursorGlideTriggerDp = 48,
-            softKeyFlickMap = mapOf("q" to "(ﾟ∀。)", "l" to "？"),
-            softBottomRowOrder = listOf("num123", "symbol", "comma", "space", "period", "lang", "enter"),
-            softBottomRowHidden = setOf("comma")
+            softKeyFlickMap = mapOf("q" to "(ﾟ∀。)", "l" to "？")
         )
         val json = AppPrefs.exportSoftLayoutProfileJson(custom)
         assertTrue(json.contains("chisakey_layout_v1"))
         assertTrue(json.contains("compact14"))
         assertTrue(AppPrefs.importSoftLayoutProfileJson(json))
         val imported = AppPrefs.settings.value
-        assertEquals(ChineseKeyLayout.COMPACT_14, imported.chineseKeyLayout)
-        assertTrue(imported.softShowNumberRow)
+        assertEquals(ChineseKeyLayout.COMPACT_14, imported.effectiveChineseKeyLayout(isLandscape = true))
+        assertEquals(ChineseKeyLayout.COMPACT_14, imported.effectiveChineseKeyLayout(isLandscape = false))
+        assertTrue(imported.effectiveShowNumberRow(isLandscape = true))
+        assertTrue(imported.effectiveShowNumberRow(isLandscape = false))
         assertEquals(CursorGlideMode.SPACE_ONLY, imported.cursorGlideMode)
         assertEquals(48, imported.cursorGlideTriggerDp)
         assertEquals("(ﾟ∀。)", imported.softKeyFlickMap["q"])
-        assertEquals(setOf("comma"), imported.softBottomRowHidden)
-        assertEquals("num123", imported.softBottomRowOrder.first())
+        assertEquals(setOf("comma"), imported.effectiveBottomRowHidden(isLandscape = true))
+        assertEquals(setOf("comma"), imported.effectiveBottomRowHidden(isLandscape = false))
+        assertEquals("num123", imported.effectiveBottomRowOrder(isLandscape = true).first())
+        assertEquals("num123", imported.effectiveBottomRowOrder(isLandscape = false).first())
 
         // Reset global AppPrefs state back to clean default after test
         AppPrefs.setChineseKeyLayout(ChineseKeyLayout.QWERTY_26)

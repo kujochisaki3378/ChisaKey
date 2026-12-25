@@ -410,7 +410,8 @@ class AuditFixesTest {
     @Test
     fun softKeyboardSettingsSliceTracksSettersButIgnoresSilentTouchOffsets() {
         // AppPrefs setters only touch nullable SharedPreferences, so they run without an Android context.
-        val originalNumberRow = AppPrefs.settings.value.softShowNumberRow
+        val originalLandNumberRow = AppPrefs.settings.value.effectiveShowNumberRow(isLandscape = true)
+        val originalPortNumberRow = AppPrefs.settings.value.effectiveShowNumberRow(isLandscape = false)
         val originalOffsetJson = AppPrefs.settings.value.keyTouchOffsetJson
         try {
             AppPrefs.setSoftShowNumberRow(true)
@@ -436,7 +437,8 @@ class AuditFixesTest {
                 AppPrefs.softKeyboardSettings.value
             )
         } finally {
-            AppPrefs.setSoftShowNumberRow(originalNumberRow)
+            AppPrefs.setSoftShowNumberRow(isLandscape = true, enabled = originalLandNumberRow)
+            AppPrefs.setSoftShowNumberRow(isLandscape = false, enabled = originalPortNumberRow)
             AppPrefs.setKeyTouchOffsetJson(originalOffsetJson)
         }
     }
