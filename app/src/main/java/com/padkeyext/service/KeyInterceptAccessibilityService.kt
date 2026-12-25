@@ -7,7 +7,6 @@ import android.content.Intent
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
@@ -73,9 +72,6 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
     private var cachedSymbolUsage: Map<String, SymbolUsageEntity> = emptyMap()
 
     @Volatile
-    private var lastInternalClipWriteAtMs = 0L
-
-    @Volatile
     private var suppressedSystemClipTexts: Set<String> = emptySet()
 
     @Volatile
@@ -128,13 +124,38 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
     )
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
-        // Cooldown instead of a boolean: the IME / accessibility service may write the clipboard more
-        // than once in quick succession, and a stale `true` flag would swallow the user's next real copy.
-        if (SystemClock.uptimeMillis() - lastInternalClipWriteAtMs < 600L) {
+        // When PadKeyImeService is active, it already owns system clipboard capture; skip here
+        // to avoid duplicate listener work and concurrent Room DB writes (observeAllClips stays synced).
+        if (PadKeyImeService.isImeRunning.value) {
             return@OnPrimaryClipChangedListener
         }
-        suppressedSystemClipTexts = emptySet()
-        captureLiveClipboardAsync()
+        captureLiveClipboardAsync(fromClipChangedEvent = true)
+    }
+
+    private fun recycleNodeSafely(node: AccessibilityNodeInfo?) {
+        if (node != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            @Suppress("DEPRECATION")
+            runCatching { node.recycle() }
+        }
+    }
+
+    private fun updateCachedFocusNode(newNode: AccessibilityNodeInfo?) {
+        val old = cachedFocusNode
+        if (old === newNode) return
+        cachedFocusNode = newNode
+        recycleNodeSafely(old)
+    }
+
+    private fun obtainNodeCopySafely(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                AccessibilityNodeInfo(node)
+            } else {
+                @Suppress("DEPRECATION")
+                AccessibilityNodeInfo.obtain(node)
+            }
+        }.getOrNull()
     }
 
     override fun onServiceConnected() {
@@ -167,10 +188,14 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
         if (event == null) return
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            event.packageName?.toString()?.takeIf { it.isNotBlank() }?.let { pkg ->
-                if (pkg != packageName) {
-                    currentForegroundPackage = pkg
-                }
+            val pkg = event.packageName?.toString()?.takeIf { it.isNotBlank() }
+            if (pkg != null && pkg != packageName) {
+                currentForegroundPackage = pkg
+            }
+            // Clear and recycle cached focus node when switching windows (keep only while our
+            // own overlay panel window is actively open over the target input).
+            if (pkg != packageName || _uiState.value.mode == PanelMode.NONE) {
+                updateCachedFocusNode(null)
             }
         }
 
@@ -180,8 +205,14 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
                 event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED)
         ) {
             event.source?.let { node ->
-                if (TextInjector.isDirectlyEditable(node)) {
-                    cachedFocusNode = node
+                val isPassword = node.isPassword
+                if (isPassword || !TextInjector.isDirectlyEditable(node)) {
+                    recycleNodeSafely(node)
+                    if (isPassword) {
+                        updateCachedFocusNode(null)
+                    }
+                } else {
+                    updateCachedFocusNode(node)
                 }
             }
         }
@@ -384,8 +415,13 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
 
     private fun openOrSwitchPanel(targetMode: PanelMode) {
         if (_uiState.value.mode == PanelMode.NONE) {
-            TextInjector.findActiveInputNode(this)?.let {
-                cachedFocusNode = it
+            TextInjector.findActiveInputNode(this)?.let { node ->
+                if (node.isPassword) {
+                    recycleNodeSafely(node)
+                    updateCachedFocusNode(null)
+                } else {
+                    updateCachedFocusNode(node)
+                }
             }
         }
 
@@ -530,10 +566,10 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
         cachedClips = cachedClips.filterNot { it.id == id }
         synchronized(pasteQueueLock) { pasteQueue.removeAll { it.id == id } }
         if (!deletedText.isNullOrBlank()) {
+            ClipboardRepository.invalidateRecentSavedText(deletedText)
             suppressedSystemClipTexts = (suppressedSystemClipTexts + deletedText).toList().takeLast(16).toSet()
             val live = extractSafeClipboardText()
             if (live == deletedText && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                lastInternalClipWriteAtMs = SystemClock.uptimeMillis()
                 runCatching { clipboardManager.clearPrimaryClip() }
             }
         }
@@ -608,24 +644,33 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
     }
 
     private fun commitText(text: String) {
-        val nodeSnapshot = cachedFocusNode
+        val nodeSnapshot = obtainNodeCopySafely(cachedFocusNode)
         closePanel()
         mainHandler.postDelayed({
-            val result = TextInjector.inject(
-                service = this,
-                cachedNode = nodeSnapshot,
-                text = text,
-                writeClipboard = ::writeClipboardInternally
-            )
-            if (result == InjectionResult.COPIED_FALLBACK) {
-                Toast.makeText(this, "目标输入框不支持直注，已复制请按 Ctrl+V", Toast.LENGTH_SHORT).show()
+            try {
+                val result = TextInjector.inject(
+                    service = this,
+                    cachedNode = nodeSnapshot,
+                    text = text,
+                    writeClipboard = ::writeClipboardInternally
+                )
+                if (result == InjectionResult.COPIED_FALLBACK) {
+                    Toast.makeText(this, "目标输入框不支持直注，已复制请按 Ctrl+V", Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                recycleNodeSafely(nodeSnapshot)
             }
         }, 50L)
     }
 
     private fun writeClipboardInternally(text: String) {
-        lastInternalClipWriteAtMs = SystemClock.uptimeMillis()
-        clipboardManager.setPrimaryClip(ClipData.newPlainText("ChisaKey", text))
+        ClipboardRepository.recordInternalWrite(text)
+        try {
+            clipboardManager.setPrimaryClip(ClipData.newPlainText("ChisaKey", text))
+        } catch (e: Exception) {
+            ClipboardRepository.clearInternalWriteRecord(text)
+            Log.w(TAG, "Failed to write clipboard internally", e)
+        }
     }
 
     private fun extractSafeClipboardText(): String? =
@@ -635,13 +680,23 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
             foregroundPackage = currentForegroundPackage
         )
 
-    private fun captureLiveClipboardAsync(refreshUiIfClipboardOpen: Boolean = false) {
+    private fun captureLiveClipboardAsync(
+        refreshUiIfClipboardOpen: Boolean = false,
+        fromClipChangedEvent: Boolean = false
+    ) {
         val liveText = extractSafeClipboardText() ?: return
-        if (liveText in suppressedSystemClipTexts) return
+        if (ClipboardRepository.shouldSkipInternalWriteEcho(liveText)) return
+        if (fromClipChangedEvent) {
+            suppressedSystemClipTexts = emptySet()
+        } else if (liveText in suppressedSystemClipTexts) {
+            return
+        }
 
         serviceScope.launch {
-            saveClipboardText(liveText)
-            refreshCachesFromDb()
+            val saved = saveClipboardText(liveText)
+            if (saved || refreshUiIfClipboardOpen) {
+                refreshCachesFromDb()
+            }
             if (refreshUiIfClipboardOpen) {
                 mainHandler.post {
                     if (_uiState.value.mode == PanelMode.CLIPBOARD) {
@@ -654,14 +709,15 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
 
     private suspend fun captureLiveClipboardInternal() {
         val liveText = extractSafeClipboardText() ?: return
+        if (ClipboardRepository.shouldSkipInternalWriteEcho(liveText)) return
         if (liveText in suppressedSystemClipTexts) return
-        saveClipboardText(liveText)
-        refreshCachesFromDb()
+        if (saveClipboardText(liveText)) {
+            refreshCachesFromDb()
+        }
     }
 
-    private suspend fun saveClipboardText(text: String) {
+    private suspend fun saveClipboardText(text: String): Boolean =
         ClipboardRepository.saveClipboardText(database.clipDao(), text)
-    }
 
     private fun recordClipUsageAsync(id: Long) {
         val now = System.currentTimeMillis()
@@ -730,12 +786,14 @@ class KeyInterceptAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         _isRunning.value = false
+        updateCachedFocusNode(null)
         closePanel()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         _isRunning.value = false
+        updateCachedFocusNode(null)
         try {
             clipboardManager.removePrimaryClipChangedListener(clipListener)
         } catch (_: Exception) {

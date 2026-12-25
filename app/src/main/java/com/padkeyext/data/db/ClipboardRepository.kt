@@ -11,6 +11,8 @@ import com.padkeyext.data.prefs.PadKeySettings
 import com.padkeyext.data.symbol.SymbolRepository
 import com.padkeyext.model.ClipPreviewItem
 import com.padkeyext.model.formatRelativeTime
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Single source of truth for clipboard capture, persistence and overlay filtering.
@@ -30,6 +32,120 @@ object ClipboardRepository {
 
     /** Hard cap of non-pinned history rows; pinned rows never count toward it. */
     const val MAX_NON_PINNED_CLIPS = 200
+
+    /**
+     * Window within which an exact-match clip callback after [recordInternalWrite] is treated as
+     * an internal loopback echo. Different text is never swallowed even within this window.
+     */
+    const val INTERNAL_WRITE_ECHO_WINDOW_MS = 1_500L
+
+    /**
+     * Short-term dedupe window to prevent duplicate concurrent Room writes for the exact same
+     * clipboard text (e.g. when both IME and AccessibilityService observe a copy or startup).
+     */
+    const val DUPLICATE_SAVE_WINDOW_MS = 1_000L
+
+    private data class ClipSignature(
+        val textHash: Int,
+        val text: String,
+        val timestampMs: Long
+    ) {
+        fun matches(candidate: String): Boolean =
+            textHash == candidate.hashCode() && text == candidate
+    }
+
+    private val stateLock = Any()
+    private val saveMutex = Mutex()
+
+    private var lastInternalWrite: ClipSignature? = null
+    private var lastSavedClip: ClipSignature? = null
+
+    /**
+     * Records an internal clipboard write so subsequent loopback notifications with the exact
+     * same text within [INTERNAL_WRITE_ECHO_WINDOW_MS] are ignored without swallowing any
+     * different text copied by the user.
+     */
+    fun recordInternalWrite(
+        text: String,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (text.isBlank()) return
+        synchronized(stateLock) {
+            lastInternalWrite = ClipSignature(
+                textHash = text.hashCode(),
+                text = text,
+                timestampMs = nowMs
+            )
+        }
+    }
+
+    /** Clears the internal write marker (e.g. if `setPrimaryClip` threw an exception). */
+    fun clearInternalWriteRecord(expectedText: String? = null) {
+        synchronized(stateLock) {
+            if (expectedText == null || lastInternalWrite?.matches(expectedText) == true) {
+                lastInternalWrite = null
+            }
+        }
+    }
+
+    /**
+     * Returns true iff [text] exactly matches the most recent internal write recorded within
+     * [INTERNAL_WRITE_ECHO_WINDOW_MS]. Different texts always return false immediately.
+     */
+    fun shouldSkipInternalWriteEcho(
+        text: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (text.isBlank()) return false
+        synchronized(stateLock) {
+            val rec = lastInternalWrite ?: return false
+            val elapsed = nowMs - rec.timestampMs
+            if (elapsed !in 0L..INTERNAL_WRITE_ECHO_WINDOW_MS) {
+                lastInternalWrite = null
+                return false
+            }
+            return rec.matches(text)
+        }
+    }
+
+    /** Invalidates short-term save dedupe when a clip is deleted so immediate re-copy works. */
+    fun invalidateRecentSavedText(text: String) {
+        if (text.isBlank()) return
+        synchronized(stateLock) {
+            if (lastSavedClip?.matches(text) == true) {
+                lastSavedClip = null
+            }
+        }
+    }
+
+    fun invalidateRecentSavedTexts(texts: Collection<String>) {
+        if (texts.isEmpty()) return
+        synchronized(stateLock) {
+            val current = lastSavedClip ?: return
+            if (texts.any { current.matches(it) }) {
+                lastSavedClip = null
+            }
+        }
+    }
+
+    internal fun resetTransientStateForTest() {
+        synchronized(stateLock) {
+            lastInternalWrite = null
+            lastSavedClip = null
+        }
+    }
+
+    private fun isRecentDuplicateSave(text: String, nowMs: Long): Boolean {
+        synchronized(stateLock) {
+            val rec = lastSavedClip ?: return false
+            val elapsed = nowMs - rec.timestampMs
+            if (elapsed !in 0L..DUPLICATE_SAVE_WINDOW_MS) {
+                lastSavedClip = null
+                return false
+            }
+            return rec.matches(text)
+        }
+    }
 
     /**
      * Android 13+ flags OTPs/passwords through [ClipDescription.EXTRA_IS_SENSITIVE]; older apps
@@ -80,28 +196,51 @@ object ClipboardRepository {
     /**
      * Inserts or refreshes a clipboard row by exact text, then trims the non-pinned history down to
      * [MAX_NON_PINNED_CLIPS] rows, evicting the lowest-value (useCount/updatedAt) entries first.
+     *
+     * Skips exact-match internal write echoes within [INTERNAL_WRITE_ECHO_WINDOW_MS] and serializes
+     * short-term duplicate saves within [DUPLICATE_SAVE_WINDOW_MS] so concurrent services do not
+     * race on Room DB. Returns true if the database was written, false if skipped.
      */
     suspend fun saveClipboardText(
         clipDao: ClipDao,
         text: String,
         now: Long = System.currentTimeMillis()
-    ) {
-        val existing = clipDao.findByExactText(text)
-        if (existing != null) {
-            clipDao.update(existing.copy(updatedAt = now))
-        } else {
-            clipDao.insert(
-                ClipEntity(
-                    text = text,
-                    isPinned = false,
-                    createdAt = now,
-                    updatedAt = now
+    ): Boolean {
+        if (text.isBlank()) return false
+        if (shouldSkipInternalWriteEcho(text, now)) return false
+
+        return saveMutex.withLock {
+            if (shouldSkipInternalWriteEcho(text, now)) return@withLock false
+            if (isRecentDuplicateSave(text, now)) return@withLock false
+
+            val existing = clipDao.findByExactText(text)
+            if (existing != null) {
+                clipDao.update(existing.copy(updatedAt = now))
+            } else {
+                clipDao.insert(
+                    ClipEntity(
+                        text = text,
+                        isPinned = false,
+                        createdAt = now,
+                        updatedAt = now
+                    )
                 )
-            )
-            val nonPinnedCount = clipDao.countNonPinned()
-            if (nonPinnedCount > MAX_NON_PINNED_CLIPS) {
-                clipDao.deleteLowestValueOverflow(nonPinnedCount - MAX_NON_PINNED_CLIPS)
+                val nonPinnedCount = clipDao.countNonPinned()
+                if (nonPinnedCount > MAX_NON_PINNED_CLIPS) {
+                    clipDao.deleteLowestValueOverflow(nonPinnedCount - MAX_NON_PINNED_CLIPS)
+                }
             }
+            synchronized(stateLock) {
+                lastSavedClip = ClipSignature(
+                    textHash = text.hashCode(),
+                    text = text,
+                    timestampMs = now
+                )
+                if (lastInternalWrite?.matches(text) == false) {
+                    lastInternalWrite = null
+                }
+            }
+            true
         }
     }
 
