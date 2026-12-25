@@ -4,7 +4,6 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -210,7 +209,9 @@ fun SettingsHardwareSection(
     settings: PadKeySettings,
     letterLongPressEditor: @Composable () -> Unit
 ) {
-    var showAdvancedHw by remember { mutableStateOf(false) }
+    var pkgDraft by remember { mutableStateOf("") }
+    val presetPkgSet = remember { AppPrefs.QUICK_TOGGLE_APPS.map { it.first }.toSet() }
+    val customIgnored = settings.ignoredPackages.filter { it !in presetPkgSet }.sorted()
 
     @Composable
     fun HardwareCandidateBarLivePreview(settings: PadKeySettings) {
@@ -473,20 +474,57 @@ fun SettingsHardwareSection(
                     checked = settings.autoSwitchImeWhenNoHardwareKeyboard,
                     onCheckedChange = { AppPrefs.setAutoSwitchImeWhenNoHardwareKeyboard(it) }
                 )
+                HorizontalDivider(thickness = 0.5.dp)
+                SettingSwitchRow(
+                    title = "数字 / 标点键长按出快捷符号",
+                    subtitle = "长按 1..0 / - / = / , / . 等替换为常用中文/数学符号",
+                    checked = settings.enableSymbolLongPress,
+                    onCheckedChange = { AppPrefs.setEnableSymbolLongPress(it) }
+                )
+                SettingSwitchRow(
+                    title = "英文模式字母长按出自定义符号",
+                    subtitle = "开启后按住字母 0.4 秒替换为进阶微调中 A–Z 对照表内容",
+                    checked = settings.enableLetterLongPress,
+                    onCheckedChange = { AppPrefs.setEnableLetterLongPress(it) }
+                )
                 TextButton(onClick = { AppPrefs.resetIdlePillPosition() }) { Text("重置角落浮标位置") }
             }
         }
 
-        // 2b. App Ignore / Passthrough List (Moonlight, Termux, Password Managers, custom packages)
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+        // 3. Collapsible Advanced Fine-Tuning: A-Z 26-Key Long-Press Map + App Passthrough Packages
+        CollapsibleAdvancedSection(
+            title = "进阶微调",
+            subtitle = "英文 A–Z 长按 26 键映射 (${settings.letterLongPressMap.size}/26) · 应用直通包名列表 (${settings.ignoredPackages.size})",
+            defaultExpanded = false,
+            matchKeys = setOf(
+                SettingsSectionKeys.HARDWARE_LETTER_LONG_PRESS,
+                SettingsSectionKeys.HARDWARE_PASSTHROUGH_APPS
+            )
         ) {
-            var pkgDraft by remember { mutableStateOf("") }
-            val presetPkgSet = remember { AppPrefs.QUICK_TOGGLE_APPS.map { it.first }.toSet() }
-            val customIgnored = settings.ignoredPackages.filter { it !in presetPkgSet }.sorted()
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("应用屏蔽 / 键盘直通列表", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            CollapsibleAdvancedItemBlock(sectionKey = SettingsSectionKeys.HARDWARE_LETTER_LONG_PRESS) {
+                Text(
+                    text = "物理键盘英文 A–Z 长按自定义映射",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = if (settings.enableLetterLongPress) {
+                        "点按任意字母可自定义长按 0.4 秒输出的符号或文本"
+                    } else {
+                        "开启上方「英文模式字母长按出自定义符号」后生效，可提前配置对照表"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                letterLongPressEditor()
+            }
+
+            CollapsibleAdvancedItemBlock(sectionKey = SettingsSectionKeys.HARDWARE_PASSTHROUGH_APPS) {
+                Text(
+                    text = "应用屏蔽 / 键盘直通包名列表",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
                 Text(
                     text = "选中应用时，外接键盘按键直接透传给宿主且跳过剪贴板监听，避免与串流（Moonlight/Parsec）、终端（Termux）或密码管理器冲突。",
                     style = MaterialTheme.typography.bodySmall,
@@ -532,46 +570,6 @@ fun SettingsHardwareSection(
                             pkgDraft = ""
                         }
                     ) { Text("添加") }
-                }
-            }
-        }
-
-        // 3. Physical Long-Press Mapping (folded by default)
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showAdvancedHw = !showAdvancedHw },
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("物理键长按符号映射", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = if (showAdvancedHw) "收起 ▴" else "展开 ▾",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                AnimatedVisibility(visible = showAdvancedHw) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SettingSwitchRow(
-                            title = "数字 / 标点键长按出快捷符号",
-                            subtitle = "长按 1..0 / - / = / , / . 等替换为常用中文/数学符号",
-                            checked = settings.enableSymbolLongPress,
-                            onCheckedChange = { AppPrefs.setEnableSymbolLongPress(it) }
-                        )
-                        SettingSwitchRow(
-                            title = "英文模式字母长按出自定义符号",
-                            subtitle = "开启后按住字母 0.4 秒替换为下方对照表内容",
-                            checked = settings.enableLetterLongPress,
-                            onCheckedChange = { AppPrefs.setEnableLetterLongPress(it) }
-                        )
-                        letterLongPressEditor()
-                    }
                 }
             }
         }

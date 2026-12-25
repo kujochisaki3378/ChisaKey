@@ -79,10 +79,8 @@ enum class KeyboardHotspot(val label: String) {
 }
 
 data class SettingsQuickSearchEntry(
-    val title: String,
-    val keywords: String,
-    val targetPage: String,
-    val hotspot: KeyboardHotspot? = null
+    val title: String, val keywords: String, val targetPage: String,
+    val hotspot: KeyboardHotspot? = null, val sectionKey: String? = null
 )
 
 val SETTINGS_SEARCH_INDEX: List<SettingsQuickSearchEntry> = listOf(
@@ -91,26 +89,28 @@ val SETTINGS_SEARCH_INDEX: List<SettingsQuickSearchEntry> = listOf(
     SettingsQuickSearchEntry("问题排查与诊断日志（一键复制机型环境与最近崩溃日志）", "问题排查 诊断日志 崩溃 闪退 复制诊断 机型 环境 日志 wenanti zhenduan rizhi", "home"),
     // ── 拼音与候选 ──
     SettingsQuickSearchEntry("双拼方案（小鹤 / 自然码 / 微软 / 搜狗）、显示拼音/显示键位与模糊音总开关", "拼音 双拼 方案 小鹤 自然码 微软 搜狗 显示键位 显示拼音 编码 模糊音 shuangpin fangan jianwei xianshi mohuyin pinyin", "pinyin"),
-    SettingsQuickSearchEntry("模糊音单对精细调整（z↔zh / c↔ch / s↔sh / an↔ang / en↔eng / in↔ing / n↔l / f↔h / r↔l）", "模糊音 单对 精细 调整 平舌 翘舌 前后鼻音 南方 mohuyin danhui jingxi", "pinyin"),
+    SettingsQuickSearchEntry("模糊音单对精细调整（z↔zh / c↔ch / s↔sh / an↔ang / en↔eng / in↔ing / n↔l / f↔h / r↔l）", "模糊音 单对 精细 调整 平舌 翘舌 前后鼻音 南方 mohuyin danhui jingxi", "pinyin", sectionKey = SettingsSectionKeys.PINYIN_FUZZY_PAIRS),
     SettingsQuickSearchEntry("拼音按键自动纠错（相邻键误触 / 漏键自动改写）", "拼音 自动纠错 误触 漏键 改写 相邻键 zidong jiucuo wuchu", "pinyin"),
     SettingsQuickSearchEntry("输入框内联预编辑（实时显示未上屏拼音）", "内联 预编辑 实时显示 拼音 下划线 光标 composing inline neilian yubianji", "pinyin"),
     SettingsQuickSearchEntry("单字自动调频学习 & 一键清空已学习词频与二元习惯", "单字 学习 调频 清空学习 词频 二元 习惯 danzi xuexi qingkong", "pinyin"),
-    SettingsQuickSearchEntry("下一词联想与自定义联想规则（如 呢 → ？）", "联想 下一词 自定义联想规则 关联 预测 问号 lianxiang guize yuce", "pinyin"),
-    SettingsQuickSearchEntry("人名候选过滤 & 自定义人名", "人名 屏蔽 过滤 姓名 自定义人名 renming xingming", "pinyin"),
+    SettingsQuickSearchEntry("下一词联想与自定义联想规则（如 呢 → ？）", "联想 下一词 自定义联想规则 关联 预测 问号 lianxiang guize yuce", "pinyin", sectionKey = SettingsSectionKeys.PINYIN_CUSTOM_NEXT_WORD),
+    SettingsQuickSearchEntry("人名候选过滤 & 自定义人名", "人名 屏蔽 过滤 姓名 自定义人名 renming xingming", "pinyin", sectionKey = SettingsSectionKeys.PINYIN_PERSON_NAMES),
     SettingsQuickSearchEntry("中英混输 / 英文自动空格、纠错、句首大写、双击句号 / 云拼音", "中英 混输 英文 预测 空格 纠错 大写 双击句号 邮箱 云拼音 联网 zhongying hunshu yingwen yunpinyin", "pinyin"),
     SettingsQuickSearchEntry("符号联想 / Emoji 联想 / 颜文字直出 / 化学式快速输入 (vc 模式)", "符号 联想 emoji 颜文字 直出 化学 化学式 离子 上标 下标 vc fuhao huaxue yanwenzi", "symbols"),
     // ── 软键盘布局 ──
     SettingsQuickSearchEntry("竖屏 / 横屏独立布局（26 / 18 / 14 / 九键）、分体宽度、14/18 左侧符号栏、悬浮小键盘", "竖屏 横屏 布局 26 18 14 九键 t9 分体 宽度 悬浮 小键盘 符号栏 shuping hengping fenti xuanfu", "layout"),
     SettingsQuickSearchEntry("顶部独立数字行 & 底部快捷垫高条 & 底行按键管理", "数字行 5行 底行 按键 管理 垫高条 小窗 shuzi dihang diangao", "layout"),
+    SettingsQuickSearchEntry("底部垫高条高度与左右留白（进阶微调）", "垫高条 高度 左右 留白 避让 间隔 进阶微调 diangao liubai gaodu", "layout", sectionKey = SettingsSectionKeys.LAYOUT_CHIN_TUNE),
+    SettingsQuickSearchEntry("候选栏微触控板像素宽度（进阶微调）", "候选栏 微触控 微触控板 宽度 像素 进阶微调 weichukong kuandu", "layout", sectionKey = SettingsSectionKeys.LAYOUT_TRACKPAD_WIDTH),
     SettingsQuickSearchEntry("拼音候选单独顶出一行（竖屏 / 横屏独立）", "拼音 候选 单独 一行 顶出 不遮挡 pinyin houxuan dingchu", "layout"),
     // ── 按键与手势 ──
-    SettingsQuickSearchEntry("逐键上滑自定义 & 字母长按行为 & 长按触发延时", "逐键 上滑 自定义 长按 行为 延时 触发 shanghua changan yanshi", "gestures"),
+    SettingsQuickSearchEntry("逐键上滑自定义 & 字母长按行为 & 长按触发延时", "逐键 上滑 自定义 长按 行为 延时 触发 毫秒 shanghua changan yanshi", "gestures", sectionKey = SettingsSectionKeys.GESTURES_LONG_PRESS_DELAY),
     SettingsQuickSearchEntry("大写锁定触发方式 & 中文模式单击 Shift 连续大写", "大写 锁定 shift 双击 长按 caps 连续大写 字母大写 daxie suoding", "gestures"),
     SettingsQuickSearchEntry("退格删字后行为 & 左滑快删", "退格 删除 撤回 改选 切词 左滑 快删 tuige shanchu", "gestures"),
     SettingsQuickSearchEntry("滑移光标（仅空格 / 全键盘 / 底部长条 / 触发距离）", "光标 滑动 空格 吞键 灵敏度 距离 跨行 底部长条 guangbiao huadong", "gestures"),
     SettingsQuickSearchEntry("分体双空格分工 & Shift 拖动 2D 跨行选区", "分体 双空格 分工 选区 2d 跨行 拖动 fenti shuangkongge", "gestures"),
-    SettingsQuickSearchEntry("按键震动 / 场景细分震动 / 按键气泡弹窗", "震动 马达 触感 场景 细分 气泡 弹窗 originos zhendong qipao", "gestures"),
-    SettingsQuickSearchEntry("触控护栏 / 动态热区 / 热区自学习 / 重置触控偏移校准", "触控 护栏 动态 热区 自学习 偏移 校准 重置 chukong hrequ", "gestures"),
+    SettingsQuickSearchEntry("按键震动 / 场景细分震动 / 按键气泡弹窗", "震动 马达 触感 场景 细分 气泡 弹窗 originos zhendong qipao", "gestures", sectionKey = SettingsSectionKeys.GESTURES_HAPTIC_SCENES),
+    SettingsQuickSearchEntry("触控护栏 / 动态热区 / 热区自学习 / 重置触控偏移校准", "触控 护栏 动态 热区 自学习 偏移 校准 重置 chukong hrequ", "gestures", sectionKey = SettingsSectionKeys.GESTURES_TOUCH_CALIBRATION),
     // ── 外观与主题 ──
     SettingsQuickSearchEntry("外观主题 & 主题预设 & 跟随系统日夜配对 & 自定义配色与圆角", "皮肤 主题 预设 配色 圆角 跟随系统 日夜 浅色 深色 zhuti pifu yushe peise riye", "appearance"),
     SettingsQuickSearchEntry("工具栏按钮顺序与对齐", "工具栏 顺序 排列 对齐 按钮 gongjulan shunxu duiqi", "appearance"),
@@ -128,8 +128,8 @@ val SETTINGS_SEARCH_INDEX: List<SettingsQuickSearchEntry> = listOf(
     SettingsQuickSearchEntry("外接键盘候选条大小调整（80%–150%）", "外接 物理 候选条 大小 缩放 字号 waijie wuli houxuan daxiao", "hardware"),
     SettingsQuickSearchEntry("外接键盘猜词功能（输入后联想下一词 / 删除后改选）", "外接 物理 键盘 猜词 联想 下一词 删除 改选 开关 waijie wuli caici lianxiang shanchu", "hardware"),
     SettingsQuickSearchEntry("外接物理键盘时弹出虚拟键盘（软键盘策略）", "物理键盘 虚拟键盘 软键盘 策略 一体壳 弹出 ruanjianpan wuli", "hardware"),
-    SettingsQuickSearchEntry("外接键盘快捷键、热键、浮条与字母长按", "实体 物理 蓝牙 快捷键 热键 alt+v alt+s 浮条 角落 长按 kuaijiejian", "hardware"),
-    SettingsQuickSearchEntry("应用屏蔽 / 直通列表（Moonlight 串流 / Termux 终端 / 密码管理器）", "屏蔽 直通 moonlight termux parsec steam 串流 终端 密码 pingbi zhitong", "hardware"),
+    SettingsQuickSearchEntry("外接键盘快捷键、热键、浮条与字母长按", "实体 物理 蓝牙 快捷键 热键 alt+v alt+s 浮条 角落 长按 映射 kuaijiejian", "hardware", sectionKey = SettingsSectionKeys.HARDWARE_LETTER_LONG_PRESS),
+    SettingsQuickSearchEntry("应用屏蔽 / 直通列表（Moonlight 串流 / Termux 终端 / 密码管理器）", "屏蔽 直通 moonlight termux parsec steam 串流 终端 密码 包名 pingbi zhitong", "hardware", sectionKey = SettingsSectionKeys.HARDWARE_PASSTHROUGH_APPS),
     // ── 词库与备份 ──
     SettingsQuickSearchEntry("扩展专业词库（白霜 / 万象 / 萌娘 / 搜狗直导）与 Tier-3 权重归一化", "专业词库 ext dict 扩展 词库 tier-3 归一化 权重 白霜 万象 萌娘 搜狗 ciku", "lexicon"),
     SettingsQuickSearchEntry("本地导入词库（.scel / .yaml）& 高阶语言模型（Rime .gram 外挂下载/导入）", "本地 导入 词库 scel yaml 清空 语言模型 语法模型 gram 万象 外挂 yuyanmoxing moxing bendi daoru", "lexicon"),

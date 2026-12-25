@@ -25,6 +25,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -49,6 +50,7 @@ import com.padkeyext.data.prefs.ChineseKeyLayout
 import com.padkeyext.data.prefs.PadKeySettings
 import com.padkeyext.ime.SoftHapticFeedback
 import com.padkeyext.ime.SoftHapticKind
+import kotlin.math.roundToInt
 
 /* ---------------------------------------------------------------------------------------------
  * KEYBOARD hub helpers (settings-s2 T1).
@@ -455,6 +457,157 @@ internal fun SoftHapticDiagnosticBlock() {
                     }
                 }) { Text("去开启系统触感") }
             }
+        }
+    }
+}
+
+/* ------------------------------ collapsible advanced sections ------------------------------- */
+
+/**
+ * Collapsed-by-default fine-tuning parameters for the LAYOUT tab:
+ * bottom chin height & horizontal padding sliders + candidate micro-trackpad width slider.
+ */
+@Composable
+internal fun SoftLayoutAdvancedSection(
+    settings: PadKeySettings,
+    editingLandscape: Boolean
+) {
+    val profile = if (editingLandscape) settings.landscapeSoftProfile else settings.portraitSoftProfile
+    val orientLabel = if (editingLandscape) "横屏独立" else "竖屏独立"
+    CollapsibleAdvancedSection(
+        title = "进阶微调",
+        subtitle = "底部垫高条高度 (${profile.bottomChinHeightDp}dp) 与左右留白 (${profile.bottomChinHorizontalPaddingDp}dp) · 微触控板宽度 (${profile.candidateTrackpadWidthDp}dp)",
+        badge = orientLabel,
+        defaultExpanded = false,
+        matchKeys = setOf(
+            SettingsSectionKeys.LAYOUT_CHIN_TUNE,
+            SettingsSectionKeys.LAYOUT_TRACKPAD_WIDTH
+        )
+    ) {
+        CollapsibleAdvancedItemBlock(sectionKey = SettingsSectionKeys.LAYOUT_CHIN_TUNE) {
+            Text(
+                text = "底部垫高条高度与左右留白（$orientLabel）",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (!profile.bottomChinEnabled) {
+                Text(
+                    text = "当前未开启上方「底部快捷垫高条」，开启后下方参数即时生效",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                text = "垫高条高度：${profile.bottomChinHeightDp} dp",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Slider(
+                value = profile.bottomChinHeightDp.toFloat(),
+                onValueChange = { AppPrefs.setSoftKeyboardBottomChinHeightDp(editingLandscape, it.roundToInt()) },
+                valueRange = AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP.toFloat()..AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP.toFloat()
+            )
+            Text(
+                text = "底栏两侧避让间隔：${profile.bottomChinHorizontalPaddingDp} dp（主键盘/剪贴板/符号面板同步）",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Slider(
+                value = profile.bottomChinHorizontalPaddingDp.toFloat(),
+                onValueChange = { AppPrefs.setSoftBottomChinHorizontalPaddingDp(editingLandscape, it.roundToInt()) },
+                valueRange = AppPrefs.MIN_BOTTOM_CHIN_HORIZ_PADDING_DP.toFloat()..AppPrefs.MAX_BOTTOM_CHIN_HORIZ_PADDING_DP.toFloat()
+            )
+        }
+
+        CollapsibleAdvancedItemBlock(sectionKey = SettingsSectionKeys.LAYOUT_TRACKPAD_WIDTH) {
+            Text(
+                text = "候选栏微触控板像素宽度（$orientLabel）",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (!profile.enableCandidateTrackpad) {
+                Text(
+                    text = "开启上方「候选栏微触控选词条」（分体 / 宽屏 / 横屏）后生效",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                text = "微触控条宽度：${profile.candidateTrackpadWidthDp} dp",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Slider(
+                value = profile.candidateTrackpadWidthDp.toFloat(),
+                onValueChange = { AppPrefs.setCandidateTrackpadWidthDp(editingLandscape, it.roundToInt()) },
+                valueRange = AppPrefs.MIN_CANDIDATE_TRACKPAD_WIDTH_DP.toFloat()..AppPrefs.MAX_CANDIDATE_TRACKPAD_WIDTH_DP.toFloat()
+            )
+        }
+    }
+}
+
+/**
+ * Collapsed-by-default fine-tuning parameters for the GESTURES tab:
+ * long-press delay ms slider, per-scene haptic toggles, and touch hit-offset auto-learn / reset.
+ */
+@Composable
+internal fun SoftGesturesAdvancedSection(settings: PadKeySettings) {
+    val context = LocalContext.current
+    CollapsibleAdvancedSection(
+        title = "进阶微调",
+        subtitle = "长按延时 (${settings.softLongPressDelayMs}ms) · 按场景细分震动（已关 ${settings.disabledSoftHapticKinds.size} 类） · 触控热区偏移校准",
+        defaultExpanded = false,
+        matchKeys = setOf(
+            SettingsSectionKeys.GESTURES_LONG_PRESS_DELAY,
+            SettingsSectionKeys.GESTURES_HAPTIC_SCENES,
+            SettingsSectionKeys.GESTURES_TOUCH_CALIBRATION
+        )
+    ) {
+        CollapsibleAdvancedItemBlock(sectionKey = SettingsSectionKeys.GESTURES_LONG_PRESS_DELAY) {
+            Text(
+                text = "长按触发延时：${settings.softLongPressDelayMs} ms（${AppPrefs.MIN_SOFT_LONG_PRESS_DELAY_MS}–${AppPrefs.MAX_SOFT_LONG_PRESS_DELAY_MS} ms）",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            Slider(
+                value = settings.softLongPressDelayMs.toFloat(),
+                onValueChange = { AppPrefs.setSoftLongPressDelayMs(it.roundToInt()) },
+                valueRange = AppPrefs.MIN_SOFT_LONG_PRESS_DELAY_MS.toFloat()..AppPrefs.MAX_SOFT_LONG_PRESS_DELAY_MS.toFloat()
+            )
+            Text(
+                text = "调小更灵敏、调大更防误触；软键盘长按/上滑与退格连删共用该延时",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        CollapsibleAdvancedItemBlock(sectionKey = SettingsSectionKeys.GESTURES_HAPTIC_SCENES) {
+            if (!settings.enableSoftHapticFeedback) {
+                Text(
+                    text = "当前未开启上方「按键震动反馈」，开启后分场景设置生效",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            SoftHapticSceneChips(settings = settings)
+        }
+
+        CollapsibleAdvancedItemBlock(sectionKey = SettingsSectionKeys.GESTURES_TOUCH_CALIBRATION) {
+            Text(
+                text = "触控热区偏移校准",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            SettingSwitchRow(
+                title = "触控偏移自学习",
+                subtitle = "自动贴合个人拇指按压习惯（密码框与无痕输入框停用）",
+                checked = settings.enableDynamicKeyHitAutoLearn,
+                onCheckedChange = { AppPrefs.setEnableDynamicKeyHitAutoLearn(it) }
+            )
+            OutlinedButton(onClick = {
+                AppPrefs.resetKeyTouchOffsets()
+                Toast.makeText(context, "已重置触控偏移校准数据", Toast.LENGTH_SHORT).show()
+            }) { Text("重置触控偏移校准") }
         }
     }
 }

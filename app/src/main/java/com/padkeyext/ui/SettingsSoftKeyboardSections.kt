@@ -1,7 +1,6 @@
 package com.padkeyext.ui
 
 import android.content.res.Configuration
-import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -26,7 +25,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -45,7 +43,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
@@ -682,16 +679,6 @@ fun SettingsSoftKeyboardLayoutSection(settings: PadKeySettings) {
                         checked = profile.candidateTrackpadOnLeft,
                         onCheckedChange = { AppPrefs.setCandidateTrackpadOnLeft(editingLandscape, it) }
                     )
-                    Text(
-                        text = "微触控条宽度：${profile.candidateTrackpadWidthDp} dp",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Slider(
-                        value = profile.candidateTrackpadWidthDp.toFloat(),
-                        onValueChange = { AppPrefs.setCandidateTrackpadWidthDp(editingLandscape, it.roundToInt()) },
-                        valueRange = AppPrefs.MIN_CANDIDATE_TRACKPAD_WIDTH_DP.toFloat()..AppPrefs.MAX_CANDIDATE_TRACKPAD_WIDTH_DP.toFloat()
-                    )
                 }
             }
         }
@@ -724,26 +711,6 @@ fun SettingsSoftKeyboardLayoutSection(settings: PadKeySettings) {
                 onCheckedChange = { AppPrefs.setSoftKeyboardBottomChinEnabled(editingLandscape, it) }
             )
             if (profile.bottomChinEnabled) {
-                Text(
-                    text = "垫高条高度：${profile.bottomChinHeightDp} dp",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Slider(
-                    value = profile.bottomChinHeightDp.toFloat(),
-                    onValueChange = { AppPrefs.setSoftKeyboardBottomChinHeightDp(editingLandscape, it.roundToInt()) },
-                    valueRange = AppPrefs.MIN_BOTTOM_CHIN_HEIGHT_DP.toFloat()..AppPrefs.MAX_BOTTOM_CHIN_HEIGHT_DP.toFloat()
-                )
-                Text(
-                    text = "底栏两侧避让间隔：${profile.bottomChinHorizontalPaddingDp} dp（主键盘/剪贴板/符号面板同步）",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Slider(
-                    value = profile.bottomChinHorizontalPaddingDp.toFloat(),
-                    onValueChange = { AppPrefs.setSoftBottomChinHorizontalPaddingDp(editingLandscape, it.roundToInt()) },
-                    valueRange = AppPrefs.MIN_BOTTOM_CHIN_HORIZ_PADDING_DP.toFloat()..AppPrefs.MAX_BOTTOM_CHIN_HORIZ_PADDING_DP.toFloat()
-                )
                 Text("底栏右侧快捷入口（横竖屏共用）", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     chinActions.forEach { (action, label) ->
@@ -756,6 +723,8 @@ fun SettingsSoftKeyboardLayoutSection(settings: PadKeySettings) {
                 }
             }
         }
+
+        SoftLayoutAdvancedSection(settings = settings, editingLandscape = editingLandscape)
 
         if (!profile.splitEnabled) {
             SoftBottomRowOrderCard(
@@ -772,7 +741,6 @@ fun SettingsSoftKeyboardLayoutSection(settings: PadKeySettings) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsSoftKeyboardGesturesSection(settings: PadKeySettings) {
-    val context = LocalContext.current
     val view = LocalView.current
     val config = LocalConfiguration.current
     val isLandscapeNow = config.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -812,23 +780,6 @@ fun SettingsSoftKeyboardGesturesSection(settings: PadKeySettings) {
                 },
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Column {
-                Text(
-                    text = "长按触发延时：${settings.softLongPressDelayMs} ms（${AppPrefs.MIN_SOFT_LONG_PRESS_DELAY_MS}–${AppPrefs.MAX_SOFT_LONG_PRESS_DELAY_MS} ms）",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Slider(
-                    value = settings.softLongPressDelayMs.toFloat(),
-                    onValueChange = { AppPrefs.setSoftLongPressDelayMs(it.roundToInt()) },
-                    valueRange = AppPrefs.MIN_SOFT_LONG_PRESS_DELAY_MS.toFloat()..AppPrefs.MAX_SOFT_LONG_PRESS_DELAY_MS.toFloat()
-                )
-                Text(
-                    text = "调小更灵敏、调大更防误触；软键盘长按/上滑与退格连删共用该延时",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
             HorizontalDivider(thickness = 0.5.dp)
             Text("大写锁定开启方式", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -984,7 +935,6 @@ fun SettingsSoftKeyboardGesturesSection(settings: PadKeySettings) {
                         SoftHapticFeedback.perform(view, SoftHapticKind.CHAR_TAP)
                     }
                 )
-                SoftHapticSceneChips(settings = settings)
                 SoftHapticDiagnosticBlock()
             }
             HorizontalDivider(thickness = 0.5.dp)
@@ -1008,17 +958,9 @@ fun SettingsSoftKeyboardGesturesSection(settings: PadKeySettings) {
                 checked = settings.enableDynamicKeyHitTarget,
                 onCheckedChange = { AppPrefs.setEnableDynamicKeyHitTarget(it) }
             )
-            SettingSwitchRow(
-                title = "触控偏移自学习",
-                subtitle = "自动贴合个人拇指按压习惯（密码框与无痕输入框停用）",
-                checked = settings.enableDynamicKeyHitAutoLearn,
-                onCheckedChange = { AppPrefs.setEnableDynamicKeyHitAutoLearn(it) }
-            )
-            OutlinedButton(onClick = {
-                AppPrefs.resetKeyTouchOffsets()
-                Toast.makeText(context, "已重置触控偏移校准数据", Toast.LENGTH_SHORT).show()
-            }) { Text("重置触控偏移校准") }
         }
+
+        SoftGesturesAdvancedSection(settings = settings)
     }
 }
 

@@ -48,7 +48,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -201,10 +203,13 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
 
     var currentNav by remember(initialPageId) { mutableStateOf(SettingsNav.fromId(initialPageId)) }
     var selectedHotspot by remember { mutableStateOf<KeyboardHotspot?>(null) }
+    var sectionHighlight by remember { mutableStateOf<SettingsSectionHighlight?>(null) }
+    var highlightNonce by remember { mutableIntStateOf(0) }
     var canOverlay by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var imeStatus by remember { mutableStateOf(checkImeStatus(context)) }
 
     BackHandler(enabled = !useSidebar && currentNav != SettingsNav.HOME) {
+        sectionHighlight = null
         currentNav = SettingsNav.HOME
     }
 
@@ -238,7 +243,17 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val jumpToPage: (String) -> Unit = { id -> currentNav = SettingsNav.fromId(id) }
+    val jumpToPage: (String) -> Unit = { id ->
+        sectionHighlight = null
+        currentNav = SettingsNav.fromId(id)
+    }
+    val jumpToSection: (String, String?) -> Unit = { id, sectionKey ->
+        currentNav = SettingsNav.fromId(id)
+        sectionHighlight = sectionKey?.let {
+            highlightNonce += 1
+            SettingsSectionHighlight(sectionKey = it, nonce = highlightNonce)
+        }
+    }
 
     crashLogDialogText?.let { logText ->
         AlertDialog(
@@ -405,7 +420,10 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                                 color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface.copy(alpha = 0.0f),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { currentNav = nav }
+                                    .clickable {
+                                        sectionHighlight = null
+                                        currentNav = nav
+                                    }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
@@ -528,17 +546,20 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold
                         )
-                        SettingsPageBody(
-                            nav = currentNav,
-                            settings = settings,
-                            database = database,
-                            imeStatus = imeStatus,
-                            imeRunning = imeRunning,
-                            canOverlay = canOverlay,
-                            selectedHotspot = selectedHotspot,
-                            onSelectHotspot = { selectedHotspot = it },
-                            onJumpToPage = jumpToPage
-                        )
+                        CompositionLocalProvider(LocalSettingsSectionHighlight provides sectionHighlight) {
+                            SettingsPageBody(
+                                nav = currentNav,
+                                settings = settings,
+                                database = database,
+                                imeStatus = imeStatus,
+                                imeRunning = imeRunning,
+                                canOverlay = canOverlay,
+                                selectedHotspot = selectedHotspot,
+                                onSelectHotspot = { selectedHotspot = it },
+                                onJumpToPage = jumpToPage,
+                                onJumpToSection = jumpToSection
+                            )
+                        }
                     }
                 }
             }
@@ -613,7 +634,10 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = MaterialTheme.colorScheme.surface,
-                                modifier = Modifier.clickable { currentNav = backTarget }
+                                modifier = Modifier.clickable {
+                                    sectionHighlight = null
+                                    currentNav = backTarget
+                                }
                             ) {
                                 Text(
                                     text = backLabel,
@@ -653,17 +677,20 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    SettingsPageBody(
-                        nav = currentNav,
-                        settings = settings,
-                        database = database,
-                        imeStatus = imeStatus,
-                        imeRunning = imeRunning,
-                        canOverlay = canOverlay,
-                        selectedHotspot = selectedHotspot,
-                        onSelectHotspot = { selectedHotspot = it },
-                        onJumpToPage = jumpToPage
-                    )
+                    CompositionLocalProvider(LocalSettingsSectionHighlight provides sectionHighlight) {
+                        SettingsPageBody(
+                            nav = currentNav,
+                            settings = settings,
+                            database = database,
+                            imeStatus = imeStatus,
+                            imeRunning = imeRunning,
+                            canOverlay = canOverlay,
+                            selectedHotspot = selectedHotspot,
+                            onSelectHotspot = { selectedHotspot = it },
+                            onJumpToPage = jumpToPage,
+                            onJumpToSection = jumpToSection
+                        )
+                    }
                 }
             }
         }
@@ -680,7 +707,8 @@ private fun SettingsPageBody(
     canOverlay: Boolean,
     selectedHotspot: KeyboardHotspot?,
     onSelectHotspot: (KeyboardHotspot?) -> Unit,
-    onJumpToPage: (String) -> Unit
+    onJumpToPage: (String) -> Unit,
+    onJumpToSection: (String, String?) -> Unit = { page, _ -> onJumpToPage(page) }
 ) {
     when (nav) {
         SettingsNav.HOME -> SettingsHomeDashboard(
@@ -690,7 +718,8 @@ private fun SettingsPageBody(
             canOverlay = canOverlay,
             selectedHotspot = selectedHotspot,
             onSelectHotspot = onSelectHotspot,
-            onJumpToPage = onJumpToPage
+            onJumpToPage = onJumpToPage,
+            onJumpToSection = onJumpToSection
         )
         SettingsNav.PINYIN -> SettingsPinyinAndCandidateSection(settings, database)
         SettingsNav.LAYOUT -> SettingsSoftKeyboardLayoutSection(settings)

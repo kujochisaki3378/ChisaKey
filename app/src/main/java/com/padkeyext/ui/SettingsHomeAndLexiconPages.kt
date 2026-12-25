@@ -74,7 +74,8 @@ internal fun SettingsHomeDashboard(
     canOverlay: Boolean,
     selectedHotspot: KeyboardHotspot?,
     onSelectHotspot: (KeyboardHotspot?) -> Unit,
-    onJumpToPage: (String) -> Unit
+    onJumpToPage: (String) -> Unit,
+    onJumpToSection: (String, String?) -> Unit = { page, _ -> onJumpToPage(page) }
 ) {
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
@@ -172,7 +173,7 @@ internal fun SettingsHomeDashboard(
                                     if (entry.hotspot != null) {
                                         onSelectHotspot(entry.hotspot)
                                     } else {
-                                        onJumpToPage(entry.targetPage)
+                                        onJumpToSection(entry.targetPage, entry.sectionKey)
                                     }
                                 }
                         ) {

@@ -2,7 +2,6 @@ package com.padkeyext.ui
 
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -59,8 +58,23 @@ fun SettingsPinyinAndCandidateSection(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var showFuzzyPairs by remember { mutableStateOf(false) }
     var showClearLearnedDialog by remember { mutableStateOf(false) }
+    var customRuleTrigger by remember { mutableStateOf("") }
+    var customRuleTargets by remember { mutableStateOf("") }
+    var customNameDraft by remember { mutableStateOf("") }
+    val fuzzyPairs = remember {
+        listOf(
+            "z_zh" to "z ↔ zh",
+            "c_ch" to "c ↔ ch",
+            "s_sh" to "s ↔ sh",
+            "an_ang" to "an ↔ ang",
+            "en_eng" to "en ↔ eng",
+            "in_ing" to "in ↔ ing",
+            "n_l" to "n ↔ l",
+            "f_h" to "f ↔ h",
+            "r_l" to "r ↔ l"
+        )
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         // ────────────────────────────── 拼音方案、模糊音与纠错 ──────────────────────────────
@@ -146,72 +160,6 @@ fun SettingsPinyinAndCandidateSection(
                     onCheckedChange = { AppPrefs.setFuzzyInitialNLFR(it) }
                 )
 
-                val fuzzyPairs = remember {
-                    listOf(
-                        "z_zh" to "z ↔ zh",
-                        "c_ch" to "c ↔ ch",
-                        "s_sh" to "s ↔ sh",
-                        "an_ang" to "an ↔ ang",
-                        "en_eng" to "en ↔ eng",
-                        "in_ing" to "in ↔ ing",
-                        "n_l" to "n ↔ l",
-                        "f_h" to "f ↔ h",
-                        "r_l" to "r ↔ l"
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surface
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showFuzzyPairs = !showFuzzyPairs },
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "按单对音节精细调整",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "总开关打开后，可单独关闭某一对音节（点亮=启用）",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Text(
-                                text = if (showFuzzyPairs) "收起 ▴" else "展开 ▾",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        AnimatedVisibility(visible = showFuzzyPairs) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                fuzzyPairs.forEach { (pairId, label) ->
-                                    val pairEnabled = settings.isFuzzyPairEnabled(pairId)
-                                    FilterChip(
-                                        selected = pairEnabled,
-                                        onClick = { AppPrefs.setFuzzyPairEnabled(pairId, !pairEnabled) },
-                                        label = { Text(label) }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
                 HorizontalDivider(thickness = 0.5.dp)
 
                 SettingSwitchRow(
@@ -253,230 +201,14 @@ fun SettingsPinyinAndCandidateSection(
                     onCheckedChange = { AppPrefs.setNextWordPrediction(isSoft = true, enabled = it) }
                 )
 
-                var showCustomNextWordEditor by remember { mutableStateOf(false) }
-                var customRuleTrigger by remember { mutableStateOf("") }
-                var customRuleTargets by remember { mutableStateOf("") }
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surface
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showCustomNextWordEditor = !showCustomNextWordEditor },
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "自定义下一词联想规则 (${settings.customNextWordRules.size})",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "如设置「呢 → ？」，打完「好呢」后候选栏首位自动推荐「？」",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Text(
-                                text = if (showCustomNextWordEditor) "收起 ▴" else "编辑 ▾",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        AnimatedVisibility(visible = showCustomNextWordEditor) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    listOf(
-                                        Triple("呢", listOf("？", "吧"), "+ 呢 → ？/吧"),
-                                        Triple("吗", listOf("？"), "+ 吗 → ？"),
-                                        Triple("哈哈", listOf("哈哈哈", "😂"), "+ 哈哈 → 哈哈哈")
-                                    ).forEach { (trig, cands, chipLabel) ->
-                                        FilterChip(
-                                            selected = trig in settings.customNextWordRules,
-                                            onClick = {
-                                                AppPrefs.upsertCustomNextWordRule(trig, cands)
-                                                Toast.makeText(context, "已添加联想规则「$trig → ${cands.joinToString(" / ")}」", Toast.LENGTH_SHORT).show()
-                                            },
-                                            label = { Text(chipLabel) }
-                                        )
-                                    }
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OutlinedTextField(
-                                        value = customRuleTrigger,
-                                        onValueChange = { customRuleTrigger = it.take(16) },
-                                        modifier = Modifier.weight(0.36f),
-                                        singleLine = true,
-                                        label = { Text("触发字词") }
-                                    )
-                                    OutlinedTextField(
-                                        value = customRuleTargets,
-                                        onValueChange = { customRuleTargets = it.take(80) },
-                                        modifier = Modifier.weight(0.64f),
-                                        singleLine = true,
-                                        label = { Text("联想词（逗号或空格分隔）") }
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End
-                                ) {
-                                    Button(
-                                        onClick = {
-                                            val trig = customRuleTrigger.trim()
-                                            val targets = customRuleTargets
-                                                .split(',', '，', '、', ' ')
-                                                .map { it.trim() }
-                                                .filter { it.isNotEmpty() }
-                                            if (trig.isEmpty() || targets.isEmpty()) {
-                                                Toast.makeText(context, "请填写触发字词和至少一个联想词", Toast.LENGTH_SHORT).show()
-                                            } else {
-                                                AppPrefs.upsertCustomNextWordRule(trig, targets)
-                                                customRuleTrigger = ""
-                                                customRuleTargets = ""
-                                                Toast.makeText(context, "已保存联想规则「$trig」", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    ) { Text("添加规则") }
-                                }
-                                if (settings.customNextWordRules.isNotEmpty()) {
-                                    HorizontalDivider(thickness = 0.5.dp)
-                                    settings.customNextWordRules.entries.forEach { (trig, cands) ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "$trig  →  ${cands.joinToString(" · ")}",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                modifier = Modifier.weight(1f),
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            TextButton(onClick = { AppPrefs.removeCustomNextWordRule(trig) }) {
-                                                Text("删除", color = MaterialTheme.colorScheme.error)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
                 HorizontalDivider(thickness = 0.5.dp)
 
                 SettingSwitchRow(
                     title = "屏蔽候选栏常见人名",
-                    subtitle = "开启后自动过滤主词典与扩展词库里的常见 2–3 字人名，避免打普通字词时被姓名占满候选（不影响常用词与下方自定义人名）",
+                    subtitle = "开启后自动过滤主词典与扩展词库里的常见 2–3 字人名，避免打普通字词时被姓名占满候选（不影响常用词与进阶微调中的自定义人名）",
                     checked = settings.hidePersonNameCandidates,
                     onCheckedChange = { AppPrefs.setHidePersonNameCandidates(it) }
                 )
-
-                var showCustomPersonNames by remember { mutableStateOf(false) }
-                var customNameDraft by remember { mutableStateOf("") }
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surface
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showCustomPersonNames = !showCustomPersonNames },
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "自定义人名 (${settings.customPersonNames.size})",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "自动识别全拼与首字母简拼，即使开启人名屏蔽也始终置顶显示",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Text(
-                                text = if (showCustomPersonNames) "收起 ▴" else "管理 ▾",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        AnimatedVisibility(visible = showCustomPersonNames) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "直接填姓名即可（如「林千纱」）；遇多音姓氏可写「单田芳=shantianfang」",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OutlinedTextField(
-                                        value = customNameDraft,
-                                        onValueChange = { customNameDraft = it.take(48) },
-                                        modifier = Modifier.weight(1f),
-                                        singleLine = true,
-                                        label = { Text("输入人名（或 姓名=拼音）") }
-                                    )
-                                    Button(onClick = {
-                                        val entry = customNameDraft.trim()
-                                        if (entry.isEmpty()) {
-                                            Toast.makeText(context, "请先输入人名", Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            AppPrefs.addCustomPersonName(entry)
-                                            customNameDraft = ""
-                                            Toast.makeText(context, "已添加自定义人名「$entry」", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }) { Text("添加") }
-                                }
-                                if (settings.customPersonNames.isNotEmpty()) {
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        settings.customPersonNames.forEach { entry ->
-                                            FilterChip(
-                                                selected = true,
-                                                onClick = {
-                                                    AppPrefs.removeCustomPersonName(entry)
-                                                    Toast.makeText(context, "已移除「$entry」", Toast.LENGTH_SHORT).show()
-                                                },
-                                                label = { Text("$entry  ✕") }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
 
                 HorizontalDivider(thickness = 0.5.dp)
 
@@ -645,6 +377,192 @@ fun SettingsPinyinAndCandidateSection(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+
+        // ────────────────────────────── 进阶微调（默认折叠） ──────────────────────────────
+        CollapsibleAdvancedSection(
+            title = "进阶微调",
+            subtitle = "9 对单对模糊音微调 · 自定义下一词规则 (${settings.customNextWordRules.size}) · 人名白名单 (${settings.customPersonNames.size})",
+            defaultExpanded = false,
+            matchKeys = setOf(
+                SettingsSectionKeys.PINYIN_FUZZY_PAIRS,
+                SettingsSectionKeys.PINYIN_CUSTOM_NEXT_WORD,
+                SettingsSectionKeys.PINYIN_PERSON_NAMES
+            )
+        ) {
+            CollapsibleAdvancedItemBlock(sectionKey = SettingsSectionKeys.PINYIN_FUZZY_PAIRS) {
+                Text(
+                    text = "按单对音节精细调整模糊音",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "上方模糊音总开关打开后，可单独关闭某一对音节（点亮=启用）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    fuzzyPairs.forEach { (pairId, label) ->
+                        val pairEnabled = settings.isFuzzyPairEnabled(pairId)
+                        FilterChip(
+                            selected = pairEnabled,
+                            onClick = { AppPrefs.setFuzzyPairEnabled(pairId, !pairEnabled) },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+
+            CollapsibleAdvancedItemBlock(sectionKey = SettingsSectionKeys.PINYIN_CUSTOM_NEXT_WORD) {
+                Text(
+                    text = "自定义下一词联想规则 (${settings.customNextWordRules.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "如设置「呢 → ？」，打完「好呢」后候选栏首位自动推荐「？」",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(
+                        Triple("呢", listOf("？", "吧"), "+ 呢 → ？/吧"),
+                        Triple("吗", listOf("？"), "+ 吗 → ？"),
+                        Triple("哈哈", listOf("哈哈哈", "😂"), "+ 哈哈 → 哈哈哈")
+                    ).forEach { (trig, cands, chipLabel) ->
+                        FilterChip(
+                            selected = trig in settings.customNextWordRules,
+                            onClick = {
+                                AppPrefs.upsertCustomNextWordRule(trig, cands)
+                                Toast.makeText(context, "已添加联想规则「$trig → ${cands.joinToString(" / ")}」", Toast.LENGTH_SHORT).show()
+                            },
+                            label = { Text(chipLabel) }
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = customRuleTrigger,
+                        onValueChange = { customRuleTrigger = it.take(16) },
+                        modifier = Modifier.weight(0.36f),
+                        singleLine = true,
+                        label = { Text("触发字词") }
+                    )
+                    OutlinedTextField(
+                        value = customRuleTargets,
+                        onValueChange = { customRuleTargets = it.take(80) },
+                        modifier = Modifier.weight(0.64f),
+                        singleLine = true,
+                        label = { Text("联想词（逗号或空格分隔）") }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Button(
+                        onClick = {
+                            val trig = customRuleTrigger.trim()
+                            val targets = customRuleTargets
+                                .split(',', '，', '、', ' ')
+                                .map { it.trim() }
+                                .filter { it.isNotEmpty() }
+                            if (trig.isEmpty() || targets.isEmpty()) {
+                                Toast.makeText(context, "请填写触发字词和至少一个联想词", Toast.LENGTH_SHORT).show()
+                            } else {
+                                AppPrefs.upsertCustomNextWordRule(trig, targets)
+                                customRuleTrigger = ""
+                                customRuleTargets = ""
+                                Toast.makeText(context, "已保存联想规则「$trig」", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    ) { Text("添加规则") }
+                }
+                if (settings.customNextWordRules.isNotEmpty()) {
+                    HorizontalDivider(thickness = 0.5.dp)
+                    settings.customNextWordRules.entries.forEach { (trig, cands) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "$trig  →  ${cands.joinToString(" · ")}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            TextButton(onClick = { AppPrefs.removeCustomNextWordRule(trig) }) {
+                                Text("删除", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+
+            CollapsibleAdvancedItemBlock(sectionKey = SettingsSectionKeys.PINYIN_PERSON_NAMES) {
+                Text(
+                    text = "人名白名单 / 自定义人名 (${settings.customPersonNames.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "自动识别全拼与首字母简拼，即使开启人名屏蔽也始终置顶显示；遇多音姓氏可写「单田芳=shantianfang」",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = customNameDraft,
+                        onValueChange = { customNameDraft = it.take(48) },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text("输入人名（或 姓名=拼音）") }
+                    )
+                    Button(onClick = {
+                        val entry = customNameDraft.trim()
+                        if (entry.isEmpty()) {
+                            Toast.makeText(context, "请先输入人名", Toast.LENGTH_SHORT).show()
+                        } else {
+                            AppPrefs.addCustomPersonName(entry)
+                            customNameDraft = ""
+                            Toast.makeText(context, "已添加自定义人名「$entry」", Toast.LENGTH_SHORT).show()
+                        }
+                    }) { Text("添加") }
+                }
+                if (settings.customPersonNames.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        settings.customPersonNames.forEach { entry ->
+                            FilterChip(
+                                selected = true,
+                                onClick = {
+                                    AppPrefs.removeCustomPersonName(entry)
+                                    Toast.makeText(context, "已移除「$entry」", Toast.LENGTH_SHORT).show()
+                                },
+                                label = { Text("$entry  ✕") }
+                            )
+                        }
+                    }
+                }
             }
         }
     }
