@@ -24,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +37,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.padkeyext.data.db.AppDatabase
+import com.padkeyext.data.pinyin.CloudPinyinClient
+import com.padkeyext.data.pinyin.CloudPinyinHealth
 import com.padkeyext.data.pinyin.PinyinEngine
 import com.padkeyext.data.pinyin.ShuangpinScheme
 import com.padkeyext.data.prefs.AppPrefs
@@ -477,12 +480,74 @@ fun SettingsPinyinAndCandidateSection(
                     checked = settings.enableMixedCnEnInput,
                     onCheckedChange = { AppPrefs.setEnableMixedCnEnInput(it) }
                 )
+                val cloudStatus by CloudPinyinClient.status.collectAsState()
+                var probingCloud by remember { mutableStateOf(false) }
                 SettingSwitchRow(
                     title = "云拼音补全",
                     subtitle = "长句联网补充网络新词",
                     checked = settings.enableCloudPinyin,
-                    onCheckedChange = { AppPrefs.setEnableCloudPinyin(it) }
+                    onCheckedChange = {
+                        AppPrefs.setEnableCloudPinyin(it)
+                        if (!it) CloudPinyinClient.resetStatus()
+                    }
                 )
+                AnimatedVisibility(visible = settings.enableCloudPinyin) {
+                    val isDegraded = cloudStatus.isDegraded
+                    val hasRecentFailure = cloudStatus.consecutiveFailures > 0
+                    val statusText = when {
+                        isDegraded -> "不可达 · 连续失败 ${cloudStatus.consecutiveFailures} 次（${cloudStatus.lastErrorReason.ifEmpty { "网络异常" }}），已自动回退本地词库"
+                        hasRecentFailure -> "最近一次失败（${cloudStatus.lastErrorReason.ifEmpty { "网络异常" }} · ${cloudStatus.consecutiveFailures} 次），将自动重试"
+                        cloudStatus.health == CloudPinyinHealth.OK -> "连通正常（google.cn · 已成功 ${cloudStatus.totalSuccesses} 次）"
+                        else -> "待检测（输入长句时自动联网，也可点击右侧立即检测）"
+                    }
+                    val containerColor = when {
+                        isDegraded -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f)
+                        else -> MaterialTheme.colorScheme.surface
+                    }
+                    val textColor = when {
+                        isDegraded -> MaterialTheme.colorScheme.onErrorContainer
+                        cloudStatus.health == CloudPinyinHealth.OK -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = containerColor
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "云拼音连通状态",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isDegraded) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = statusText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = textColor
+                                )
+                            }
+                            TextButton(
+                                enabled = !probingCloud,
+                                onClick = {
+                                    probingCloud = true
+                                    scope.launch {
+                                        CloudPinyinClient.probeConnectivity()
+                                        probingCloud = false
+                                    }
+                                }
+                            ) {
+                                Text(if (probingCloud) "检测中…" else "检测")
+                            }
+                        }
+                    }
+                }
             }
         }
 

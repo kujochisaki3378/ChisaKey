@@ -7,9 +7,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
+import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.GZIPOutputStream
 
 class SymbolPacksAndMirrorRouterTest {
@@ -155,6 +161,136 @@ class SymbolPacksAndMirrorRouterTest {
             SymbolAssetsIndex.emojiEntries.size > 1000
         )
         assertTrue(SymbolAssetsIndex.matchEmojisForPinyin("kaixin").isNotEmpty())
+    }
+
+    @Test
+    fun symbolPackCatalogCarriesMatchingSha256ForAllRepoTsvFiles() {
+        val hex64 = Regex("^[0-9a-f]{64}$")
+        val packsDir = resolveRepoDir("packs/symbols")
+        assertEquals(4, SymbolPackManager.catalog.size)
+
+        for (spec in SymbolPackManager.catalog) {
+            assertTrue(
+                "Symbol pack ${spec.id} must declare 64-hex expectedSha256, got '${spec.expectedSha256}'",
+                hex64.matches(spec.expectedSha256)
+            )
+            val file = File(packsDir, File(spec.repoPath).name)
+            assertTrue("Expected repo TSV file at ${file.path}", file.isFile)
+            // GitHub raw / jsDelivr serve canonical LF git blob bytes; normalize Windows CRLF checkouts
+            val canonicalLfBytes = file.readText(Charsets.UTF_8)
+                .replace("\r\n", "\n")
+                .toByteArray(Charsets.UTF_8)
+            assertEquals(
+                "SHA-256 mismatch for ${spec.id} (${file.name})",
+                spec.expectedSha256,
+                SymbolPackManager.computeSha256(canonicalLfBytes)
+            )
+            // Blank expectedSha256 is optional no-op; uppercase expected matches case-insensitively
+            SymbolPackManager.verifyOptionalSha256(canonicalLfBytes, "")
+            SymbolPackManager.verifyOptionalSha256(canonicalLfBytes, spec.expectedSha256.uppercase())
+            try {
+                SymbolPackManager.verifyOptionalSha256(canonicalLfBytes, "0".repeat(64))
+                fail("Expected SHA-256 mismatch to throw IntegrityCheckException for ${spec.id}")
+            } catch (_: SymbolPackManager.IntegrityCheckException) {
+                // Expected
+            }
+        }
+    }
+
+    @Test
+    fun downloadVerifiedPackRejectsTamperedMirrorAndFallsBackToNextMirror() {
+        val validBytes = "🇨🇭\t瑞士国旗\truishi,ch\tflags\n".toByteArray(Charsets.UTF_8)
+        val tamperedBytes = "🇨🇭\t被篡改\truishi,ch\tflags\n".toByteArray(Charsets.UTF_8)
+        val validSha = SymbolPackManager.computeSha256(validBytes)
+        val spec = SymbolPackSpec(
+            id = "test_flags",
+            title = "Test Flags",
+            badge = "1 面",
+            kind = SymbolPackKind.EMOJI,
+            description = "test",
+            sizeHint = "~1 KB",
+            repoPath = "packs/symbols/test_flags.tsv",
+            expectedSha256 = validSha
+        )
+
+        // Case 1: Mirror 1 returns valid-looking TSV with wrong SHA-256 -> rejected, falls back to Mirror 2
+        val visited = mutableListOf<String>()
+        val (bytes, count) = SymbolPackManager.downloadVerifiedPack(
+            candidates = listOf("https://mirror-bad.example/pack.tsv", "https://mirror-good.example/pack.tsv"),
+            spec = spec,
+            fetcher = { url ->
+                visited.add(url)
+                if (url.contains("mirror-bad")) tamperedBytes else validBytes
+            }
+        )
+        assertEquals(
+            listOf("https://mirror-bad.example/pack.tsv", "https://mirror-good.example/pack.tsv"),
+            visited
+        )
+        assertEquals(1, count)
+        assertEquals(validSha, SymbolPackManager.computeSha256(bytes))
+
+        // Case 2: All mirrors fail SHA-256 verification -> rejects install with IntegrityCheckException
+        try {
+            SymbolPackManager.downloadVerifiedPack(
+                candidates = listOf("https://m1.example/pack.tsv", "https://m2.example/pack.tsv"),
+                spec = spec,
+                fetcher = { tamperedBytes }
+            )
+            fail("Expected IntegrityCheckException when every mirror returns mismatched SHA-256")
+        } catch (_: SymbolPackManager.IntegrityCheckException) {
+            // Expected
+        }
+
+        // Case 3: End-to-end HTTP fallback over loopback ServerSocket
+        val running = AtomicBoolean(true)
+        val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val serverThread = Thread {
+            while (running.get()) {
+                val sock = try {
+                    server.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                try {
+                    sock.use { s ->
+                        val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.ISO_8859_1))
+                        val reqLine = reader.readLine().orEmpty()
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val payload = if (reqLine.contains("/bad")) tamperedBytes else validBytes
+                        val out = s.getOutputStream()
+                        val hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/tab-separated-values; charset=utf-8\r\nContent-Length: ${payload.size}\r\nConnection: close\r\n\r\n"
+                        out.write(hdr.toByteArray(Charsets.ISO_8859_1))
+                        out.write(payload)
+                        out.flush()
+                    }
+                } catch (_: Exception) {
+                    // ignore teardown
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+        try {
+            val port = server.localPort
+            val (httpBytes, httpCount) = SymbolPackManager.downloadVerifiedPack(
+                candidates = listOf(
+                    "http://127.0.0.1:$port/bad",
+                    "http://127.0.0.1:$port/good"
+                ),
+                spec = spec
+            )
+            assertEquals(1, httpCount)
+            assertEquals(validSha, SymbolPackManager.computeSha256(httpBytes))
+        } finally {
+            running.set(false)
+            runCatching { server.close() }
+            serverThread.join(2000)
+        }
     }
 
     private fun reloadBuiltInEmojiAsset() {

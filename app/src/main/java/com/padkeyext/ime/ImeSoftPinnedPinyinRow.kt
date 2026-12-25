@@ -160,6 +160,13 @@ internal fun SoftPinnedPinyinRow(
                     maxLines = 1,
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                 )
+                state.cloudStatusHint.isNotEmpty() -> Text(
+                    text = "☁ ${state.cloudStatusHint}",
+                    fontSize = 11.sp,
+                    color = palette.dangerText,
+                    maxLines = 1,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                )
             }
         }
     }

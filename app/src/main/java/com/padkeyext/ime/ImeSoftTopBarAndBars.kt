@@ -434,6 +434,18 @@ internal fun SoftTopBar(
                     maxLines = 1,
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                 )
+            } else if (state.cloudStatusHint.isNotEmpty()) {
+                Text(
+                    text = "☁ ${state.cloudStatusHint}",
+                    fontSize = 10.5.sp,
+                    color = palette.dangerText,
+                    maxLines = 1,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(palette.dangerBg.copy(alpha = 0.7f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                )
             }
             }
 

@@ -126,25 +126,41 @@ internal fun PadKeyImeService.createImeHostBridge(): ImeHostBridge = object : Im
             } else {
                 CloudPinyinClient.fetchCandidates(query)
             }
-            val topCloud = cloudWords.firstOrNull() ?: return@launch
+            val topCloud = cloudWords.firstOrNull()
+            if (topCloud == null) {
+                val hint = CloudPinyinClient.consumeCandidateFailureHint() ?: return@launch
+                mainHandler.post {
+                    val current = _uiState.value
+                    if (composingCoordinator.currentSeq() == expectedSeq &&
+                        current.inputLanguage == lang &&
+                        current.composingRaw == raw
+                    ) {
+                        _uiState.update { it.copy(cloudStatusHint = hint) }
+                    }
+                }
+                return@launch
+            }
             mainHandler.post {
                 val current = _uiState.value
                 if (composingCoordinator.currentSeq() == expectedSeq &&
                     current.inputLanguage == lang &&
-                    current.composingRaw == raw &&
-                    current.candidates.none { it.text == topCloud }
+                    current.composingRaw == raw
                 ) {
-                    val cloudCandidate = ImeCandidate(
-                        text = topCloud,
-                        annotation = "☁",
-                        consumedLength = raw.length,
-                        isCloud = true
-                    )
-                    val updated = ArrayList<ImeCandidate>(current.candidates.size + 1).apply {
-                        addAll(current.candidates)
-                        add(if (isNotEmpty()) 1 else 0, cloudCandidate)
+                    if (current.candidates.none { it.text == topCloud }) {
+                        val cloudCandidate = ImeCandidate(
+                            text = topCloud,
+                            annotation = "☁",
+                            consumedLength = raw.length,
+                            isCloud = true
+                        )
+                        val updated = ArrayList<ImeCandidate>(current.candidates.size + 1).apply {
+                            addAll(current.candidates)
+                            add(if (isNotEmpty()) 1 else 0, cloudCandidate)
+                        }
+                        _uiState.update { it.copy(candidates = updated, cloudStatusHint = "") }
+                    } else if (current.cloudStatusHint.isNotEmpty()) {
+                        _uiState.update { it.copy(cloudStatusHint = "") }
                     }
-                    _uiState.update { it.copy(candidates = updated) }
                 }
             }
         }

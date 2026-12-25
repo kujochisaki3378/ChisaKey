@@ -234,6 +234,7 @@ data class ImeUiState(
     val composingRaw: String = "",
     val composingDisplay: String = "",
     val composingHint: String = "",
+    val cloudStatusHint: String = "",
     val composingCursor: Int = 0,
     val composingSwipeDeleteCount: Int = 0,
     val candidates: List<ImeCandidate> = emptyList(),
@@ -692,6 +693,23 @@ fun ComposingCandidateBar(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(palette.fnBg)
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
+                    if (state.cloudStatusHint.isNotEmpty()) {
+                        Text(
+                            text = "☁ ${state.cloudStatusHint}",
+                            fontSize = (9.5f * scale).sp,
+                            style = TextStyle(
+                                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                lineHeight = (11f * scale).sp
+                            ),
+                            color = palette.dangerText,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(palette.dangerBg.copy(alpha = 0.7f))
                                 .padding(horizontal = 4.dp, vertical = 1.dp)
                         )
                     }

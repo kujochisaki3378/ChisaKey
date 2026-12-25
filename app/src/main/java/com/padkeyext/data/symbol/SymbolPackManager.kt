@@ -13,6 +13,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
+import java.util.Locale
 
 enum class SymbolPackKind { EMOJI, KAOMOJI, SYMBOL }
 
@@ -23,7 +25,8 @@ data class SymbolPackSpec(
     val kind: SymbolPackKind,
     val description: String,
     val sizeHint: String,
-    val repoPath: String
+    val repoPath: String,
+    val expectedSha256: String = ""
 )
 
 data class SymbolPackStatus(
@@ -51,6 +54,8 @@ object SymbolPackManager {
     private const val ENABLED_META_FILE = "enabled.meta"
     private const val MAX_PACK_BYTES = 2 * 1024 * 1024
 
+    internal class IntegrityCheckException(message: String) : IOException(message)
+
     val catalog: List<SymbolPackSpec> = listOf(
         SymbolPackSpec(
             id = "emoji_flags",
@@ -59,7 +64,8 @@ object SymbolPackManager {
             kind = SymbolPackKind.EMOJI,
             description = "补齐全球 258 个国家/地区国旗 + 彩虹/海盗/英格兰等特殊旗，支持中文国名与拼音直搜（如 ruishi → 🇨🇭）",
             sizeHint = "~24 KB",
-            repoPath = "packs/symbols/emoji_flags.tsv"
+            repoPath = "packs/symbols/emoji_flags.tsv",
+            expectedSha256 = "fd95a6d5c32cbad6095633b1c080ad683d92c67238dec63bb16e7aa2f7428312"
         ),
         SymbolPackSpec(
             id = "emoji_modern",
@@ -68,7 +74,8 @@ object SymbolPackManager {
             kind = SymbolPackKind.EMOJI,
             description = "收录眼袋疲惫脸 🫩、指纹 🫆、虎鲸 🫍、宝箱 🪎 等 Unicode 16/17 新表情及常用手势全肤色变体",
             sizeHint = "~8 KB",
-            repoPath = "packs/symbols/emoji_modern.tsv"
+            repoPath = "packs/symbols/emoji_modern.tsv",
+            expectedSha256 = "23ac0ef0e6728abb1e82f2dc3bb49fad5a206b3483c20679723b8172ab858e17"
         ),
         SymbolPackSpec(
             id = "kaomoji_ext",
@@ -77,7 +84,8 @@ object SymbolPackManager {
             kind = SymbolPackKind.KAOMOJI,
             description = "贴贴抱抱、躺平摆烂、无语摊手、吃瓜围观、颜艺整活等 9 组精选颜文字，支持 vy 与拼音直出",
             sizeHint = "~7 KB",
-            repoPath = "packs/symbols/kaomoji_ext.tsv"
+            repoPath = "packs/symbols/kaomoji_ext.tsv",
+            expectedSha256 = "27fe603dc7bcb9aceeada663b21c7e886f7f481db9ec1d2c7391e1dc51f74f70"
         ),
         SymbolPackSpec(
             id = "symbols_pro",
@@ -86,7 +94,8 @@ object SymbolPackManager {
             kind = SymbolPackKind.SYMBOL,
             description = "微积分/逻辑/数域 ℝℕℤ/上下标 ²₃、长箭头 ⟹⇌、黑圆序号 ❶–❿、扑克/象棋/星座/复选框 ☑",
             sizeHint = "~10 KB",
-            repoPath = "packs/symbols/symbols_pro.tsv"
+            repoPath = "packs/symbols/symbols_pro.tsv",
+            expectedSha256 = "4bef97a72c289a7e94823c1d1ef42fdd77075d1dcc8c6008fdc1a7ce4177db8d"
         )
     )
 
@@ -159,6 +168,45 @@ object SymbolPackManager {
         }
     }
 
+    internal fun computeSha256(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update(bytes)
+        return digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
+    }
+
+    internal fun verifyOptionalSha256(bytes: ByteArray, expectedSha256: String) {
+        val normalizedExpected = expectedSha256.trim().lowercase(Locale.ROOT)
+        if (normalizedExpected.isEmpty()) return
+        val actual = computeSha256(bytes)
+        if (actual != normalizedExpected) {
+            throw IntegrityCheckException(
+                "符号包 SHA-256 校验失败（预期 ${normalizedExpected.take(12)}，实际 ${actual.take(12)}）"
+            )
+        }
+    }
+
+    internal fun downloadVerifiedPack(
+        candidates: List<String>,
+        spec: SymbolPackSpec,
+        fetcher: (String) -> ByteArray = ::downloadBytes
+    ): Pair<ByteArray, Int> {
+        var lastErr: Throwable? = null
+        for (url in candidates) {
+            val res = runCatching {
+                val rawBytes = fetcher(url)
+                verifyOptionalSha256(rawBytes, spec.expectedSha256)
+                val parsedCount = parsePackCount(spec.kind, rawBytes.toString(Charsets.UTF_8))
+                if (parsedCount <= 0) error("下载成功但未解析到有效符号条目")
+                rawBytes to parsedCount
+            }
+            if (res.isSuccess) {
+                return res.getOrThrow()
+            }
+            lastErr = res.exceptionOrNull()
+        }
+        throw (lastErr ?: IOException("所有国内 CDN 节点均下载失败"))
+    }
+
     suspend fun downloadAndInstallPack(context: Context, spec: SymbolPackSpec): Result<Int> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -169,25 +217,13 @@ object SymbolPackManager {
                     branch = "main",
                     path = spec.repoPath
                 )
-                var text: String? = null
-                var lastErr: Throwable? = null
-                for (url in candidates) {
-                    val res = runCatching { downloadText(url) }
-                    if (res.isSuccess) {
-                        text = res.getOrThrow()
-                        break
-                    }
-                    lastErr = res.exceptionOrNull()
-                }
-                val rawText = text ?: throw (lastErr ?: IOException("所有国内 CDN 节点均下载失败"))
-                val parsedCount = parsePackCount(spec.kind, rawText)
-                if (parsedCount <= 0) error("下载成功但未解析到有效符号条目")
+                val (rawBytes, parsedCount) = downloadVerifiedPack(candidates, spec)
 
                 synchronized(lock) {
                     val dir = ensureDirLocked(context)
                     val out = File(dir, "${spec.id}.tsv")
                     val tmp = File(dir, "${spec.id}.tsv.tmp")
-                    tmp.writeText(rawText, Charsets.UTF_8)
+                    tmp.writeBytes(rawBytes)
                     if (!tmp.renameTo(out)) {
                         tmp.copyTo(out, overwrite = true)
                         tmp.delete()
@@ -418,7 +454,7 @@ object SymbolPackManager {
         return sb.toString()
     }
 
-    private fun downloadText(urlStr: String): String {
+    private fun downloadBytes(urlStr: String): ByteArray {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 6_500
@@ -429,13 +465,13 @@ object SymbolPackManager {
         try {
             val code = conn.responseCode
             if (code !in 200..299) error("HTTP $code")
-            return readBounded(conn.inputStream, MAX_PACK_BYTES)
+            return readBoundedBytes(conn.inputStream, MAX_PACK_BYTES)
         } finally {
             conn.disconnect()
         }
     }
 
-    private fun readBounded(input: InputStream, maxBytes: Int): String {
+    private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray {
         val buf = ByteArray(16 * 1024)
         val out = ByteArrayOutputStream(16 * 1024)
         var total = 0
@@ -446,6 +482,6 @@ object SymbolPackManager {
             if (total > maxBytes) throw IOException("扩展包大小超过限制")
             out.write(buf, 0, n)
         }
-        return out.toByteArray().toString(Charsets.UTF_8)
+        return out.toByteArray()
     }
 }

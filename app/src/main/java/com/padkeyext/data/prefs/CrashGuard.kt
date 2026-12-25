@@ -280,6 +280,7 @@ object CrashGuard {
             appendLine("InputSettings: layout=${land.chineseKeyLayout.id}/${port.chineseKeyLayout.id}, shuangpin=${s.shuangpinScheme.id}, fuzzy=${s.fuzzyRetroflex}/${s.fuzzyNasal}/${s.fuzzyInitialNLFR}, pred(s/h)=${s.effectiveNextWordPrediction(true)}/${s.effectiveNextWordPrediction(false)}, del(s/h)=${s.effectivePostDeleteMode(true).name}/${s.effectivePostDeleteMode(false).name}")
             appendLine("SoftKbSettings: theme=${s.kbThemeId}, haptic=${s.enableSoftHapticFeedback}/${s.softHapticStrength.name}/compat=${s.softHapticCompatChannel}(eff=$compatEff), cursorGlide=${s.cursorGlideMode.name}(${s.cursorGlideTriggerDp}dp), landChin=${land.bottomChinEnabled}(${land.bottomChinHeightDp}dp,pad=${land.bottomChinHorizontalPaddingDp}dp), portChin=${port.bottomChinEnabled}(${port.bottomChinHeightDp}dp,pad=${port.bottomChinHorizontalPaddingDp}dp), landSplit=${land.splitEnabled}(${land.splitHalfPercent}%), portSplit=${port.splitEnabled}(${port.splitHalfPercent}%)")
             appendLine("HwSettings: policy=${s.hwSoftKeyboardPolicy.name}, ignoreHw=${s.forceSoftKeyboardIgnoreHw}, barScale=${s.hwCandidateBarScalePercent}%")
+            appendLine("CloudPinyin: enabled=${s.enableCloudPinyin}, ${com.padkeyext.data.pinyin.CloudPinyinClient.diagnosticSummary()}")
             appendLine("Dicts: $dictsSummary")
             appendLine("AlphaInputDevices: ${devicesSummary.ifEmpty { "none" }}")
             if (recentEvents.isNotEmpty()) {
