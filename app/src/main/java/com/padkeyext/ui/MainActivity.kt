@@ -480,11 +480,15 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                             Text(
                                 text = "核心词库：${if (pinyinDictCount > 0) "${pinyinDictCount / 10000}万+ 词" else "就绪"}${if (extDictCount > 0) " · 扩展 +$extDictCount" else ""}",
                                 style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
                                 text = "悬浮窗${if (canOverlay) "已授权" else "未开"} · ${if (imeStatus.isDefault || imeRunning) "输入法就绪" else "待启用"}",
                                 style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             HorizontalDivider(thickness = 0.5.dp)
@@ -511,6 +515,8 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                                 Text(
                                     text = updateStatusHint,
                                     style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
