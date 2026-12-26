@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -69,6 +68,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -383,36 +383,43 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.SpaceBetween
+                        .padding(horizontal = 13.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Image(
-                                painter = painterResource(R.drawable.chisa_mascot_avatar),
-                                contentDescription = "ChisaKey",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(RoundedCornerShape(11.dp))
+                    Row(
+                        modifier = Modifier.padding(horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.chisa_mascot_avatar),
+                            contentDescription = "ChisaKey",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                        Column {
+                            Text(
+                                text = "ChisaKey",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold
                             )
-                            Column {
-                                Text(
-                                    text = "ChisaKey",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = if (imeStatus.isDefault || imeRunning) "● 输入法已激活" else "○ 待开启输入法",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (imeStatus.isDefault || imeRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                                )
-                            }
+                            Text(
+                                text = if (imeStatus.isDefault || imeRunning) "● 输入法已激活" else "○ 待开启输入法",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (imeStatus.isDefault || imeRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                            )
                         }
-                        Spacer(Modifier.height(8.dp))
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         SettingsNav.primaryEntries.forEach { nav ->
                             val selected = currentNav == nav
                             Surface(
@@ -426,7 +433,7 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                                     }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
@@ -438,18 +445,20 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                                             .size(28.dp)
                                             .clip(RoundedCornerShape(8.dp))
                                     )
-                                    Column {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = nav.label,
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                             color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
                                             text = nav.subtitle,
                                             style = MaterialTheme.typography.labelSmall,
                                             maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                             color = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
@@ -459,12 +468,13 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
                     }
 
                     Surface(
+                        modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
                         Column(
-                            modifier = Modifier.padding(12.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
