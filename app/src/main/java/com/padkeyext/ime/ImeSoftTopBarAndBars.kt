@@ -65,6 +65,7 @@ internal fun SoftTopBar(
     isFloating: Boolean,
     is123Page: Boolean,
     isEditPanelOpen: Boolean,
+    isQuickSettingsOpen: Boolean = false,
     isCandidateGridExpanded: Boolean = false,
     isGlidingCursor: Boolean,
     isSelecting2D: Boolean,
@@ -88,11 +89,26 @@ internal fun SoftTopBar(
     val onQuickSelectionAction = topBarLocalActions.onQuickSelectionAction; val onCommitRecentClip = softInputActions.onCommitRecentClip
     val onDismissRecentClip = softInputActions.onDismissRecentClip; val onToggleSplit = layoutPanelActions.onToggleSplit
     val onToggleNumpadSide = layoutPanelActions.onToggleNumpadSide; val onAdjustSplitWidth = layoutPanelActions.onAdjustSplitWidth
-    val onToggleEditPanel = topBarLocalActions.onToggleEditPanel; val onToggleFloating = layoutPanelActions.onToggleFloating
+    val onToggleEditPanel = topBarLocalActions.onToggleEditPanel; val onToggleQuickSettings = topBarLocalActions.onToggleQuickSettings
+    val onToggleFloating = layoutPanelActions.onToggleFloating
     val onCycleFloatingAlign = layoutPanelActions.onCycleFloatingAlign; val onCycleHeight = layoutPanelActions.onCycleHeight
     val onFloatingDrag = layoutPanelActions.onFloatingDrag; val onFloatingDragEnd = layoutPanelActions.onFloatingDragEnd
     val onOpenClipboard = layoutPanelActions.onOpenClipboard; val onOpenEmoji = layoutPanelActions.onOpenEmoji
+    val onOpenSettings = layoutPanelActions.onOpenSettings
     val onSwitchIme = layoutPanelActions.onSwitchIme; val onDismiss = layoutPanelActions.onDismiss
+    if (isQuickSettingsOpen) {
+        SoftQuickSettingsTopBar(
+            palette = palette,
+            isLandscape = isLandscape,
+            isCompactPhone = isCompactPhone,
+            onOpenAllSettings = {
+                onToggleQuickSettings()
+                onOpenSettings()
+            },
+            onClose = onToggleQuickSettings
+        )
+        return
+    }
     // Dedicated phone composing bar: fixed 38dp height (ZERO input-box jumping!),
     // with pinyin floating in a sleek Popup tab directly above the top-left of the candidate strip (图一 style)!
     // Keep visible during cursor glide so user can watch the `|` caret move inside the pinyin!
@@ -660,6 +676,13 @@ internal fun SoftTopBar(
                     }
                     SoftToolbarItem.HEIGHT.id -> SoftToolbarPill("高度", palette, compact = isCompactPhone, onClick = onCycleHeight)
                     SoftToolbarItem.FLOATING.id -> SoftToolbarPill("悬浮", palette, compact = isCompactPhone, onClick = onToggleFloating)
+                    SoftToolbarItem.SETTINGS.id -> SoftToolbarPill(
+                        label = if (isQuickSettingsOpen) "返回" else "设置",
+                        palette = palette,
+                        accent = isQuickSettingsOpen,
+                        compact = isCompactPhone,
+                        onClick = onToggleQuickSettings
+                    )
                 }
             }
 

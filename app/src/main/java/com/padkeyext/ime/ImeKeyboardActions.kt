@@ -65,6 +65,7 @@ data class ImeLayoutAndPanelActions(
     val onOpenClipboard: () -> Unit = {},
     val onOpenSymbol: () -> Unit = {},
     val onOpenEmoji: () -> Unit = {},
+    val onOpenSettings: () -> Unit = {},
     val onSwitchIme: () -> Unit = {},
     val onToggleIdleExpanded: () -> Unit = {},
     val onTogglePositionMode: () -> Unit = {},
@@ -98,7 +99,8 @@ data class ImeInlineLexiconActions(
 internal data class SoftTopBarLocalActions(
     val onToggleCandidateGrid: () -> Unit = {},
     val onQuickSelectionAction: (SoftEditAction) -> Unit = {},
-    val onToggleEditPanel: () -> Unit = {}
+    val onToggleEditPanel: () -> Unit = {},
+    val onToggleQuickSettings: () -> Unit = {}
 )
 
 @Immutable

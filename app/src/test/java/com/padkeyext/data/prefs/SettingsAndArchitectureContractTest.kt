@@ -97,6 +97,47 @@ class SettingsAndArchitectureContractTest {
     }
 
     @Test
+    fun quickSettingsToolbarDefaultVisibleAndSlicePropagatesToggles() {
+        assertTrue(SoftToolbarItem.SETTINGS.id in SoftToolbarItem.defaultOrderIds)
+        assertFalse(SoftToolbarItem.SETTINGS.id in PadKeySettings().softToolbarHidden)
+        val normalizedLegacy = SoftToolbarItem.normalizeOrder(listOf("split", "clipboard"))
+        assertTrue(SoftToolbarItem.SETTINGS.id in normalizedLegacy)
+
+        val orig = AppPrefs.settings.value
+        try {
+            AppPrefs.setEnableTraditionalChinese(!orig.enableTraditionalChinese)
+            assertEquals(!orig.enableTraditionalChinese, AppPrefs.softKeyboardSettings.value.enableTraditionalChinese)
+            assertEquals(!orig.enableTraditionalChinese, AppPrefs.candidateBarSettings.value.enableTraditionalChinese)
+
+            AppPrefs.setFuzzyMasterEnabled(false)
+            assertFalse(AppPrefs.softKeyboardSettings.value.fuzzyRetroflex)
+            assertFalse(AppPrefs.softKeyboardSettings.value.fuzzyNasal)
+            assertFalse(AppPrefs.softKeyboardSettings.value.fuzzyInitialNLFR)
+
+            AppPrefs.setFuzzyMasterEnabled(true)
+            assertTrue(AppPrefs.softKeyboardSettings.value.fuzzyRetroflex)
+            assertTrue(AppPrefs.softKeyboardSettings.value.fuzzyNasal)
+
+            AppPrefs.setEnableInlineComposing(!orig.enableInlineComposing)
+            assertEquals(!orig.enableInlineComposing, AppPrefs.softKeyboardSettings.value.enableInlineComposing)
+
+            AppPrefs.setChinesePunctuation(!orig.chinesePunctuation)
+            assertEquals(!orig.chinesePunctuation, AppPrefs.softKeyboardSettings.value.chinesePunctuation)
+
+            AppPrefs.setEnableCloudPinyin(!orig.enableCloudPinyin)
+            assertEquals(!orig.enableCloudPinyin, AppPrefs.softKeyboardSettings.value.enableCloudPinyin)
+        } finally {
+            AppPrefs.setEnableTraditionalChinese(orig.enableTraditionalChinese)
+            AppPrefs.setFuzzyRetroflex(orig.fuzzyRetroflex)
+            AppPrefs.setFuzzyNasal(orig.fuzzyNasal)
+            AppPrefs.setFuzzyInitialNLFR(orig.fuzzyInitialNLFR)
+            AppPrefs.setEnableInlineComposing(orig.enableInlineComposing)
+            AppPrefs.setChinesePunctuation(orig.chinesePunctuation)
+            AppPrefs.setEnableCloudPinyin(orig.enableCloudPinyin)
+        }
+    }
+
+    @Test
     fun allPersistentPadKeySettingsAreCoveredBySerialization() {
         val serFile = resolveProjectFile("src/main/java/com/padkeyext/data/prefs/AppPrefsSerialization.kt")
         val content = serFile.readText(Charsets.UTF_8)

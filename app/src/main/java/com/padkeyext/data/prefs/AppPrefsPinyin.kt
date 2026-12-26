@@ -7,6 +7,7 @@ interface AppPrefsPinyinOps {
     fun setFuzzyRetroflex(enabled: Boolean)
     fun setFuzzyNasal(enabled: Boolean)
     fun setFuzzyInitialNLFR(enabled: Boolean)
+    fun setFuzzyMasterEnabled(enabled: Boolean)
     fun setFuzzyDisabledPairs(pairs: Set<String>)
     fun setFuzzyPairEnabled(pairId: String, enabled: Boolean)
     fun setEnableCloudPinyin(enabled: Boolean)
@@ -74,6 +75,21 @@ internal class AppPrefsPinyinOpsImpl : AppPrefsPinyinOps {
     override fun setFuzzyInitialNLFR(enabled: Boolean) = store.persistAndUpdate(
         { putBoolean(KEY_FUZZY_NLFR, enabled) },
         { it.copy(fuzzyInitialNLFR = enabled) }
+    )
+
+    override fun setFuzzyMasterEnabled(enabled: Boolean) = store.persistAndUpdate(
+        {
+            putBoolean(KEY_FUZZY_RETROFLEX, enabled)
+            putBoolean(KEY_FUZZY_NASAL, enabled)
+            if (!enabled) putBoolean(KEY_FUZZY_NLFR, false)
+        },
+        {
+            it.copy(
+                fuzzyRetroflex = enabled,
+                fuzzyNasal = enabled,
+                fuzzyInitialNLFR = if (enabled) it.fuzzyInitialNLFR else false
+            )
+        }
     )
 
     override fun setFuzzyDisabledPairs(pairs: Set<String>) = store.persistAndUpdate(

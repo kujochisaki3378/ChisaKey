@@ -3,6 +3,7 @@ package com.padkeyext.ime
 
 import android.content.ClipboardManager
 import android.content.ComponentCallbacks2
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Rect
@@ -50,6 +51,7 @@ import com.padkeyext.overlay.ComposeLifecycleOwner
 import com.padkeyext.overlay.CursorRectF
 import com.padkeyext.overlay.FloatingImeBarManager
 import com.padkeyext.overlay.OverlayWindowManager
+import com.padkeyext.ui.MainActivity
 import com.padkeyext.ui.theme.PadKeyExtTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -524,6 +526,15 @@ class PadKeyImeService : InputMethodService() {
                                 inlineLexicon.closePanel()
                             } else {
                                 inlineLexicon.openOrSwitchPanel(PanelMode.SYMBOL, initialSymbolTab = SymbolRepository.CAT_EMOJI)
+                            }
+                        },
+                        onOpenSettings = {
+                            try {
+                                val intent = Intent(this@PadKeyImeService, MainActivity::class.java).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(intent)
+                            } catch (_: Exception) {
                             }
                         },
                         onSwitchIme = {

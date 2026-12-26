@@ -1020,6 +1020,12 @@ fun IdleDrawerContent(
                         palette = palette,
                         onClick = onToggleJapaneseMode
                     )
+                    StripButton(
+                        label = if (themeSettings.enableTraditionalChinese) "繁" else "简",
+                        palette = palette,
+                        highlighted = themeSettings.enableTraditionalChinese,
+                        onClick = { AppPrefs.setEnableTraditionalChinese(!themeSettings.enableTraditionalChinese) }
+                    )
                     StripButton(label = "切输入法", palette = palette, onClick = onSwitchIme)
                 }
             }
@@ -1071,6 +1077,12 @@ private fun IdleStatusBarInline(
                 label = if (state.inputLanguage == InputLanguage.JAPANESE) "中" else "日",
                 palette = palette,
                 onClick = onToggleJapaneseMode
+            )
+            StripButton(
+                label = if (themeSettings.enableTraditionalChinese) "繁" else "简",
+                palette = palette,
+                highlighted = themeSettings.enableTraditionalChinese,
+                onClick = { AppPrefs.setEnableTraditionalChinese(!themeSettings.enableTraditionalChinese) }
             )
             StripButton(label = "切输入法", palette = palette, onClick = onSwitchIme)
         }
@@ -1269,12 +1281,17 @@ private fun ModePill(
 }
 
 @Composable
-private fun StripButton(label: String, palette: ResolvedKeyboardPalette, onClick: () -> Unit) {
+private fun StripButton(
+    label: String,
+    palette: ResolvedKeyboardPalette,
+    highlighted: Boolean = false,
+    onClick: () -> Unit
+) {
     Box(
         modifier = Modifier
             .height(32.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(palette.accentBg)
+            .background(if (highlighted) palette.enterBg else palette.accentBg)
             .clickable(onClick = onClick)
             .padding(horizontal = 9.dp),
         contentAlignment = Alignment.Center
@@ -1283,7 +1300,7 @@ private fun StripButton(label: String, palette: ResolvedKeyboardPalette, onClick
             text = label,
             fontSize = 12.sp,
             fontFamily = FontFamily.Monospace,
-            color = palette.accentText,
+            color = if (highlighted) palette.enterText else palette.accentText,
             maxLines = 1,
             softWrap = false
         )

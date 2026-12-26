@@ -65,7 +65,8 @@ enum class SoftToolbarItem(val id: String, val label: String) {
     EDIT("edit", "⟨I⟩ 编辑"),
     WIDTH("width", "单侧宽度 -/+"),
     HEIGHT("height", "键高"),
-    FLOATING("floating", "悬浮");
+    FLOATING("floating", "悬浮"),
+    SETTINGS("settings", "快捷设置");
 
     companion object {
         val defaultOrderIds: List<String> = entries.map { it.id }
@@ -479,7 +480,14 @@ data class SoftKeyboardSettingsSlice(
     val softLetterLongPressMode: SoftLetterLongPressMode,
     val shuangpinScheme: ShuangpinScheme = ShuangpinScheme.OFF,
     val shuangpinDisplayRawKeys: Boolean = false,
-    val softLongPressDelayMs: Int = AppPrefs.DEFAULT_SOFT_LONG_PRESS_DELAY_MS
+    val softLongPressDelayMs: Int = AppPrefs.DEFAULT_SOFT_LONG_PRESS_DELAY_MS,
+    val enableTraditionalChinese: Boolean = false,
+    val fuzzyRetroflex: Boolean = true,
+    val fuzzyNasal: Boolean = true,
+    val fuzzyInitialNLFR: Boolean = false,
+    val enableInlineComposing: Boolean = false,
+    val chinesePunctuation: Boolean = true,
+    val enableCloudPinyin: Boolean = false
 ) : ThemeSettingsSource {
     fun softProfile(isLandscape: Boolean): SoftKeyboardOrientationProfile =
         if (isLandscape) landscapeSoftProfile else portraitSoftProfile
@@ -586,7 +594,14 @@ fun PadKeySettings.toSoftKeyboardSlice(): SoftKeyboardSettingsSlice = SoftKeyboa
     softLetterLongPressMode = softLetterLongPressMode,
     shuangpinScheme = shuangpinScheme,
     shuangpinDisplayRawKeys = shuangpinDisplayRawKeys,
-    softLongPressDelayMs = softLongPressDelayMs
+    softLongPressDelayMs = softLongPressDelayMs,
+    enableTraditionalChinese = enableTraditionalChinese,
+    fuzzyRetroflex = fuzzyRetroflex,
+    fuzzyNasal = fuzzyNasal,
+    fuzzyInitialNLFR = fuzzyInitialNLFR,
+    enableInlineComposing = enableInlineComposing,
+    chinesePunctuation = chinesePunctuation,
+    enableCloudPinyin = enableCloudPinyin
 )
 
 /**
@@ -606,7 +621,8 @@ data class CandidateBarSettingsSlice(
     override val kbSystemDarkThemeId: String,
     val hwCandidateBarScalePercent: Int = AppPrefs.DEFAULT_HW_BAR_SCALE_PERCENT,
     val shuangpinScheme: ShuangpinScheme = ShuangpinScheme.OFF,
-    val shuangpinDisplayRawKeys: Boolean = false
+    val shuangpinDisplayRawKeys: Boolean = false,
+    val enableTraditionalChinese: Boolean = false
 ) : ThemeSettingsSource
 
 fun PadKeySettings.toCandidateBarSlice(): CandidateBarSettingsSlice = CandidateBarSettingsSlice(
@@ -622,7 +638,8 @@ fun PadKeySettings.toCandidateBarSlice(): CandidateBarSettingsSlice = CandidateB
     kbSystemDarkThemeId = kbSystemDarkThemeId,
     hwCandidateBarScalePercent = hwCandidateBarScalePercent,
     shuangpinScheme = shuangpinScheme,
-    shuangpinDisplayRawKeys = shuangpinDisplayRawKeys
+    shuangpinDisplayRawKeys = shuangpinDisplayRawKeys,
+    enableTraditionalChinese = enableTraditionalChinese
 )
 
 fun PadKeySettings.toOverlayPanelSlice(): OverlayPanelSettingsSlice = OverlayPanelSettingsSlice(

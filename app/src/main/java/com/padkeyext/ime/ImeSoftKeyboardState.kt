@@ -175,6 +175,7 @@ internal fun SoftTopStripSlot(
     isFloating: Boolean,
     is123Page: Boolean,
     isEditPanelOpen: Boolean,
+    isQuickSettingsOpen: Boolean,
     isCandidateGridExpanded: Boolean,
     isGlidingCursor: Boolean,
     isSelecting2D: Boolean,
@@ -251,6 +252,7 @@ internal fun SoftTopStripSlot(
     val usePinnedPinyinRow = settings.effectivePinnedPinyinRow(isLandscape) &&
         composing.composingRaw.isNotEmpty() &&
         !isEditPanelOpen &&
+        !isQuickSettingsOpen &&
         !isSelecting2D
 
     Column(
@@ -289,6 +291,7 @@ internal fun SoftTopStripSlot(
             isFloating = isFloating,
             is123Page = is123Page,
             isEditPanelOpen = isEditPanelOpen,
+            isQuickSettingsOpen = isQuickSettingsOpen,
             isCandidateGridExpanded = isCandidateGridExpanded,
             isGlidingCursor = isGlidingCursor,
             isSelecting2D = isSelecting2D,

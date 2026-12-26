@@ -188,7 +188,7 @@ private fun PreviewKeyboardTopBar(
         SoftToolbarItem.WIDTH.id -> "－ 宽${splitHalfPct}% ＋" to true
         SoftToolbarItem.HEIGHT.id -> "高" to false
         SoftToolbarItem.FLOATING.id -> "悬浮" to false
-        else -> id to false
+        SoftToolbarItem.SETTINGS.id -> "设置" to false; else -> id to false
     }
     if (effectiveMode != PreviewLayoutMode.CLIPBOARD && effectiveMode != PreviewLayoutMode.SYMBOL) {
         Row(

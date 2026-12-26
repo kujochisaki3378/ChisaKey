@@ -134,7 +134,11 @@ fun ImeSoftKeyboard(
         }
     }
     var isEditPanelOpen by remember { mutableStateOf(false) }
+    var isQuickSettingsOpen by remember { mutableStateOf(false) }
     var isCandidateGridExpanded by remember { mutableStateOf(false) }
+    LaunchedEffect(layoutState.inputSessionId) {
+        isQuickSettingsOpen = false
+    }
     var isSelectingInEdit by remember { mutableStateOf(false) }
     val autoShiftMode = when {
         layoutState.inputLanguage != InputLanguage.ENGLISH -> SoftShiftMode.OFF
@@ -366,7 +370,17 @@ fun ImeSoftKeyboard(
     val onToggleEditPanel: () -> Unit = remember {
         {
             isEditPanelOpen = !isEditPanelOpen
-            if (!isEditPanelOpen) isSelectingInEdit = false
+            if (isEditPanelOpen) isQuickSettingsOpen = false else isSelectingInEdit = false
+        }
+    }
+    val onToggleQuickSettings: () -> Unit = remember {
+        {
+            isQuickSettingsOpen = !isQuickSettingsOpen
+            if (isQuickSettingsOpen) {
+                isEditPanelOpen = false
+                isSelectingInEdit = false
+                isCandidateGridExpanded = false
+            }
         }
     }
     val onCollapseCandidateGrid: () -> Unit = remember { { isCandidateGridExpanded = false } }
@@ -376,11 +390,12 @@ fun ImeSoftKeyboard(
             onSelectCandidate(idx)
         }
     }
-    val topBarLocalActions = remember(onEditAction, onToggleEditPanel) {
+    val topBarLocalActions = remember(onEditAction, onToggleEditPanel, onToggleQuickSettings) {
         SoftTopBarLocalActions(
             onToggleCandidateGrid = { isCandidateGridExpanded = !isCandidateGridExpanded },
             onQuickSelectionAction = { act -> onEditAction(act, false) },
-            onToggleEditPanel = onToggleEditPanel
+            onToggleEditPanel = onToggleEditPanel,
+            onToggleQuickSettings = onToggleQuickSettings
         )
     }
 
@@ -483,6 +498,7 @@ fun ImeSoftKeyboard(
             isFloating = isFloating,
             is123Page = is123Page,
             isEditPanelOpen = isEditPanelOpen,
+            isQuickSettingsOpen = isQuickSettingsOpen,
             isCandidateGridExpanded = isCandidateGridExpanded,
             isGlidingCursor = isGlidingCursor,
             isSelecting2D = isSelecting2D,
@@ -540,6 +556,17 @@ fun ImeSoftKeyboard(
                     isEditPanelOpen = false
                     isSelectingInEdit = false
                 }
+            )
+        } else if (isQuickSettingsOpen) {
+            ImeSoftQuickSettingsPanel(
+                settings = themeSettings,
+                palette = palette,
+                height = gridAreaHeight,
+                isLandscape = isLandscape,
+                isWideScreen = isWideScreen,
+                isFloating = isFloating,
+                onToggleSplit = layoutPanelActions.onToggleSplit,
+                onToggleFloating = layoutPanelActions.onToggleFloating
             )
         } else if (isCandidateGridExpanded) {
             SoftExpandedCandidateGridSlot(

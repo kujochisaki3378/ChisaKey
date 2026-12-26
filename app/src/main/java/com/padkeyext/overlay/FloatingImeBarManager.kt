@@ -584,6 +584,6 @@ class FloatingImeBarManager(private val context: Context) {
 
     companion object {
         private const val TAG = "PadKeyImeFloatBar"
-        const val IDLE_DRAWER_WIDTH_DP = 408
+        const val IDLE_DRAWER_WIDTH_DP = 456
     }
 }
