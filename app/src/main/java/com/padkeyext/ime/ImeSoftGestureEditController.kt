@@ -100,21 +100,21 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
         updateComposing(state.composingRaw, state.composingCursor, lockedT9Syllables = nextLocks)
     }
 
-    fun commitDirectText(text: String, applySmartRules: Boolean = true) : Unit = service.run {
-        if (text.isEmpty()) return
+    fun commitDirectText(text: String, applySmartRules: Boolean = true): Boolean = service.run {
+        if (text.isEmpty()) return false
         val inlineDraft = _uiState.value.inlineLexiconDraft
         if (inlineDraft != null) {
             _uiState.update { st ->
                 val d = st.inlineLexiconDraft ?: return@update st
                 st.copy(inlineLexiconDraft = d.insertAtCursor(text))
             }
-            return
+            return false
         }
-        val ic = currentInputConnection ?: return
+        val ic = currentInputConnection ?: return false
         if (!applySmartRules) {
             ic.commitText(text, 1)
             activeInlineComposingText = ""
-            return
+            return true
         }
         val settings = AppPrefs.settings.value
         val before = if (settings.enableSmartDigitPunct || settings.enableAutoSpaceCjkLatin || settings.enableAutoSpaceMathOperators) {
@@ -146,6 +146,7 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
         if (lastDeletedUndoText.isNotEmpty()) {
             clearSoftUndo()
         }
+        return true
     }
 
     fun mapSoftPunctuation(ch: Char, language: InputLanguage): String = service.run {
@@ -359,8 +360,9 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
             val before = readContextBeforeCursor(lastEnglishAutoCorrectCommitted.length + 4)?.toString().orEmpty()
             if (before.endsWith(lastEnglishAutoCorrectCommitted)) {
                 val origRaw = lastEnglishAutoCorrectRaw
-                ic.deleteSurroundingText(lastEnglishAutoCorrectCommitted.length, 0)
-                ic.commitText(origRaw, 1)
+                ic.deleteAndCommitInBatch(lastEnglishAutoCorrectCommitted.length, 0) {
+                    ic.commitText(origRaw, 1)
+                }
                 lastEnglishAutoCorrectRaw = ""
                 lastEnglishAutoCorrectCommitted = ""
                 lastEnglishAutoSpaceAtMs = 0L
@@ -404,8 +406,14 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
                 if (before.length >= 2 && before.endsWith(" ") &&
                     (before[before.length - 2].isLetterOrDigit() || before[before.length - 2] == '\'' || before[before.length - 2] == ')')
                 ) {
-                    currentInputConnection?.deleteSurroundingText(1, 0)
-                    commitDirectText(". ", applySmartRules = false)
+                    val ic = currentInputConnection
+                    if (ic != null) {
+                        ic.deleteAndCommitInBatch(1, 0) {
+                            commitDirectText(". ", applySmartRules = false)
+                        }
+                    } else {
+                        commitDirectText(". ", applySmartRules = false)
+                    }
                     lastEnglishSpaceTapAtMs = 0L
                     lastEnglishAutoSpaceAtMs = now
                     clearIdleSuggestions()
@@ -533,47 +541,52 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
                 (SystemClock.uptimeMillis() - lastEnglishAutoSpaceAtMs) <= 4_500L &&
                 text in setOf(",", ".", "!", "?", ":", ";", ")", "]") &&
                 readContextBeforeCursor(2)?.toString()?.endsWith(" ") == true
-            if (swallowedAutoSpace) {
-                currentInputConnection?.deleteSurroundingText(1, 0)
-            }
             lastEnglishAutoSpaceAtMs = 0L
-            commitDirectText(text)
-            if (swallowedAutoSpace && text in setOf(",", ".", "!", "?", ":", ";")) {
-                commitDirectText(" ", applySmartRules = false)
-                lastEnglishAutoSpaceAtMs = SystemClock.uptimeMillis()
+            val appendSpace = swallowedAutoSpace && text in setOf(",", ".", "!", "?", ":", ";")
+            val ic = currentInputConnection
+            if (swallowedAutoSpace && ic != null) {
+                ic.deleteAndCommitInBatch(1, 0) {
+                    commitDirectText(text)
+                    if (appendSpace) {
+                        commitDirectText(" ", applySmartRules = false)
+                        lastEnglishAutoSpaceAtMs = SystemClock.uptimeMillis()
+                    }
+                }
+            } else {
+                commitDirectText(text)
             }
             if (text == "@") showEmailDomainSuggestionsIfApplicable()
             refreshEnglishAutoCap()
         }
     }
 
-    private fun commitResolvedAutoPair(pair: SmartInputHelper.PairCommit) : Unit = service.run {
+    private fun commitResolvedAutoPair(pair: SmartInputHelper.PairCommit): Boolean = service.run {
         if (_uiState.value.inlineLexiconDraft != null) {
             _uiState.update { st ->
                 val d = st.inlineLexiconDraft ?: return@update st
                 val ins = d.insertAtCursor(pair.text)
                 st.copy(inlineLexiconDraft = if (pair.cursorBackOffset > 0) ins.moveCursorHorizontal(-pair.cursorBackOffset) else ins)
             }
-            return
+            return false
         }
-        val ic = currentInputConnection ?: return
-        ic.commitText(pair.text, 1)
+        val ic = currentInputConnection ?: return false
+        val prevInline = activeInlineComposingText
+        val movedViaSelection = ic.commitPairAndMoveCursorInBatch(
+            pairText = pair.text,
+            cursorBackOffset = pair.cursorBackOffset,
+            replacedInlineComposing = prevInline
+        )
         activeInlineComposingText = ""
         if (lastDeletedUndoText.isNotEmpty()) clearSoftUndo()
-        if (pair.cursorBackOffset > 0) {
-            val extracted = try { ic.getExtractedText(ExtractedTextRequest(), 0) } catch (_: Exception) { null }
-            if (extracted != null && extracted.selectionEnd >= pair.cursorBackOffset) {
-                val target = extracted.selectionEnd - pair.cursorBackOffset
-                ic.setSelection(target, target)
-            } else {
-                repeat(pair.cursorBackOffset) { sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT) }
-            }
+        if (!movedViaSelection && pair.cursorBackOffset > 0) {
+            repeat(pair.cursorBackOffset) { sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT) }
         }
+        return true
     }
 
-    fun commitDirectSymbolOrPair(symbol: String) : Unit = service.run {
+    fun commitDirectSymbolOrPair(symbol: String): Boolean = service.run {
         val pair = SmartInputHelper.resolveAutoPair(symbol, AppPrefs.settings.value.enableAutoPairBrackets)
-        if (pair == null) commitDirectText(symbol) else commitResolvedAutoPair(pair)
+        return if (pair == null) commitDirectText(symbol) else commitResolvedAutoPair(pair)
     }
 
     fun handleSoftPairSymbol(symbol: String) : Unit = service.run {

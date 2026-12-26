@@ -92,6 +92,11 @@ internal fun PadKeyImeService.createImeHostBridge(): ImeHostBridge = object : Im
     override fun awaitComposingQuery(seq: Long): ComposingQueryResult? =
         composingCoordinator.awaitResult(seq)
 
+    override fun <T> withBatchEdit(block: () -> T): T {
+        val ic = currentInputConnection ?: return block()
+        return ic.withBatchEdit(block)
+    }
+
     override fun deleteSurroundingText(beforeLength: Int, afterLength: Int) {
         composingCoordinator.invalidateContextCache()
         currentInputConnection?.deleteSurroundingText(beforeLength, afterLength)
@@ -102,14 +107,14 @@ internal fun PadKeyImeService.createImeHostBridge(): ImeHostBridge = object : Im
         sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
     }
 
-    override fun commitDirectText(text: String, applySmartRules: Boolean) {
+    override fun commitDirectText(text: String, applySmartRules: Boolean): Boolean {
         composingCoordinator.invalidateContextCache()
-        softGesture.commitDirectText(text, applySmartRules)
+        return softGesture.commitDirectText(text, applySmartRules)
     }
 
-    override fun commitDirectSymbolOrPair(symbol: String) {
+    override fun commitDirectSymbolOrPair(symbol: String): Boolean {
         composingCoordinator.invalidateContextCache()
-        softGesture.commitDirectSymbolOrPair(symbol)
+        return softGesture.commitDirectSymbolOrPair(symbol)
     }
 
     override fun markClipboardPasteUndoable(text: String) =

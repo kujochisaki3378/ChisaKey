@@ -82,12 +82,14 @@ class ImeSessionControllerTest {
             if (committed.isNotEmpty()) committed.deleteCharAt(committed.length - 1)
         }
 
-        override fun commitDirectText(text: String, applySmartRules: Boolean) {
+        override fun commitDirectText(text: String, applySmartRules: Boolean): Boolean {
             committed.append(text)
+            return true
         }
 
-        override fun commitDirectSymbolOrPair(symbol: String) {
+        override fun commitDirectSymbolOrPair(symbol: String): Boolean {
             committed.append(symbol)
+            return true
         }
 
         override fun markClipboardPasteUndoable(text: String) {

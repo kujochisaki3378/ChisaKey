@@ -32,10 +32,11 @@ internal interface ImeHostBridge {
         onResult(request, result)
     }
     fun awaitComposingQuery(seq: Long): ComposingQueryResult? = null
+    fun <T> withBatchEdit(block: () -> T): T = block()
     fun deleteSurroundingText(beforeLength: Int, afterLength: Int)
     fun sendSoftBackspace()
-    fun commitDirectText(text: String, applySmartRules: Boolean = true)
-    fun commitDirectSymbolOrPair(symbol: String)
+    fun commitDirectText(text: String, applySmartRules: Boolean = true): Boolean
+    fun commitDirectSymbolOrPair(symbol: String): Boolean
     fun markClipboardPasteUndoable(text: String)
     fun onEnglishAutoSpaceCommitted(uptimeMs: Long)
     fun recordEnglishAutoCorrect(raw: String, committed: String, uptimeMs: Long)

@@ -71,8 +71,9 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
             }
             service.softGesture.commitDirectText(secondary)
         } else {
-            ic.deleteSurroundingText(1, 0)
-            service.softGesture.commitDirectText(secondary)
+            ic.deleteAndCommitInBatch(1, 0) {
+                service.softGesture.commitDirectText(secondary)
+            }
         }
         longPressTriggeredKey = key
         pendingLongPressKey = null
@@ -127,23 +128,25 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
                     currentState.showSoftKeyboard
                 ) {
                     refreshHardwareKeyboardState()
-                    service.inlineLexicon.syncFloatingImeBar()
-                    // Only hide the IME window when floating overlay is ACTUALLY active!
-                    // If SYSTEM_ALERT_WINDOW is not granted, the inline candidate bar lives INSIDE
-                    // the IME window — calling requestHideSelf(0) would hide the candidate bar!
-                    if (Settings.canDrawOverlays(this) && _uiState.value.useFloatingImeBar) {
-                        com.padkeyext.data.prefs.CrashGuard.logEvent(
-                            "HW",
-                            "onKeyDown hideSoft overlay=true policy=${settings.hwSoftKeyboardPolicy.name}"
-                        )
-                        requestHideSelf(0)
-                    } else {
-                        com.padkeyext.data.prefs.CrashGuard.logEvent(
-                            "HW",
-                            "onKeyDown inlineBar overlay=${Settings.canDrawOverlays(this)} policy=${settings.hwSoftKeyboardPolicy.name}"
-                        )
-                        updateInputViewShown()
+                    if (_uiState.value.showSoftKeyboard) {
+                        _uiState.update { it.copy(showSoftKeyboard = false) }
+                        syncImeWindowChrome()
                     }
+                    service.inlineLexicon.syncFloatingImeBar()
+                    // Hide soft view via state + updateInputViewShown() (onEvaluateInputViewShown()
+                    // returns false when floating overlay is active, avoiding requestHideSelf(0)
+                    // cursor-blink loss in Compose hosts, and stays true to preserve the inline bar
+                    // when SYSTEM_ALERT_WINDOW is not granted).
+                    val overlayActive = Settings.canDrawOverlays(this) && _uiState.value.useFloatingImeBar
+                    com.padkeyext.data.prefs.CrashGuard.logEvent(
+                        "HW",
+                        if (overlayActive) {
+                            "onKeyDown hideSoft overlay=true policy=${settings.hwSoftKeyboardPolicy.name}"
+                        } else {
+                            "onKeyDown inlineBar overlay=${Settings.canDrawOverlays(this)} policy=${settings.hwSoftKeyboardPolicy.name}"
+                        }
+                    )
+                    updateInputViewShown()
                 }
             }
         }
@@ -999,8 +1002,15 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
         if (hasPhysicalKeyboard() && isEditableFieldActive) {
             hwKeyboardActivelyTyping = true
             refreshHardwareKeyboardState()
-            requestHideSelf(0)
             service.inlineLexicon.syncFloatingImeBar()
+            if (!_uiState.value.showSoftKeyboard) {
+                // Soft keyboard collapsed into HW mode: updateInputViewShown() naturally hides the
+                // soft view when overlay is granted (without requestHideSelf(0) cursor-blink loss)
+                // and keeps the inline single-row physical candidate bar when overlay is denied.
+                updateInputViewShown()
+            } else {
+                requestHideSelf(0)
+            }
         } else {
             requestHideSelf(0)
         }

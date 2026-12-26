@@ -66,11 +66,25 @@ class ImeInlineComposingTest {
         val events = mutableListOf<String>()
         val learnedBigrams = mutableListOf<Pair<String, String>>()
         val learnedEnglish = mutableListOf<Pair<String, String>>()
+        var simulateCommitSkipped: Boolean = false
+        var batchEditDepth: Int = 0
+            private set
 
         private val seq = AtomicLong(0L)
         val pendingAsync = mutableListOf<Triple<ComposingQueryRequest, (ComposingQueryRequest) -> ComposingQueryResult, (ComposingQueryRequest, ComposingQueryResult) -> Unit>>()
 
         val editorText: String get() = committed.toString() + activeComposing
+
+        override fun <T> withBatchEdit(block: () -> T): T {
+            events.add("beginBatchEdit")
+            batchEditDepth++
+            return try {
+                block()
+            } finally {
+                batchEditDepth--
+                events.add("endBatchEdit")
+            }
+        }
 
         override fun supportsAsyncComposing(): Boolean = asyncMode
         override fun currentComposingQuerySeq(): Long = seq.get()
@@ -108,6 +122,7 @@ class ImeInlineComposingTest {
         }
 
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int) {
+            events.add("deleteSurrounding:$beforeLength,$afterLength")
             val del = beforeLength.coerceAtMost(committed.length)
             committed.delete(committed.length - del, committed.length)
         }
@@ -116,16 +131,26 @@ class ImeInlineComposingTest {
             if (committed.isNotEmpty()) committed.deleteCharAt(committed.length - 1)
         }
 
-        override fun commitDirectText(text: String, applySmartRules: Boolean) {
+        override fun commitDirectText(text: String, applySmartRules: Boolean): Boolean {
+            if (simulateCommitSkipped || text.isEmpty()) {
+                events.add("commitSkipped:$text")
+                return false
+            }
             events.add("commit:$text")
             activeComposing = ""
             committed.append(text)
+            return true
         }
 
-        override fun commitDirectSymbolOrPair(symbol: String) {
+        override fun commitDirectSymbolOrPair(symbol: String): Boolean {
+            if (simulateCommitSkipped || symbol.isEmpty()) {
+                events.add("commitSymbolSkipped:$symbol")
+                return false
+            }
             events.add("commitSymbol:$symbol")
             activeComposing = ""
             committed.append(symbol)
+            return true
         }
 
         override fun markClipboardPasteUndoable(text: String) {}
@@ -211,8 +236,7 @@ class ImeInlineComposingTest {
                 "setComposing:ni'h",
                 "setComposing:ni'ha",
                 "setComposing:ni'hao",
-                "commit:你好",
-                "finishComposing"
+                "commit:你好"
             ),
             host.events
         )
@@ -227,7 +251,7 @@ class ImeInlineComposingTest {
         assertEquals("", host.activeComposing)
         assertEquals("nihao", host.editorText)
         assertEquals(
-            listOf("setComposing:ni'hao", "commit:nihao", "finishComposing"),
+            listOf("setComposing:ni'hao", "commit:nihao"),
             host.events
         )
 
@@ -237,7 +261,7 @@ class ImeInlineComposingTest {
         assertEquals("", host.activeComposing)
         assertEquals("nihao你好，", host.editorText)
         assertEquals(
-            listOf("setComposing:ni'hao", "commit:你好", "finishComposing", "commit:，"),
+            listOf("setComposing:ni'hao", "commit:你好", "commit:，"),
             host.events
         )
     }
@@ -288,8 +312,7 @@ class ImeInlineComposingTest {
                 "setComposing:我们$remainingDisplay",
                 "setComposing:$fullDisplay",
                 "setComposing:我们$remainingDisplay",
-                "commit:我们的方案",
-                "finishComposing"
+                "commit:我们的方案"
             ),
             host.events
         )
@@ -424,7 +447,77 @@ class ImeInlineComposingTest {
         assertEquals("你好", host.editorText)
         assertEquals("", host.activeComposing)
         assertEquals(
-            listOf("setComposing:64426", "setComposing:ni'hao", "commit:你好", "finishComposing"),
+            listOf("setComposing:64426", "setComposing:ni'hao", "commit:你好"),
+            host.events
+        )
+    }
+
+    @Test
+    fun finishComposingFiresOnlyWhenCommitTextSkippedOrEmpty() {
+        // Case 1: commitText did not execute -> must fall back to finishComposing
+        val (_, skippedHost, skippedSession) = newSession()
+        skippedSession.updateComposing("nihao")
+        skippedHost.simulateCommitSkipped = true
+        assertTrue(skippedSession.commitSelectedOrRaw())
+        assertEquals(
+            listOf("setComposing:ni'hao", "commitSkipped:你好", "finishComposing"),
+            skippedHost.events
+        )
+
+        // Case 2: raw fallback when commitText did not execute -> must fall back to finishComposing
+        skippedHost.events.clear()
+        skippedHost.committed.clear()
+        skippedHost.activeComposing = ""
+        skippedSession.updateComposing("zzzzz")
+        skippedSession.commitRawComposing()
+        assertEquals(
+            listOf("setComposing:zzzzz", "commitSkipped:zzzzz", "finishComposing"),
+            skippedHost.events
+        )
+
+        // Case 3: candidate with empty commitText -> clears and finishes inline composing
+        val (emptyState, emptyHost, emptySession) = newSession()
+        emptySession.updateComposing("ni")
+        emptyState.value = emptyState.value.copy(
+            candidates = listOf(com.padkeyext.data.pinyin.ImeCandidate(text = "", commitText = "", consumedLength = 2))
+        )
+        emptySession.commitCandidateAt(0)
+        assertEquals("", emptyHost.activeComposing)
+        assertEquals(
+            listOf("setComposing:ni", "setComposing:", "finishComposing"),
+            emptyHost.events
+        )
+    }
+
+    @Test
+    fun idleReplaceBeforeCandidateWrapsDeleteAndCommitInBalancedBatchEdit() {
+        val (state, host, session) = newSession(
+            settings = PadKeySettings(enableInlineComposing = false)
+        )
+        host.committed.append("你号")
+        state.value = state.value.copy(
+            composingRaw = "",
+            candidates = listOf(
+                com.padkeyext.data.pinyin.ImeCandidate(
+                    text = "你好",
+                    commitText = "你好",
+                    consumedLength = 0,
+                    replaceBeforeCount = 2
+                )
+            ),
+            candidateStripMode = CandidateStripMode.DELETE_CORRECTION
+        )
+
+        session.commitCandidateAt(0)
+        assertEquals("你好", host.editorText)
+        assertEquals(0, host.batchEditDepth)
+        assertEquals(
+            listOf(
+                "beginBatchEdit",
+                "deleteSurrounding:2,0",
+                "commit:你好",
+                "endBatchEdit"
+            ),
             host.events
         )
     }

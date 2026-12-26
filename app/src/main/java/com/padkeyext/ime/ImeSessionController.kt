@@ -64,9 +64,14 @@ internal class ImeSessionController(
         }
     }
 
-    private fun finishInlineComposingAfterCommit(wasActive: Boolean) {
-        if (wasActive) {
-            activeInlineComposingText = ""
+    private fun finishInlineComposingAfterCommit(wasActive: Boolean, committedViaIc: Boolean) {
+        if (!wasActive) return
+        activeInlineComposingText = ""
+        // Per Android InputConnection spec, commitText() atomically replaces and finishes the
+        // active composing span; only call finishComposingText() when commitText did not execute
+        // so Jetpack Compose editors do not receive a redundant finishComposingText() that can
+        // interrupt cursor blinking.
+        if (!committedViaIc) {
             host.finishInlineComposing()
         }
     }
@@ -546,8 +551,8 @@ internal class ImeSessionController(
         if (combined.isNotEmpty()) {
             val hadInline = activeInlineComposingText.isNotEmpty()
             resetComposingStateOnly()
-            host.commitDirectText(combined)
-            finishInlineComposingAfterCommit(hadInline)
+            val committedViaIc = host.commitDirectText(combined)
+            finishInlineComposingAfterCommit(hadInline, committedViaIc)
         } else {
             resetComposingOnly()
         }
@@ -568,9 +573,6 @@ internal class ImeSessionController(
         val settingsNow = host.settingsSnapshot()
 
         if (raw.isEmpty()) {
-            if (candidate.replaceBeforeCount > 0) {
-                host.deleteSurroundingText(candidate.replaceBeforeCount, 0)
-            }
             val commitValue = candidate.commitText
             val isEmailDomainChip = candidate.annotation == "邮箱"
             val appendEnSpace = state.inputLanguage == InputLanguage.ENGLISH &&
@@ -578,11 +580,21 @@ internal class ImeSessionController(
                 trailingPunct == null &&
                 settingsNow.enableEnglishAutoSpace &&
                 EnglishEngine.isAsciiEnglishWord(commitValue)
-            if (appendEnSpace) {
-                host.commitDirectText("$commitValue ", applySmartRules = false)
-                host.onEnglishAutoSpaceCommitted(host.uptimeMs())
+            val performCommit = {
+                if (candidate.replaceBeforeCount > 0) {
+                    host.deleteSurroundingText(candidate.replaceBeforeCount, 0)
+                }
+                if (appendEnSpace) {
+                    host.commitDirectText("$commitValue ", applySmartRules = false)
+                    host.onEnglishAutoSpaceCommitted(host.uptimeMs())
+                } else {
+                    host.commitDirectText(commitValue, applySmartRules = !isEmailDomainChip)
+                }
+            }
+            if (candidate.replaceBeforeCount > 0) {
+                host.withBatchEdit { performCommit() }
             } else {
-                host.commitDirectText(commitValue, applySmartRules = !isEmailDomainChip)
+                performCommit()
             }
             if (state.inputLanguage == InputLanguage.CHINESE && !state.isNoLearningField) {
                 if (prevCtxWord.isNotEmpty() && candidate.replaceBeforeCount == 0 && !isEmailDomainChip) {
@@ -639,21 +651,22 @@ internal class ImeSessionController(
             if (atomicCommitValue.isEmpty()) {
                 clearInlineComposingIfActive()
             } else {
-                if (candidate.isSymbol && preEditBuffer.isEmpty && trailingPunct == null && remaining.isEmpty()) {
+                val committedViaIc = if (candidate.isSymbol && preEditBuffer.isEmpty && trailingPunct == null && remaining.isEmpty()) {
                     if (commitValue.contains('\n') || commitValue.length >= 4) {
                         host.markClipboardPasteUndoable(commitValue)
                     }
                     host.commitDirectSymbolOrPair(commitValue)
                 } else if (shouldAppendEnglishAutoSpace) {
-                    host.commitDirectText("$atomicCommitValue ", applySmartRules = false)
+                    val committed = host.commitDirectText("$atomicCommitValue ", applySmartRules = false)
                     host.onEnglishAutoSpaceCommitted(host.uptimeMs())
+                    committed
                 } else {
                     if (atomicCommitValue.contains('\n')) {
                         host.markClipboardPasteUndoable(atomicCommitValue)
                     }
                     host.commitDirectText(atomicCommitValue, applySmartRules = '@' !in atomicCommitValue && candidate.annotation != "邮箱")
                 }
-                finishInlineComposingAfterCommit(hadInline)
+                finishInlineComposingAfterCommit(hadInline, committedViaIc)
             }
             if (!candidate.isSymbol) {
                 recordCommittedPhrase(atomicCommitValue)
