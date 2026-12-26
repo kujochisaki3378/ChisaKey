@@ -358,7 +358,8 @@ data class PadKeySettings(
     val symbolCategoryOrder: List<Int> = AppPrefs.DEFAULT_SYMBOL_CATEGORY_ORDER,
     val symbolGroupOrder: List<String> = emptyList(),
     val hiddenSymbolGroups: Set<String> = emptySet(),
-    val enableInlineComposing: Boolean = false
+    val enableInlineComposing: Boolean = false,
+    val enableTraditionalChinese: Boolean = false
 ) : ThemeSettingsSource {
     fun effectiveNextWordPrediction(isSoft: Boolean): Boolean =
         if (isSoft) enableNextWordPrediction

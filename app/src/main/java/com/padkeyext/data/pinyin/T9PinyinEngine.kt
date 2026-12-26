@@ -280,7 +280,12 @@ object T9PinyinEngine {
         val input = normalizeCompactInput(rawKeys, profile, lockedLeadingSyllable, lockedSyllables)
             ?: return T9QueryResult(emptyList(), "", emptyList(), "", emptyList())
         val edgesFrom = buildCompactSyllableLattice(input, profile)
-        val (contextWord, secondaryContextWord) = PinyinBigramIndex.extractContextAnchors(contextBeforeCursor)
+        val normCtx = if (settings.enableTraditionalChinese) {
+            ChineseScriptConverter.toSimplifiedForContext(contextBeforeCursor)
+        } else {
+            contextBeforeCursor
+        }
+        val (contextWord, secondaryContextWord) = PinyinBigramIndex.extractContextAnchors(normCtx)
         val wordEdgesFrom = buildCompactWordEdges(input, edgesFrom, settings, now, contextWord)
         val beams = runCompactBeamSearch(input, wordEdgesFrom, contextWord, secondaryContextWord)
         return assembleCompactCandidates(input, beams, settings, rawKeys, layout, profile)
@@ -836,7 +841,7 @@ object T9PinyinEngine {
         }
 
         return T9QueryResult(
-            candidates = out,
+            candidates = ChineseScriptConverter.convertCandidates(out, settings.enableTraditionalChinese),
             displayPinyin = bestPinyin,
             syllableOptions = syllableChips,
             bestPinyin = bestPinyin,

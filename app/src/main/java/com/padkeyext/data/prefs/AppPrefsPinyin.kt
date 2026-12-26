@@ -18,6 +18,7 @@ interface AppPrefsPinyinOps {
     fun setEnablePinyinEmoji(enabled: Boolean)
     fun setEnablePinyinTypoCorrection(enabled: Boolean)
     fun setEnableInlineComposing(enabled: Boolean)
+    fun setEnableTraditionalChinese(enabled: Boolean)
     fun setEnableSingleCharLearning(enabled: Boolean)
     fun setEnableMixedCnEnInput(enabled: Boolean)
     fun setEnableAutoPairBrackets(enabled: Boolean)
@@ -147,6 +148,11 @@ internal class AppPrefsPinyinOpsImpl : AppPrefsPinyinOps {
     override fun setEnableInlineComposing(enabled: Boolean) = store.persistAndUpdate(
         { putBoolean(KEY_ENABLE_INLINE_COMPOSING, enabled) },
         { it.copy(enableInlineComposing = enabled) }
+    )
+
+    override fun setEnableTraditionalChinese(enabled: Boolean) = store.persistAndUpdate(
+        { putBoolean(KEY_ENABLE_TRADITIONAL_CHINESE, enabled) },
+        { it.copy(enableTraditionalChinese = enabled) }
     )
 
     override fun setEnableSingleCharLearning(enabled: Boolean) = store.persistAndUpdate(

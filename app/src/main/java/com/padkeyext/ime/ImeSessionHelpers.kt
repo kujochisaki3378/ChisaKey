@@ -6,6 +6,7 @@ import com.padkeyext.data.input.SmartInputHelper
 import com.padkeyext.data.japanese.JapaneseEngine
 import com.padkeyext.data.japanese.RomajiConverter
 import com.padkeyext.data.pinyin.ChemFormulaEngine
+import com.padkeyext.data.pinyin.ChineseScriptConverter
 import com.padkeyext.data.pinyin.ImeCandidate
 import com.padkeyext.data.pinyin.PinyinEngine
 import com.padkeyext.data.pinyin.PinyinFuzzyCorrector
@@ -284,15 +285,31 @@ internal object ImeSessionHelpers {
         isEnglishPreferredEditor: Boolean
     ): List<ImeCandidate> = when (inputLanguage) {
         InputLanguage.CHINESE -> {
-            val customWords = AppPrefs.resolveCustomNextWordCandidates(contextText, settings.customNextWordRules)
-            val enginePreds = PinyinEngine.queryNextWordPredictions(contextText, limit = 14)
-            if (customWords.isEmpty()) {
+            val lookupCtx = if (settings.enableTraditionalChinese) {
+                ChineseScriptConverter.toSimplifiedForContext(contextText)
+            } else {
+                contextText
+            }
+            val customRaw = AppPrefs.resolveCustomNextWordCandidates(contextText, settings.customNextWordRules)
+                .ifEmpty {
+                    if (lookupCtx != contextText?.toString()) {
+                        AppPrefs.resolveCustomNextWordCandidates(lookupCtx, settings.customNextWordRules)
+                    } else {
+                        emptyList()
+                    }
+                }
+            val customCands = ChineseScriptConverter.convertCandidates(
+                customRaw.map { w -> ImeCandidate(text = w, commitText = w, consumedLength = 0) },
+                settings.enableTraditionalChinese
+            )
+            val enginePreds = PinyinEngine.queryNextWordPredictions(contextText, limit = 14, settings = settings)
+            if (customCands.isEmpty()) {
                 enginePreds
             } else {
-                val seen = HashSet<String>(customWords.size + enginePreds.size)
+                val seen = HashSet<String>(customCands.size + enginePreds.size)
                 buildList {
-                    for (w in customWords) {
-                        if (seen.add(w)) add(ImeCandidate(text = w, commitText = w, consumedLength = 0))
+                    for (c in customCands) {
+                        if (seen.add(c.commitText)) add(c)
                     }
                     for (c in enginePreds) {
                         if (seen.add(c.commitText)) add(c)

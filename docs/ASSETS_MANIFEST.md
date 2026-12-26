@@ -2,7 +2,7 @@
 
 > 所有随包资产均位于 `app/src/main/assets/`，通过 [verify_assets.py](file:///C:/Users/kaoruko/.gemini/antigravity/scratch/PadKeyExt/scripts/verify_assets.py) 自动校验格式、版本、大小与 APK 非压缩存储（`compress_type == 0`，保障 Android `openFd` 零 GC mmap）。
 
-## 1. 资产清单（总计 `44.994 MB`，预算上限 `45.5 MB`）
+## 1. 资产清单（总计 `45.236 MB`，预算上限 `45.5 MB`）
 
 | 文件名 | 格式 | 大小 | SHA-256 前 12 位 | 加载方式 | 来源与协议 | 构建脚本 |
 |---|---|---:|---|---|---|---|
@@ -17,6 +17,7 @@
 | `radical_pinyin.bin` | `gzip` | `0.773 MB` | `e77af9fb8729` | 按需流式解压 | 部件拆字拼音索引 | 随包维护 |
 | `emoji_dict.bin` | `gzip` | `0.051 MB` | `9b1a1924c852` | 流式解压 | Emoji 与别名索引 | `py scripts/build_emoji_dict.py` |
 | `kaomoji_dict.bin` | `gzip` | `0.007 MB` | `536fe9f197cf` | 流式解压 | 颜文字索引 | 随包维护 |
+| `s2t_dict.bin` | `gzip` | `0.242 MB` | `f3fd596e1a3f` | 懒加载流式解压 | `BYVoid/OpenCC`（Apache-2.0，`STCharacters` + `TWVariants` + `STPhrases`） | `py scripts/build_s2t_dict.py --opencc-dir <dir>` |
 
 ## 2. CKPD v4 无损键表压缩说明
 

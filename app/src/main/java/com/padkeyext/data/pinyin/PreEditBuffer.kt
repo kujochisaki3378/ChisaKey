@@ -7,7 +7,8 @@ package com.padkeyext.data.pinyin
 data class PreEditSegment(
     val rawCode: String,
     val canonicalCode: String,
-    val word: String
+    val word: String,
+    val canonicalWord: String = word
 )
 
 /**
@@ -32,15 +33,18 @@ class PreEditBuffer {
     val committedText: String
         get() = if (_segments.isEmpty()) "" else _segments.joinToString("") { it.word }
 
+    val committedCanonicalText: String
+        get() = if (_segments.isEmpty()) "" else _segments.joinToString("") { it.canonicalWord }
+
     val committedCanonicalCode: String
         get() = if (_segments.isEmpty()) "" else _segments.joinToString("") { it.canonicalCode }
 
     val committedRawCode: String
         get() = if (_segments.isEmpty()) "" else _segments.joinToString("") { it.rawCode }
 
-    fun push(rawCode: String, canonicalCode: String, word: String) {
+    fun push(rawCode: String, canonicalCode: String, word: String, canonicalWord: String = word) {
         if (word.isEmpty()) return
-        _segments.add(PreEditSegment(rawCode = rawCode, canonicalCode = canonicalCode, word = word))
+        _segments.add(PreEditSegment(rawCode = rawCode, canonicalCode = canonicalCode, word = word, canonicalWord = canonicalWord))
     }
 
     fun popLast(): PreEditSegment? {
@@ -55,6 +59,10 @@ class PreEditBuffer {
     /** Combines staged segments with the final selected candidate for atomic commit. */
     fun combineForFinalCommit(finalWord: String): String = committedText + finalWord
 
+    /** Combines staged canonical simplified segments with the final canonical word for learning. */
+    fun combineCanonicalForFinalCommit(finalCanonicalWord: String): String =
+        committedCanonicalText + finalCanonicalWord
+
     /** Combines staged segments with remaining raw input when user presses Enter / aborts composing. */
     fun combineForRawCommit(remainingRaw: String): String = committedText + remainingRaw
 
@@ -62,5 +70,11 @@ class PreEditBuffer {
     fun buildQueryContext(hostContextBeforeCursor: CharSequence?): String {
         val base = hostContextBeforeCursor?.toString().orEmpty()
         return if (_segments.isEmpty()) base else base + committedText
+    }
+
+    /** Appends staged canonical simplified text to host context for internal Bigram learning. */
+    fun buildCanonicalQueryContext(hostContextBeforeCursor: CharSequence?): String {
+        val base = hostContextBeforeCursor?.toString().orEmpty()
+        return if (_segments.isEmpty()) base else base + committedCanonicalText
     }
 }

@@ -19,7 +19,17 @@ ChisaKey Third-Party Data & Attribution Notices
    - Usage: Filtered against ChisaKey's English vocabulary and packed into
      `app/src/main/assets/english_bigram.bin` for offline English next-word prediction.
 
-3. On-Demand User-Selected Extension Dictionaries
+3. OpenCC (Open Chinese Convert, `BYVoid/OpenCC`)
+   - Source: https://github.com/BYVoid/OpenCC
+     (`data/dictionary/STCharacters.txt`, `STPhrases.txt`, `TWVariants.txt`)
+   - License: Apache License, Version 2.0
+     https://www.apache.org/licenses/LICENSE-2.0
+   - Usage: Simplified-to-Traditional character variants (TW-normalized) and
+     phrase-level disambiguation mappings are compiled into
+     `app/src/main/assets/s2t_dict.bin` (gzip-compressed) for offline
+     Traditional Chinese output.
+
+4. On-Demand User-Selected Extension Dictionaries
    - Optional extension packs downloadable inside ChisaKey Settings are fetched
      directly at runtime from their respective upstream open repositories
      (Wanxiang, Rime-Frost, Rime-Ice, zhwiki, Moegirlpedia) under their own

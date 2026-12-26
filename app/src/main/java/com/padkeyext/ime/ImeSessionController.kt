@@ -2,6 +2,7 @@ package com.padkeyext.ime
 
 import com.padkeyext.data.english.EnglishEngine
 import com.padkeyext.data.japanese.JapaneseDictIndex
+import com.padkeyext.data.pinyin.ChineseScriptConverter
 import com.padkeyext.data.pinyin.PinyinBigramIndex
 import com.padkeyext.data.pinyin.PinyinEngine
 import com.padkeyext.data.pinyin.PreEditBuffer
@@ -22,8 +23,10 @@ internal class ImeSessionController(
     internal var preEditBuffer = PreEditBuffer()
     internal var pendingPhraseCode = ""
     internal var pendingPhraseWord = ""
+    internal var pendingPhraseCanonicalWord = ""
     internal var lastCommittedPinyinCode = ""
     internal var lastCommittedWord = ""
+    internal var lastCommittedCanonicalWord = ""
     internal var lastCommittedAtMs = 0L
     @Volatile
     internal var pendingComposingRequest: ComposingQueryRequest? = null
@@ -358,6 +361,7 @@ internal class ImeSessionController(
         host.cancelCloudQuery()
         pendingPhraseCode = ""
         pendingPhraseWord = ""
+        pendingPhraseCanonicalWord = ""
         preEditBuffer.clear()
         uiState.update {
             it.copy(
@@ -438,7 +442,11 @@ internal class ImeSessionController(
             before.endsWith(lastCommittedWord)
 
         if (isDeletingRecentCommit) {
-            PinyinEngine.recordBackspaceDemotion(lastCommittedPinyinCode, lastCommittedWord, now)
+            PinyinEngine.recordBackspaceDemotion(
+                lastCommittedPinyinCode,
+                lastCommittedCanonicalWord.ifEmpty { lastCommittedWord },
+                now
+            )
         }
 
         if (delMode == PostDeleteMode.OFF) {
@@ -458,6 +466,7 @@ internal class ImeSessionController(
         ) {
             val restoreInitial = lastCommittedPinyinCode
             lastCommittedWord = ""
+            lastCommittedCanonicalWord = ""
             lastCommittedPinyinCode = ""
             lastCommittedAtMs = 0L
             host.deleteSurroundingText(1, 0)
@@ -476,6 +485,7 @@ internal class ImeSessionController(
             val restoreCode = lastCommittedPinyinCode
             val wordLen = lastCommittedWord.length
             lastCommittedWord = ""
+            lastCommittedCanonicalWord = ""
             lastCommittedPinyinCode = ""
             lastCommittedAtMs = 0L
             host.deleteSurroundingText(wordLen, 0)
@@ -531,6 +541,7 @@ internal class ImeSessionController(
             val popped = preEditBuffer.popLast() ?: return false
             pendingPhraseCode = preEditBuffer.committedCanonicalCode
             pendingPhraseWord = preEditBuffer.committedText
+            pendingPhraseCanonicalWord = preEditBuffer.committedCanonicalText
             updateComposing(popped.rawCode + raw, popped.rawCode.length)
             return true
         }
@@ -539,6 +550,7 @@ internal class ImeSessionController(
             val popped = preEditBuffer.popLast() ?: return false
             pendingPhraseCode = preEditBuffer.committedCanonicalCode
             pendingPhraseWord = preEditBuffer.committedText
+            pendingPhraseCanonicalWord = preEditBuffer.committedCanonicalText
             updateComposing(popped.rawCode, popped.rawCode.length)
             return true
         }
@@ -562,18 +574,23 @@ internal class ImeSessionController(
         val state = ensureComposingQuerySettled()
         val candidate = state.candidates.getOrNull(index) ?: return
         val raw = state.composingRaw
+        val settingsNow = host.settingsSnapshot()
         val prevCtxWord = if (state.inputLanguage == InputLanguage.CHINESE && !state.isNoLearningField) {
-            PinyinBigramIndex.extractContextWord(
-                preEditBuffer.buildQueryContext(readCommittedComposingContextBeforeCursor(12))
-            )
+            val rawCtx = preEditBuffer.buildCanonicalQueryContext(readCommittedComposingContextBeforeCursor(12))
+            val normCtx = if (settingsNow.enableTraditionalChinese) {
+                ChineseScriptConverter.toSimplifiedForContext(rawCtx)
+            } else {
+                rawCtx
+            }
+            PinyinBigramIndex.extractContextWord(normCtx)
         } else ""
         val prevEnglishWord = if (state.inputLanguage == InputLanguage.ENGLISH && !state.isNoLearningField) {
             EnglishEngine.extractLastEnglishWord(readCommittedTextBeforeCursor(32))
         } else ""
-        val settingsNow = host.settingsSnapshot()
 
         if (raw.isEmpty()) {
             val commitValue = candidate.commitText
+            val canonicalWord = candidate.canonicalWord
             val isEmailDomainChip = candidate.annotation == "邮箱"
             val appendEnSpace = state.inputLanguage == InputLanguage.ENGLISH &&
                 !isEmailDomainChip &&
@@ -598,17 +615,18 @@ internal class ImeSessionController(
             }
             if (state.inputLanguage == InputLanguage.CHINESE && !state.isNoLearningField) {
                 if (prevCtxWord.isNotEmpty() && candidate.replaceBeforeCount == 0 && !isEmailDomainChip) {
-                    host.recordChineseBigramCommit(prevCtxWord, commitValue)
+                    host.recordChineseBigramCommit(prevCtxWord, canonicalWord)
                 }
                 lastCommittedPinyinCode = ""
                 lastCommittedWord = commitValue
+                lastCommittedCanonicalWord = canonicalWord
                 lastCommittedAtMs = host.nowMs()
                 recordCommittedPhrase(commitValue)
                 clearIdleSuggestions()
                 if (trailingPunct != null) {
                     host.commitDirectText(trailingPunct)
                 } else if (!isEmailDomainChip) {
-                    showNextWordPredictions(if (candidate.replaceBeforeCount > 0) commitValue else (prevCtxWord + commitValue))
+                    showNextWordPredictions(if (candidate.replaceBeforeCount > 0) canonicalWord else (prevCtxWord + canonicalWord))
                 }
             } else if (state.inputLanguage == InputLanguage.ENGLISH && !state.isNoLearningField && !isEmailDomainChip) {
                 host.recordEnglishWordCommit(commitValue, prevEnglishWord)
@@ -634,6 +652,7 @@ internal class ImeSessionController(
         val canLearn = !state.isNoLearningField && state.inlineLexiconDraft == null
 
         val commitValue = candidate.commitText
+        val canonicalWord = candidate.canonicalWord
         val stageAsPreEdit = remaining.isNotEmpty() &&
             trailingPunct == null &&
             state.inputLanguage == InputLanguage.CHINESE
@@ -689,11 +708,11 @@ internal class ImeSessionController(
             host.recordSymbolUsage(commitValue)
         } else if (canLearn && state.inputLanguage == InputLanguage.CHINESE && !PinyinEngine.isUrlOrEmailRaw(consumedCode)) {
             if (canonicalCode.isNotEmpty()) {
-                PinyinEngine.clearBackspaceDemotion(canonicalCode, commitValue)
-                host.recordChineseWordCommit(canonicalCode, commitValue)
+                PinyinEngine.clearBackspaceDemotion(canonicalCode, canonicalWord)
+                host.recordChineseWordCommit(canonicalCode, canonicalWord)
             }
             if (prevCtxWord.isNotEmpty()) {
-                host.recordChineseBigramCommit(prevCtxWord, commitValue)
+                host.recordChineseBigramCommit(prevCtxWord, canonicalWord)
             }
         } else if (canLearn && state.inputLanguage == InputLanguage.ENGLISH && !state.explicitVMode &&
             '@' !in commitValue && EnglishEngine.isAsciiEnglishWord(commitValue)
@@ -703,12 +722,19 @@ internal class ImeSessionController(
 
         if (remaining.isNotEmpty()) {
             if (stageAsPreEdit) {
-                preEditBuffer.push(rawCode = consumedCode, canonicalCode = canonicalCode, word = commitValue)
+                preEditBuffer.push(
+                    rawCode = consumedCode,
+                    canonicalCode = canonicalCode,
+                    word = commitValue,
+                    canonicalWord = canonicalWord
+                )
                 pendingPhraseCode = preEditBuffer.committedCanonicalCode
                 pendingPhraseWord = preEditBuffer.committedText
+                pendingPhraseCanonicalWord = preEditBuffer.committedCanonicalText
             } else if (canonicalCode.isNotEmpty()) {
                 pendingPhraseCode += canonicalCode
                 pendingPhraseWord += commitValue
+                pendingPhraseCanonicalWord += canonicalWord
             }
             if (trailingPunct != null) {
                 host.commitDirectText(remaining + trailingPunct)
@@ -719,6 +745,11 @@ internal class ImeSessionController(
         } else {
             val fullCode = (if (preEditBuffer.isNotEmpty) preEditBuffer.committedCanonicalCode else pendingPhraseCode) + canonicalCode
             val fullWord = if (preEditBuffer.isNotEmpty) preEditBuffer.combineForFinalCommit(commitValue) else (pendingPhraseWord + commitValue)
+            val fullCanonicalWord = if (preEditBuffer.isNotEmpty) {
+                preEditBuffer.combineCanonicalForFinalCommit(canonicalWord)
+            } else {
+                pendingPhraseCanonicalWord + canonicalWord
+            }
             val hadPrefixPhrase = preEditBuffer.isNotEmpty || pendingPhraseWord.isNotEmpty()
             if (canLearn &&
                 hadPrefixPhrase &&
@@ -728,8 +759,8 @@ internal class ImeSessionController(
                 state.inputLanguage == InputLanguage.CHINESE &&
                 !PinyinEngine.isUrlOrEmailRaw(raw)
             ) {
-                if (fullWord.length in 2..6) {
-                    host.recordChineseWordCommit(fullCode, fullWord)
+                if (fullCanonicalWord.length in 2..6) {
+                    host.recordChineseWordCommit(fullCode, fullCanonicalWord)
                 }
             }
             val shouldPredictNext = trailingPunct == null &&
@@ -742,13 +773,14 @@ internal class ImeSessionController(
             if (shouldPredictNext && state.inputLanguage == InputLanguage.CHINESE) {
                 lastCommittedPinyinCode = fullCode
                 lastCommittedWord = fullWord
+                lastCommittedCanonicalWord = fullCanonicalWord
                 lastCommittedAtMs = host.nowMs()
             }
             resetComposingOnly()
             if (trailingPunct != null) {
                 host.commitDirectText(trailingPunct)
             } else if (shouldPredictNext) {
-                showNextWordPredictions(if (state.inputLanguage == InputLanguage.ENGLISH) commitValue else fullWord)
+                showNextWordPredictions(if (state.inputLanguage == InputLanguage.ENGLISH) commitValue else fullCanonicalWord)
             }
             host.refreshEnglishAutoCap()
         }

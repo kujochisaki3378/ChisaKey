@@ -304,7 +304,8 @@ internal object AppPrefsStorage {
                 ?: emptyList(),
             hiddenSymbolGroups = (sp.getStringSet(KEY_HIDDEN_SYMBOL_GROUPS, emptySet())?.toSet() ?: emptySet()) -
                 com.padkeyext.data.symbol.SymbolGroupKey.builtIn(com.padkeyext.data.symbol.SymbolRepository.CAT_FREQUENT),
-            enableInlineComposing = sp.getBoolean(KEY_ENABLE_INLINE_COMPOSING, false)
+            enableInlineComposing = sp.getBoolean(KEY_ENABLE_INLINE_COMPOSING, false),
+            enableTraditionalChinese = sp.getBoolean(KEY_ENABLE_TRADITIONAL_CHINESE, false)
         )
     }
 }

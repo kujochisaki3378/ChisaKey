@@ -200,6 +200,11 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
                 toggleJapaneseMode()
                 return true
             }
+            if (event.isCtrlPressed && event.isShiftPressed && !event.isAltPressed && !event.isMetaPressed && keyCode == KeyEvent.KEYCODE_F) {
+                swallowedKeyCodes.add(keyCode)
+                toggleTraditionalChineseMode()
+                return true
+            }
         }
 
         val capsNow = event.isCapsLockOn

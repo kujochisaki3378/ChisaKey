@@ -92,6 +92,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsQuickSearchEntry> = listOf(
     SettingsQuickSearchEntry("模糊音单对精细调整（z↔zh / c↔ch / s↔sh / an↔ang / en↔eng / in↔ing / n↔l / f↔h / r↔l）", "模糊音 单对 精细 调整 平舌 翘舌 前后鼻音 南方 mohuyin danhui jingxi", "pinyin", sectionKey = SettingsSectionKeys.PINYIN_FUZZY_PAIRS),
     SettingsQuickSearchEntry("拼音按键自动纠错（相邻键误触 / 漏键自动改写）", "拼音 自动纠错 误触 漏键 改写 相邻键 zidong jiucuo wuchu", "pinyin"),
     SettingsQuickSearchEntry("输入框内联预编辑（实时显示未上屏拼音）", "内联 预编辑 实时显示 拼音 下划线 光标 composing inline neilian yubianji", "pinyin"),
+    SettingsQuickSearchEntry("繁体中文输出（OpenCC 离线简繁转换 · Ctrl + Shift + F）", "繁体 繁体中文 简繁 转换 正体 传统 opencc ctrl shift f fanti jianfan zhengti", "pinyin"),
     SettingsQuickSearchEntry("单字自动调频学习 & 一键清空已学习词频与二元习惯", "单字 学习 调频 清空学习 词频 二元 习惯 danzi xuexi qingkong", "pinyin"),
     SettingsQuickSearchEntry("下一词联想与自定义联想规则（如 呢 → ？）", "联想 下一词 自定义联想规则 关联 预测 问号 lianxiang guize yuce", "pinyin", sectionKey = SettingsSectionKeys.PINYIN_CUSTOM_NEXT_WORD),
     SettingsQuickSearchEntry("人名候选过滤 & 自定义人名", "人名 屏蔽 过滤 姓名 自定义人名 renming xingming", "pinyin", sectionKey = SettingsSectionKeys.PINYIN_PERSON_NAMES),

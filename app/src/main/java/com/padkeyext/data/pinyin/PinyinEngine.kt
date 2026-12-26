@@ -20,7 +20,8 @@ data class ImeCandidate(
     val isCloud: Boolean = false,
     val commitText: String = text,
     val isSymbol: Boolean = false,
-    val replaceBeforeCount: Int = 0
+    val replaceBeforeCount: Int = 0,
+    val canonicalWord: String = commitText
 )
 
 data class ComposingDisplayInfo(
@@ -303,7 +304,7 @@ object PinyinEngine {
                 return PinyinQueryResult(chemCands, ComposingDisplayInfo(rawInput), "")
             }
             val (contextWord, secondaryContextWord) =
-                PinyinBigramIndex.extractContextAnchors(contextBeforeCursor)
+                PinyinBigramIndex.extractContextAnchors(if (settings.enableTraditionalChinese) ChineseScriptConverter.toSimplifiedForContext(contextBeforeCursor) else contextBeforeCursor)
             val spSettings = settings.copy(shuangpinScheme = ShuangpinScheme.OFF)
             val baseCands = queryCandidatesInternal(
                 sp.fullPinyin, spClean, listOf(spClean to 0.0), spSettings, now,
@@ -340,7 +341,7 @@ object PinyinEngine {
             val cloudQuery = if (fullSylCount >= 2 && chemCands.isEmpty()) spClean else ""
             val spDisplay = if (settings.shuangpinDisplayRawKeys) sp.rawKeyDisplay else sp.displayPinyin
             return PinyinQueryResult(
-                finalCands,
+                ChineseScriptConverter.convertCandidates(finalCands, settings.enableTraditionalChinese),
                 ComposingDisplayInfo(if (chemCands.isNotEmpty() && finalCands.firstOrNull() == chemCands.firstOrNull()) rawInput else spDisplay),
                 cloudQuery
             )
@@ -369,7 +370,7 @@ object PinyinEngine {
             normRaw, clean, typoVariants, rawSeg, rawInvalid
         )
         val cloudQuery = bestCloudQueryInternal(clean, typoVariants, settings, cleanSeg)
-        return PinyinQueryResult(candidates, displayInfo, cloudQuery)
+        return PinyinQueryResult(ChineseScriptConverter.convertCandidates(candidates, settings.enableTraditionalChinese), displayInfo, cloudQuery)
     }
 
     fun queryCandidates(
@@ -412,9 +413,9 @@ object PinyinEngine {
         } else {
             listOf(clean to 0.0)
         }
-        return queryCandidatesInternal(
+        return ChineseScriptConverter.convertCandidates(queryCandidatesInternal(
             normRaw, clean, typoVariants, settings, now, contextWord, secondaryContextWord
-        )
+        ), settings.enableTraditionalChinese)
     }
 
     /**
@@ -439,8 +440,9 @@ object PinyinEngine {
 
     fun queryNextWordPredictions(
         contextText: CharSequence?,
-        limit: Int = 14
-    ): List<ImeCandidate> = PinyinContextPredictor.queryNextWordPredictions(contextText, limit)
+        limit: Int = 14,
+        settings: PadKeySettings = AppPrefs.settings.value
+    ): List<ImeCandidate> = PinyinContextPredictor.queryNextWordPredictions(contextText, limit, settings)
 
     /**
      * Mutable accumulator + immutable request inputs shared by the staged recall passes of

@@ -5,10 +5,12 @@ import android.view.KeyEvent
 import com.padkeyext.data.db.SymbolUsageEntity
 import com.padkeyext.data.english.EnglishEngine
 import com.padkeyext.data.japanese.JapaneseDictIndex
+import com.padkeyext.data.pinyin.ChineseScriptConverter
 import com.padkeyext.data.pinyin.CloudPinyinClient
 import com.padkeyext.data.pinyin.ImeCandidate
 import com.padkeyext.data.pinyin.PinyinBigramIndex
 import com.padkeyext.data.pinyin.PinyinEngine
+import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.InputLanguage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
@@ -191,9 +193,16 @@ internal fun PadKeyImeService.createImeHostBridge(): ImeHostBridge = object : Im
                     current.inputLanguage == lang &&
                     current.composingRaw == raw
                 ) {
-                    if (current.candidates.none { it.text == topCloud }) {
+                    val displayCloud = if (lang == InputLanguage.CHINESE && AppPrefs.settings.value.enableTraditionalChinese) {
+                        ChineseScriptConverter.convertPhrase(topCloud)
+                    } else {
+                        topCloud
+                    }
+                    if (current.candidates.none { it.text == displayCloud }) {
                         val cloudCandidate = ImeCandidate(
-                            text = topCloud,
+                            text = displayCloud,
+                            commitText = displayCloud,
+                            canonicalWord = topCloud,
                             annotation = "☁",
                             consumedLength = raw.length,
                             isCloud = true

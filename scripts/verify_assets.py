@@ -25,7 +25,12 @@ EXPECTED_GZIP_ASSETS = (
     "radical_pinyin.bin",
     "emoji_dict.bin",
     "kaomoji_dict.bin",
+    "s2t_dict.bin",
 )
+
+MAX_GZIP_ASSET_KB = {
+    "s2t_dict.bin": 260.0,
+}
 
 EXPECTED_MMAP_ASSETS = {
     "pinyin_dict.bin": (b"CKPD", 4, 16.5),
@@ -87,6 +92,9 @@ def check_assets() -> list[str]:
             hdr = f.read(2)
         if hdr != b"\x1f\x8b":
             errors.append(f"{name}: expected gzip header 1f8b, got {hdr.hex()}")
+        kb_limit = MAX_GZIP_ASSET_KB.get(name)
+        if kb_limit is not None and (size / 1024.0) > kb_limit:
+            errors.append(f"{name}: size {size / 1024.0:.1f} KB > limit {kb_limit:.1f} KB")
         print(f"{name:28s} {mb:7.3f} {'gzip':10s} {sha256_short(p)}")
 
     total_mb = total_bytes / (1024 * 1024)

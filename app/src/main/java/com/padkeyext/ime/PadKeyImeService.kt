@@ -31,6 +31,7 @@ import com.padkeyext.data.db.AppDatabase
 import com.padkeyext.data.english.EnglishDictIndex
 import com.padkeyext.data.english.EnglishEngine
 import com.padkeyext.data.japanese.JapaneseDictIndex
+import com.padkeyext.data.pinyin.ChineseScriptConverter
 import com.padkeyext.data.pinyin.ImeCandidate
 import com.padkeyext.data.pinyin.PinyinBigramIndex
 import com.padkeyext.data.pinyin.PinyinCollocationLm
@@ -138,6 +139,7 @@ class PadKeyImeService : InputMethodService() {
         super.onCreate()
         _isImeRunning.value = true
         AppPrefs.init(applicationContext)
+        ChineseScriptConverter.init(applicationContext)
         CustomLexiconStore.init(applicationContext)
         serviceScope.launch(Dispatchers.IO) {
             com.padkeyext.data.pinyin.ExtensionDictManager.init(applicationContext)
@@ -195,6 +197,9 @@ class PadKeyImeService : InputMethodService() {
                 launch { EnglishDictIndex.ensureLoaded(applicationContext) }
                 launch { SymbolAssetsIndex.ensureLoaded(applicationContext) }
                 launch { com.padkeyext.data.symbol.SymbolPackManager.init(applicationContext) }
+                if (AppPrefs.settings.value.enableTraditionalChinese) {
+                    launch { ChineseScriptConverter.ensureLoaded(applicationContext) }
+                }
             }
             // JapaneseDictIndex (~280K entries) & RadicalDictIndex (u-mode 132K) load lazily on demand
             // and are released asynchronously under memory pressure in onTrimMemory().
@@ -212,6 +217,11 @@ class PadKeyImeService : InputMethodService() {
             var lastHwSig: String? = null
             var lastSettings: PadKeySettings? = null
             AppPrefs.settings.collect { s ->
+                if (s.enableTraditionalChinese && !ChineseScriptConverter.isLoaded) {
+                    serviceScope.launch(Dispatchers.IO) {
+                        ChineseScriptConverter.ensureLoaded(applicationContext)
+                    }
+                }
                 val prevSettings = lastSettings
                 lastSettings = s
                 val hwSig = "${s.forceSoftKeyboardIgnoreHw}|${s.hwSoftKeyboardPolicy}|${s.autoSwitchImeWhenNoHardwareKeyboard}"
@@ -926,6 +936,32 @@ class PadKeyImeService : InputMethodService() {
     internal fun toggleJapaneseMode() = switchLanguageAtomically(
         if (_uiState.value.inputLanguage == InputLanguage.JAPANESE) InputLanguage.CHINESE else InputLanguage.JAPANESE
     )
+
+    internal fun toggleTraditionalChineseMode() {
+        val next = !AppPrefs.settings.value.enableTraditionalChinese
+        AppPrefs.setEnableTraditionalChinese(next)
+        if (next && !ChineseScriptConverter.isLoaded) {
+            serviceScope.launch(Dispatchers.IO) {
+                ChineseScriptConverter.ensureLoaded(applicationContext)
+                mainHandler.post {
+                    val st = _uiState.value
+                    if (st.inputLanguage == InputLanguage.CHINESE && st.composingRaw.isNotEmpty()) {
+                        updateComposing(st.composingRaw, st.composingCursor)
+                    }
+                }
+            }
+        } else {
+            val st = _uiState.value
+            if (st.inputLanguage == InputLanguage.CHINESE && st.composingRaw.isNotEmpty()) {
+                updateComposing(st.composingRaw, st.composingCursor)
+            }
+        }
+        android.widget.Toast.makeText(
+            this,
+            if (next) "已切换为繁体中文输出" else "已切换为简体中文输出",
+            android.widget.Toast.LENGTH_SHORT
+        ).show()
+    }
 
     internal fun isNumericOnlyField(info: EditorInfo?): Boolean {
         if (info == null) return false

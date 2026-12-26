@@ -174,6 +174,12 @@ fun SettingsPinyinAndCandidateSection(
                     checked = settings.enableInlineComposing,
                     onCheckedChange = { AppPrefs.setEnableInlineComposing(it) }
                 )
+                SettingSwitchRow(
+                    title = "繁体中文输出",
+                    subtitle = "离线 OpenCC 简繁短语转换，单字自动展开一简多繁变体（外接键盘 Ctrl + Shift + F 一键切换）",
+                    checked = settings.enableTraditionalChinese,
+                    onCheckedChange = { AppPrefs.setEnableTraditionalChinese(it) }
+                )
             }
         }
 
