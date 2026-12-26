@@ -67,6 +67,17 @@ object ChineseScriptConverter {
         }
     }
 
+    /**
+     * Releases the in-memory S2T/T2S dictionary snapshot under memory pressure or when
+     * Traditional Chinese output is turned off. Preserves [appContext] so subsequent
+     * [ensureLoaded] calls can reload `s2t_dict.bin` asynchronously on demand.
+     */
+    fun release() {
+        synchronized(loadLock) {
+            snapshot = null
+        }
+    }
+
     internal fun resetForTest() {
         synchronized(loadLock) {
             snapshot = null

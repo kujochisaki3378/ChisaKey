@@ -257,4 +257,31 @@ class ChineseScriptConverterTest {
         assertFalse("Deleted char 麵 must not be re-offered as single-char correction", "麵" in corrTexts)
         assertFalse("Recent word 拉麵 must not be re-offered as whole-word replacement", "拉麵" in corrTexts)
     }
+
+    @Test
+    fun releaseClearsSnapshotAndReloadRestoresConversion() {
+        try {
+            assertTrue("Expected converter loaded before release", ChineseScriptConverter.isLoaded)
+            assertEquals("拉麵", ChineseScriptConverter.convertPhrase("拉面"))
+
+            ChineseScriptConverter.release()
+            assertFalse("Expected isLoaded == false after release()", ChineseScriptConverter.isLoaded)
+            assertEquals("拉面", ChineseScriptConverter.convertPhrase("拉面"))
+
+            // Idempotent second release
+            ChineseScriptConverter.release()
+            assertFalse(ChineseScriptConverter.isLoaded)
+
+            // Reloading restores full S2T/T2S functionality
+            findAsset("s2t_dict.bin").inputStream().use { ChineseScriptConverter.loadFromStreamForTest(it) }
+            assertTrue("Expected isLoaded == true after reload", ChineseScriptConverter.isLoaded)
+            assertEquals("拉麵", ChineseScriptConverter.convertPhrase("拉面"))
+            assertEquals(listOf("面", "麵"), ChineseScriptConverter.expandSingleCharVariants("面"))
+            assertEquals('面', ChineseScriptConverter.toSimplifiedChar('麵'))
+        } finally {
+            if (!ChineseScriptConverter.isLoaded) {
+                findAsset("s2t_dict.bin").inputStream().use { ChineseScriptConverter.loadFromStreamForTest(it) }
+            }
+        }
+    }
 }

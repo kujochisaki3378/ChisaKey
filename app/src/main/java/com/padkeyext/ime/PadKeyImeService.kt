@@ -219,12 +219,21 @@ class PadKeyImeService : InputMethodService() {
             var lastHwSig: String? = null
             var lastSettings: PadKeySettings? = null
             AppPrefs.settings.collect { s ->
+                val prevSettings = lastSettings
                 if (s.enableTraditionalChinese && !ChineseScriptConverter.isLoaded) {
                     serviceScope.launch(Dispatchers.IO) {
                         ChineseScriptConverter.ensureLoaded(applicationContext)
                     }
+                } else if (prevSettings?.enableTraditionalChinese == true &&
+                    !s.enableTraditionalChinese &&
+                    ChineseScriptConverter.isLoaded
+                ) {
+                    serviceScope.launch(Dispatchers.IO) {
+                        if (!AppPrefs.settings.value.enableTraditionalChinese) {
+                            ChineseScriptConverter.release()
+                        }
+                    }
                 }
-                val prevSettings = lastSettings
                 lastSettings = s
                 val hwSig = "${s.forceSoftKeyboardIgnoreHw}|${s.hwSoftKeyboardPolicy}|${s.autoSwitchImeWhenNoHardwareKeyboard}"
                 val hwChanged = lastHwSig != hwSig
@@ -1130,16 +1139,22 @@ class PadKeyImeService : InputMethodService() {
         super.onTrimMemory(level)
         if (level < ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) return
         val st = _uiState.value
+        val currentSettings = AppPrefs.settings.value
         val canReleaseJa = st.inputLanguage != InputLanguage.JAPANESE && JapaneseDictIndex.loadedCount.value > 0
         val canReleaseRad = !isUsingRadicalIndex(st) && RadicalDictIndex.loadedCount.value > 0
-        if (!canReleaseJa && !canReleaseRad) return
+        val canReleaseS2t = !currentSettings.enableTraditionalChinese && ChineseScriptConverter.isLoaded
+        if (!canReleaseJa && !canReleaseRad && !canReleaseS2t) return
         serviceScope.launch(Dispatchers.IO) {
             val latest = _uiState.value
+            val latestSettings = AppPrefs.settings.value
             if (latest.inputLanguage != InputLanguage.JAPANESE && JapaneseDictIndex.loadedCount.value > 0) {
                 JapaneseDictIndex.release()
             }
             if (!isUsingRadicalIndex(latest) && RadicalDictIndex.loadedCount.value > 0) {
                 RadicalDictIndex.release()
+            }
+            if (!latestSettings.enableTraditionalChinese && ChineseScriptConverter.isLoaded) {
+                ChineseScriptConverter.release()
             }
         }
     }

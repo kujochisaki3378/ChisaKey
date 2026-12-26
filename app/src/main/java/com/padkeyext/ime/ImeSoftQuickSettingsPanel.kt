@@ -22,6 +22,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -132,6 +133,7 @@ internal fun ImeSoftQuickSettingsPanel(
     val activeLayout = profile.chineseKeyLayout
     val fuzzyMasterEnabled = settings.fuzzyRetroflex || settings.fuzzyNasal || settings.fuzzyInitialNLFR
     val twoColumn = isWideScreen && !isFloating
+    val showSplitToggle = isWideScreen && !isFloating
 
     val languageAndModeCard: @Composable () -> Unit = {
         QuickSectionCard(
@@ -153,16 +155,18 @@ internal fun ImeSoftQuickSettingsPanel(
                         AppPrefs.setEnableTraditionalChinese(trad)
                     }
                 )
-                QuickToggleChip(
-                    label = "分体",
-                    checked = profile.splitEnabled,
-                    palette = palette,
-                    modifier = Modifier.weight(0.95f),
-                    onClick = {
-                        SoftHapticFeedback.perform(view, SoftHapticKind.CHAR_TAP)
-                        onToggleSplit()
-                    }
-                )
+                if (showSplitToggle) {
+                    QuickToggleChip(
+                        label = "分体",
+                        checked = profile.splitEnabled,
+                        palette = palette,
+                        modifier = Modifier.weight(0.95f),
+                        onClick = {
+                            SoftHapticFeedback.perform(view, SoftHapticKind.CHAR_TAP)
+                            onToggleSplit()
+                        }
+                    )
+                }
                 QuickToggleChip(
                     label = "悬浮",
                     checked = profile.floating,
@@ -249,14 +253,29 @@ internal fun ImeSoftQuickSettingsPanel(
     }
 
     val quickSwitchesCard: @Composable () -> Unit = {
-        val switchSpecs = listOf(
-            QuickSwitchItem("模糊音", fuzzyMasterEnabled) { AppPrefs.setFuzzyMasterEnabled(!fuzzyMasterEnabled) },
-            QuickSwitchItem("内联预编辑", settings.enableInlineComposing) { AppPrefs.setEnableInlineComposing(!settings.enableInlineComposing) },
-            QuickSwitchItem("中文标点", settings.chinesePunctuation) { AppPrefs.setChinesePunctuation(!settings.chinesePunctuation) },
-            QuickSwitchItem("云拼音", settings.enableCloudPinyin) { AppPrefs.setEnableCloudPinyin(!settings.enableCloudPinyin) },
-            QuickSwitchItem("按键震动", settings.enableSoftHapticFeedback) { AppPrefs.setEnableSoftHapticFeedback(!settings.enableSoftHapticFeedback) },
-            QuickSwitchItem("数字顶行", profile.showNumberRow) { AppPrefs.setSoftShowNumberRow(isLandscape, !profile.showNumberRow) }
-        )
+        val inlineComposing = settings.enableInlineComposing
+        val chinesePunctuation = settings.chinesePunctuation
+        val cloudPinyin = settings.enableCloudPinyin
+        val hapticFeedback = settings.enableSoftHapticFeedback
+        val showNumberRow = profile.showNumberRow
+        val switchSpecs = remember(
+            fuzzyMasterEnabled,
+            inlineComposing,
+            chinesePunctuation,
+            cloudPinyin,
+            hapticFeedback,
+            isLandscape,
+            showNumberRow
+        ) {
+            listOf(
+                QuickSwitchItem("模糊音", fuzzyMasterEnabled) { AppPrefs.setFuzzyMasterEnabled(!fuzzyMasterEnabled) },
+                QuickSwitchItem("内联预编辑", inlineComposing) { AppPrefs.setEnableInlineComposing(!inlineComposing) },
+                QuickSwitchItem("中文标点", chinesePunctuation) { AppPrefs.setChinesePunctuation(!chinesePunctuation) },
+                QuickSwitchItem("云拼音", cloudPinyin) { AppPrefs.setEnableCloudPinyin(!cloudPinyin) },
+                QuickSwitchItem("按键震动", hapticFeedback) { AppPrefs.setEnableSoftHapticFeedback(!hapticFeedback) },
+                QuickSwitchItem("数字顶行", showNumberRow) { AppPrefs.setSoftShowNumberRow(isLandscape, !showNumberRow) }
+            )
+        }
         QuickSectionCard(
             title = "高频开关",
             trailing = null,
