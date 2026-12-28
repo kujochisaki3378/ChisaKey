@@ -146,8 +146,9 @@ fun ImeSoftKeyboard(
         layoutState.englishAutoCapRequested -> SoftShiftMode.SINGLE
         else -> SoftShiftMode.OFF
     }
-    var manualShiftOverride by remember(layoutState.inputLanguage, layoutState.inputSessionId, autoShiftMode) {
-        mutableStateOf<SoftShiftMode?>(null)
+    var manualShiftOverride by remember { mutableStateOf<SoftShiftMode?>(null) }
+    LaunchedEffect(layoutState.inputLanguage, layoutState.inputSessionId, autoShiftMode) {
+        manualShiftOverride = null
     }
     val shiftMode = manualShiftOverride ?: autoShiftMode
     var lastShiftTapMs by remember { mutableStateOf(0L) }

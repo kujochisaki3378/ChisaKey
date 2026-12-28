@@ -283,19 +283,19 @@ object CrashGuard {
             appendLine("CloudPinyin: enabled=${s.enableCloudPinyin}, ${com.padkeyext.data.pinyin.CloudPinyinClient.diagnosticSummary()}")
             appendLine("Dicts: $dictsSummary")
             appendLine("AlphaInputDevices: ${devicesSummary.ifEmpty { "none" }}")
-            if (recentEvents.isNotEmpty()) {
-                appendLine()
-                appendLine("--- Recent Events (last ${recentEvents.size}, privacy-safe) ---")
-                recentEvents.forEach { appendLine(it) }
-            } else {
-                appendLine("RecentEvents: none")
-            }
             if (lastCrash != null) {
                 appendLine()
                 appendLine("--- Last Crash ---")
-                append(lastCrash)
+                appendLine(lastCrash)
             } else {
                 appendLine("LastCrash: none")
+            }
+            if (recentEvents.isNotEmpty()) {
+                appendLine()
+                appendLine("--- Recent Events (latest first, ${recentEvents.size}, privacy-safe) ---")
+                recentEvents.asReversed().forEach { appendLine(it) }
+            } else {
+                appendLine("RecentEvents: none")
             }
         }
     }

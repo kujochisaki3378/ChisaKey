@@ -330,23 +330,46 @@ internal object ImeSessionHelpers {
     fun isCjkChar(ch: Char): Boolean =
         ch.code in 0x4E00..0x9FFF || ch.code in 0x3400..0x4DBF
 
+    fun isUrlContextBeforeCursor(textBeforeCursor: CharSequence?): Boolean {
+        if (textBeforeCursor.isNullOrEmpty()) return false
+        val str = textBeforeCursor.toString()
+        if (str.last().isWhitespace()) return false
+        val token = str.takeLastWhile { !it.isWhitespace() }
+        return token.any { it == '.' || it == '/' || it == ':' || it == '@' || it == '\\' }
+    }
+
+    fun shouldAppendSpaceAfterEnglishPunct(
+        punct: String,
+        isPasswordField: Boolean,
+        isEnglishPreferredEditor: Boolean,
+        textBeforeCursor: CharSequence?
+    ): Boolean = !isPasswordField &&
+        !isEnglishPreferredEditor &&
+        punct in setOf(",", "!", "?", ";") &&
+        !isUrlContextBeforeCursor(textBeforeCursor)
+
     fun shouldAppendEnglishAutoSpace(
         state: ImeUiState,
         candidate: ImeCandidate,
         remainingEmpty: Boolean,
         trailingPunct: String?,
-        enableEnglishAutoSpace: Boolean
+        enableEnglishAutoSpace: Boolean,
+        isEnglishPreferredEditor: Boolean = false,
+        textBeforeCursor: CharSequence? = null
     ): Boolean {
         val commitValue = candidate.commitText
         return state.inputLanguage == InputLanguage.ENGLISH &&
             remainingEmpty &&
             trailingPunct == null &&
             enableEnglishAutoSpace &&
+            !state.isPasswordField &&
+            !isEnglishPreferredEditor &&
             !candidate.isSymbol &&
             !state.explicitVMode &&
             candidate.annotation != "邮箱" &&
             '@' !in commitValue &&
             !PinyinEngine.isUrlOrEmailRaw(commitValue) &&
+            !isUrlContextBeforeCursor(textBeforeCursor) &&
             EnglishEngine.isAsciiEnglishWord(commitValue)
     }
 

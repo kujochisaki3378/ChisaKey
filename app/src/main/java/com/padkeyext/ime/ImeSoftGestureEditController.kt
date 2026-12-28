@@ -388,7 +388,10 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
                 commitCandidateAt(settled.selectedCandidateIndex)
             } else {
                 commitRawComposing()
-                if (settled.inputLanguage == InputLanguage.ENGLISH && AppPrefs.settings.value.enableEnglishAutoSpace) {
+                if (settled.inputLanguage == InputLanguage.ENGLISH && AppPrefs.settings.value.enableEnglishAutoSpace &&
+                    !settled.isPasswordField && !isEnglishPreferredField(currentInputEditorInfo) &&
+                    !ImeSessionHelpers.isUrlContextBeforeCursor(readContextBeforeCursor(32) ?: settled.composingRaw)
+                ) {
                     commitDirectText(" ", applySmartRules = false)
                     lastEnglishAutoSpaceAtMs = now
                 }
@@ -522,27 +525,27 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
         if (settled.composingRaw.isNotEmpty() && settled.candidates.isNotEmpty()) {
             commitCandidateAt(settled.selectedCandidateIndex, trailingPunct = text)
             if (settled.inputLanguage == InputLanguage.ENGLISH && AppPrefs.settings.value.enableEnglishAutoSpace &&
-                text in setOf(",", ".", "!", "?", ":", ";")
+                ImeSessionHelpers.shouldAppendSpaceAfterEnglishPunct(
+                    text, settled.isPasswordField, isEnglishPreferredField(currentInputEditorInfo), readContextBeforeCursor(32)
+                )
             ) {
                 commitDirectText(" ", applySmartRules = false)
                 lastEnglishAutoSpaceAtMs = SystemClock.uptimeMillis()
             }
             refreshEnglishAutoCap()
         } else {
-            if (state.composingRaw.isNotEmpty()) {
-                commitRawComposing()
-            } else {
-                clearIdleSuggestions()
-            }
+            if (state.composingRaw.isNotEmpty()) commitRawComposing() else clearIdleSuggestions()
             // Swallow preceding auto-inserted English space before punctuation (e.g. `hello ` + `,` -> `hello, `)
             val settings = AppPrefs.settings.value
+            val beforeSwallow = readContextBeforeCursor(32)?.toString().orEmpty()
             val swallowedAutoSpace = state.inputLanguage == InputLanguage.ENGLISH &&
                 settings.enableEnglishAutoSpace &&
                 (SystemClock.uptimeMillis() - lastEnglishAutoSpaceAtMs) <= 4_500L &&
-                text in setOf(",", ".", "!", "?", ":", ";", ")", "]") &&
-                readContextBeforeCursor(2)?.toString()?.endsWith(" ") == true
+                text in setOf(",", ".", "!", "?", ":", ";", ")", "]") && beforeSwallow.endsWith(" ")
             lastEnglishAutoSpaceAtMs = 0L
-            val appendSpace = swallowedAutoSpace && text in setOf(",", ".", "!", "?", ":", ";")
+            val appendSpace = swallowedAutoSpace && ImeSessionHelpers.shouldAppendSpaceAfterEnglishPunct(
+                text, state.isPasswordField, isEnglishPreferredField(currentInputEditorInfo), beforeSwallow.dropLast(1)
+            )
             val ic = currentInputConnection
             if (swallowedAutoSpace && ic != null) {
                 ic.deleteAndCommitInBatch(1, 0) {

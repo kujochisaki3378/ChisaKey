@@ -584,19 +584,33 @@ internal class ImeSessionController(
             }
             PinyinBigramIndex.extractContextWord(normCtx)
         } else ""
-        val prevEnglishWord = if (state.inputLanguage == InputLanguage.ENGLISH && !state.isNoLearningField) {
-            EnglishEngine.extractLastEnglishWord(readCommittedTextBeforeCursor(32))
+        val enTextBeforeCursor = if (state.inputLanguage == InputLanguage.ENGLISH && !state.isPasswordField) {
+            readCommittedTextBeforeCursor(32)
+        } else null
+        val prevEnglishWord = if (enTextBeforeCursor != null && !state.isNoLearningField) {
+            EnglishEngine.extractLastEnglishWord(enTextBeforeCursor)
         } else ""
 
         if (raw.isEmpty()) {
             val commitValue = candidate.commitText
             val canonicalWord = candidate.canonicalWord
             val isEmailDomainChip = candidate.annotation == "邮箱"
-            val appendEnSpace = state.inputLanguage == InputLanguage.ENGLISH &&
-                !isEmailDomainChip &&
-                trailingPunct == null &&
-                settingsNow.enableEnglishAutoSpace &&
-                EnglishEngine.isAsciiEnglishWord(commitValue)
+            val contextBeforeReplace = if (candidate.replaceBeforeCount > 0 && enTextBeforeCursor != null) {
+                if (enTextBeforeCursor.length > candidate.replaceBeforeCount) {
+                    enTextBeforeCursor.subSequence(0, enTextBeforeCursor.length - candidate.replaceBeforeCount)
+                } else ""
+            } else {
+                enTextBeforeCursor
+            }
+            val appendEnSpace = ImeSessionHelpers.shouldAppendEnglishAutoSpace(
+                state = state,
+                candidate = candidate,
+                remainingEmpty = true,
+                trailingPunct = trailingPunct,
+                enableEnglishAutoSpace = settingsNow.enableEnglishAutoSpace,
+                isEnglishPreferredEditor = host.isEnglishPreferredEditor(),
+                textBeforeCursor = contextBeforeReplace
+            )
             val performCommit = {
                 if (candidate.replaceBeforeCount > 0) {
                     host.deleteSurroundingText(candidate.replaceBeforeCount, 0)
@@ -661,7 +675,9 @@ internal class ImeSessionController(
             candidate = candidate,
             remainingEmpty = remaining.isEmpty(),
             trailingPunct = trailingPunct,
-            enableEnglishAutoSpace = settingsNow.enableEnglishAutoSpace
+            enableEnglishAutoSpace = settingsNow.enableEnglishAutoSpace,
+            isEnglishPreferredEditor = host.isEnglishPreferredEditor(),
+            textBeforeCursor = enTextBeforeCursor
         )
 
         val atomicCommitValue = if (stageAsPreEdit) commitValue else preEditBuffer.combineForFinalCommit(commitValue)

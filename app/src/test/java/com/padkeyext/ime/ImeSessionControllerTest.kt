@@ -638,6 +638,136 @@ class ImeSessionControllerTest {
     }
 
     @Test
+    fun shouldAppendEnglishAutoSpaceSuppressesUriEditorPasswordAndUrlContexts() {
+        val enState = ImeUiState(inputLanguage = InputLanguage.ENGLISH)
+        val wordCand = com.padkeyext.data.pinyin.ImeCandidate(text = "google", commitText = "google", consumedLength = 6)
+
+        // Normal English prose gets auto-space
+        assertTrue(
+            ImeSessionHelpers.shouldAppendEnglishAutoSpace(
+                state = enState,
+                candidate = wordCand,
+                remainingEmpty = true,
+                trailingPunct = null,
+                enableEnglishAutoSpace = true,
+                isEnglishPreferredEditor = false,
+                textBeforeCursor = "visit "
+            )
+        )
+        assertTrue(
+            ImeSessionHelpers.shouldAppendEnglishAutoSpace(
+                state = enState,
+                candidate = wordCand,
+                remainingEmpty = true,
+                trailingPunct = null,
+                enableEnglishAutoSpace = true,
+                isEnglishPreferredEditor = false,
+                textBeforeCursor = "visit https://a.com "
+            )
+        )
+
+        // URI / email / password editor suppresses auto-space
+        assertFalse(
+            ImeSessionHelpers.shouldAppendEnglishAutoSpace(
+                state = enState,
+                candidate = wordCand,
+                remainingEmpty = true,
+                trailingPunct = null,
+                enableEnglishAutoSpace = true,
+                isEnglishPreferredEditor = true,
+                textBeforeCursor = ""
+            )
+        )
+        assertFalse(
+            ImeSessionHelpers.shouldAppendEnglishAutoSpace(
+                state = enState.copy(isPasswordField = true),
+                candidate = wordCand,
+                remainingEmpty = true,
+                trailingPunct = null,
+                enableEnglishAutoSpace = true,
+                isEnglishPreferredEditor = false,
+                textBeforeCursor = ""
+            )
+        )
+
+        // URL / domain / path / email cursor contexts suppress auto-space
+        val urlContexts = listOf(
+            "www.",
+            "www.google.",
+            "https:",
+            "https://",
+            "https://github.com/",
+            "http://localhost:8080/",
+            "user@",
+            "user@example.",
+            "/usr/local/",
+            "C:\\Users\\"
+        )
+        for (ctx in urlContexts) {
+            assertTrue("Expected URL context for '$ctx'", ImeSessionHelpers.isUrlContextBeforeCursor(ctx))
+            assertFalse(
+                "Expected English auto-space suppressed after '$ctx'",
+                ImeSessionHelpers.shouldAppendEnglishAutoSpace(
+                    state = enState,
+                    candidate = wordCand,
+                    remainingEmpty = true,
+                    trailingPunct = null,
+                    enableEnglishAutoSpace = true,
+                    isEnglishPreferredEditor = false,
+                    textBeforeCursor = ctx
+                )
+            )
+        }
+
+        // End-to-end session controller checks: URI editor & URL context (both composing and idle prediction)
+        val (uriState, uriHost, uriSession) = newSession(
+            initialState = ImeUiState(inputLanguage = InputLanguage.ENGLISH),
+            settings = PadKeySettings(enableEnglishAutoSpace = true, enableEnglishPrediction = true)
+        )
+        uriHost.englishPreferredEditor = true
+        uriSession.updateComposing("hello")
+        val helloIdx = uriState.value.candidates.indexOfFirst { it.commitText.equals("hello", ignoreCase = true) }
+        assertTrue(helloIdx >= 0)
+        uriSession.commitCandidateAt(helloIdx)
+        assertEquals("hello", uriHost.committed.toString())
+        assertEquals(0, uriHost.autoSpaceEvents)
+
+        // Normal editor typing after "www." or "https://" must not append trailing space
+        val (urlState, urlHost, urlSession) = newSession(
+            initialState = ImeUiState(inputLanguage = InputLanguage.ENGLISH),
+            settings = PadKeySettings(enableEnglishAutoSpace = true, enableEnglishPrediction = true)
+        )
+        urlHost.committed.append("www.")
+        urlSession.updateComposing("google")
+        val gIdx = urlState.value.candidates.indexOfFirst { it.commitText.equals("google", ignoreCase = true) }
+        assertTrue(gIdx >= 0)
+        urlSession.commitCandidateAt(gIdx)
+        assertEquals("www.google", urlHost.committed.toString())
+        assertEquals(0, urlHost.autoSpaceEvents)
+
+        // Idle prediction chip (raw.isEmpty()) must also respect URL context and URI editor
+        urlHost.committed.clear()
+        urlHost.committed.append("https://")
+        urlState.value = urlState.value.copy(
+            composingRaw = "",
+            candidates = listOf(com.padkeyext.data.pinyin.ImeCandidate(text = "docs", commitText = "docs", consumedLength = 0))
+        )
+        urlSession.commitCandidateAt(0)
+        assertEquals("https://docs", urlHost.committed.toString())
+        assertEquals(0, urlHost.autoSpaceEvents)
+
+        // Punctuation auto-space excludes '.' and ':' and respects URI/URL contexts
+        assertFalse(ImeSessionHelpers.shouldAppendSpaceAfterEnglishPunct(".", false, false, "www."))
+        assertFalse(ImeSessionHelpers.shouldAppendSpaceAfterEnglishPunct(":", false, false, "https:"))
+        assertTrue(ImeSessionHelpers.shouldAppendSpaceAfterEnglishPunct(",", false, false, "hello,"))
+        assertTrue(ImeSessionHelpers.shouldAppendSpaceAfterEnglishPunct("!", false, false, "hello!"))
+        assertTrue(ImeSessionHelpers.shouldAppendSpaceAfterEnglishPunct("?", false, false, "hello?"))
+        assertTrue(ImeSessionHelpers.shouldAppendSpaceAfterEnglishPunct(";", false, false, "hello;"))
+        assertFalse(ImeSessionHelpers.shouldAppendSpaceAfterEnglishPunct(",", false, true, "hello,"))
+        assertFalse(ImeSessionHelpers.shouldAppendSpaceAfterEnglishPunct(";", false, false, "https://a.com;"))
+    }
+
+    @Test
     fun englishChemistryFormulaRecallWorksInline() {
         val (state, _, session) = newSession(
             initialState = ImeUiState(inputLanguage = InputLanguage.ENGLISH)
