@@ -41,6 +41,7 @@ import com.padkeyext.data.pinyin.CloudPinyinHealth
 import com.padkeyext.data.pinyin.PinyinEngine
 import com.padkeyext.data.pinyin.ShuangpinScheme
 import com.padkeyext.data.prefs.AppPrefs
+import com.padkeyext.data.prefs.CloudPinyinProvider
 import com.padkeyext.data.prefs.PadKeySettings
 import kotlinx.coroutines.launch
 
@@ -238,11 +239,16 @@ fun SettingsPinyinAndCandidateSection(
                 AnimatedVisibility(visible = settings.enableCloudPinyin) {
                     val isDegraded = cloudStatus.isDegraded
                     val hasRecentFailure = cloudStatus.consecutiveFailures > 0
+                    val activeSourceLabel = when (cloudStatus.activeSource) {
+                        CloudPinyinClient.SOURCE_BAIDU -> "百度"
+                        CloudPinyinClient.SOURCE_GOOGLE -> "google.cn"
+                        else -> settings.cloudPinyinProvider.label
+                    }
                     val statusText = when {
                         isDegraded -> "不可达 · 连续失败 ${cloudStatus.consecutiveFailures} 次（${cloudStatus.lastErrorReason.ifEmpty { "网络异常" }}），已自动回退本地词库"
                         hasRecentFailure -> "最近一次失败（${cloudStatus.lastErrorReason.ifEmpty { "网络异常" }} · ${cloudStatus.consecutiveFailures} 次），将自动重试"
-                        cloudStatus.health == CloudPinyinHealth.OK -> "连通正常（google.cn · 已成功 ${cloudStatus.totalSuccesses} 次）"
-                        else -> "待检测（输入长句时自动联网，也可点击右侧立即检测）"
+                        cloudStatus.health == CloudPinyinHealth.OK -> "连通正常（$activeSourceLabel · 已成功 ${cloudStatus.totalSuccesses} 次）"
+                        else -> "待检测（当前源：${settings.cloudPinyinProvider.label}，输入长句时自动联网，也可点击右侧立即检测）"
                     }
                     val containerColor = when {
                         isDegraded -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f)
@@ -253,41 +259,60 @@ fun SettingsPinyinAndCandidateSection(
                         cloudStatus.health == CloudPinyinHealth.OK -> MaterialTheme.colorScheme.primary
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = containerColor
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "云拼音连通状态",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isDegraded) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = statusText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = textColor
+                            CloudPinyinProvider.entries.forEach { provider ->
+                                FilterChip(
+                                    selected = settings.cloudPinyinProvider == provider,
+                                    onClick = {
+                                        if (settings.cloudPinyinProvider != provider) {
+                                            AppPrefs.setCloudPinyinProvider(provider)
+                                            CloudPinyinClient.resetStatus(clearCaches = true)
+                                        }
+                                    },
+                                    label = { Text(provider.label) }
                                 )
                             }
-                            TextButton(
-                                enabled = !probingCloud,
-                                onClick = {
-                                    probingCloud = true
-                                    scope.launch {
-                                        CloudPinyinClient.probeConnectivity()
-                                        probingCloud = false
-                                    }
-                                }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = containerColor
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(if (probingCloud) "检测中…" else "检测")
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "云拼音连通状态",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isDegraded) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = statusText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = textColor
+                                    )
+                                }
+                                TextButton(
+                                    enabled = !probingCloud,
+                                    onClick = {
+                                        probingCloud = true
+                                        scope.launch {
+                                            CloudPinyinClient.probeConnectivity(settings.cloudPinyinProvider)
+                                            probingCloud = false
+                                        }
+                                    }
+                                ) {
+                                    Text(if (probingCloud) "检测中…" else "检测")
+                                }
                             }
                         }
                     }

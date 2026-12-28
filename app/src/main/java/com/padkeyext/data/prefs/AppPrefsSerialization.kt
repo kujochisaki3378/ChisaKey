@@ -71,6 +71,7 @@ internal object AppPrefsSerialization {
             put("fuzzyNasal", s.fuzzyNasal)
             put("fuzzyInitialNLFR", s.fuzzyInitialNLFR)
             put("enableCloudPinyin", s.enableCloudPinyin)
+            put("cloudPinyinProvider", s.cloudPinyinProvider.id)
             put("enableEnglishPrediction", s.enableEnglishPrediction)
             put("enablePinyinEmoji", s.enablePinyinEmoji)
             put("enableSmartDigitPunct", s.enableSmartDigitPunct)
@@ -211,6 +212,11 @@ internal object AppPrefsSerialization {
             fuzzyNasal = obj.optBoolean("fuzzyNasal", cur.fuzzyNasal),
             fuzzyInitialNLFR = obj.optBoolean("fuzzyInitialNLFR", cur.fuzzyInitialNLFR),
             enableCloudPinyin = obj.optBoolean("enableCloudPinyin", cur.enableCloudPinyin),
+            cloudPinyinProvider = when {
+                obj.has("cloudPinyinProvider") -> CloudPinyinProvider.fromId(obj.optString("cloudPinyinProvider", ""))
+                obj.has("enableCloudPinyin") -> CloudPinyinProvider.AUTO
+                else -> cur.cloudPinyinProvider
+            },
             enableEnglishPrediction = obj.optBoolean("enableEnglishPrediction", cur.enableEnglishPrediction),
             enablePinyinEmoji = obj.optBoolean("enablePinyinEmoji", cur.enablePinyinEmoji),
             autoSwitchImeWhenNoHardwareKeyboard = obj.optBoolean(
@@ -416,6 +422,7 @@ internal object AppPrefsSerialization {
             putBoolean(KEY_FUZZY_NASAL, updated.fuzzyNasal)
             putBoolean(KEY_FUZZY_NLFR, updated.fuzzyInitialNLFR)
             putBoolean(KEY_CLOUD_PINYIN, updated.enableCloudPinyin)
+            putString(KEY_CLOUD_PINYIN_PROVIDER, updated.cloudPinyinProvider.id)
             putBoolean(KEY_ENGLISH_PREDICTION, updated.enableEnglishPrediction)
             putBoolean(KEY_PINYIN_EMOJI, updated.enablePinyinEmoji)
             putBoolean(KEY_AUTO_SWITCH_NO_HW_KB, updated.autoSwitchImeWhenNoHardwareKeyboard)

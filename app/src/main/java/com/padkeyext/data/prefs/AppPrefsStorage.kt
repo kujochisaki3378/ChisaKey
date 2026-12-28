@@ -74,6 +74,7 @@ internal object AppPrefsStorage {
             fuzzyNasal = sp.getBoolean(KEY_FUZZY_NASAL, true),
             fuzzyInitialNLFR = sp.getBoolean(KEY_FUZZY_NLFR, false),
             enableCloudPinyin = sp.getBoolean(KEY_CLOUD_PINYIN, false),
+            cloudPinyinProvider = CloudPinyinProvider.fromId(sp.getString(KEY_CLOUD_PINYIN_PROVIDER, null)),
             enableEnglishPrediction = sp.getBoolean(KEY_ENGLISH_PREDICTION, true),
             enablePinyinEmoji = sp.getBoolean(KEY_PINYIN_EMOJI, true),
             autoSwitchImeWhenNoHardwareKeyboard = sp.getBoolean(KEY_AUTO_SWITCH_NO_HW_KB, false),

@@ -57,6 +57,17 @@ enum class CandidatePositionMode(val id: String, val label: String) {
     }
 }
 
+enum class CloudPinyinProvider(val id: String, val label: String) {
+    AUTO("auto", "自动(百度优先)"),
+    BAIDU("baidu", "仅百度"),
+    GOOGLE("google", "仅Google");
+
+    companion object {
+        fun fromId(id: String?): CloudPinyinProvider =
+            entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
 enum class SoftToolbarItem(val id: String, val label: String) {
     SPLIT("split", "合拢 / 分体"),
     CLIPBOARD("clipboard", "剪贴板"),
@@ -244,6 +255,7 @@ data class PadKeySettings(
     val fuzzyNasal: Boolean = true,
     val fuzzyInitialNLFR: Boolean = false,
     val enableCloudPinyin: Boolean = false,
+    val cloudPinyinProvider: CloudPinyinProvider = CloudPinyinProvider.AUTO,
     val enableEnglishPrediction: Boolean = true,
     val enablePinyinEmoji: Boolean = true,
     val autoSwitchImeWhenNoHardwareKeyboard: Boolean = false,

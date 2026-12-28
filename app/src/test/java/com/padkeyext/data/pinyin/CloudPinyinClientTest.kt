@@ -1,5 +1,6 @@
 package com.padkeyext.data.pinyin
 
+import com.padkeyext.data.prefs.CloudPinyinProvider
 import com.padkeyext.data.prefs.CrashGuard
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -47,11 +48,101 @@ class CloudPinyinClientTest {
     }
 
     @Test
+    fun parsesBaiduCloudJsonPayloadsCleanly() {
+        val sushiJson = """{"status":"T","errno":"0","errmsg":"","result":[[["滨寿司",9,{"pinyin":"bin'shou'si","type":"IMEDICT"}],["宾寿司",9,{"pinyin":"bin'shou'si","type":"IMEDICT"}]]]}"""
+        assertEquals(listOf("滨寿司", "宾寿司"), CloudPinyinClient.parseBaiduCloudResponse(sushiJson))
+
+        val teaJson = """{"status":"T","errno":"0","errmsg":"","result":[[["霸王茶姬",12,{"pinyin":"ba'wang'cha'ji","type":"IMEDICT"}],["霸王茶姬",12,{}],["  ",1,{}],["非法\u0000词",3,{}],["换\n行",2,{}],["霸王茶机",12,{}],["霸王茶积",12,{}],["霸王查记",12,{}],["霸王茶记",12,{}],["超出第六项",12,{}]]]}"""
+        assertEquals(
+            listOf("霸王茶姬", "霸王茶机", "霸王茶积", "霸王查记", "霸王茶记"),
+            CloudPinyinClient.parseBaiduCloudResponse(teaJson)
+        )
+
+        val errJson = """{"status":"F","errno":"19","errmsg":"invalid input","result":[]}"""
+        assertNull(CloudPinyinClient.parseBaiduCloudResponse(errJson))
+
+        val nonZeroErrno = """{"status":"T","errno":"1","errmsg":"err","result":[]}"""
+        assertNull(CloudPinyinClient.parseBaiduCloudResponse(nonZeroErrno))
+
+        assertNull(CloudPinyinClient.parseBaiduCloudResponse("""{"status":"T","errno":"0","result":[["""))
+        assertNull(CloudPinyinClient.parseBaiduCloudResponse("<html>502 Bad Gateway</html>"))
+        assertNull(CloudPinyinClient.parseBaiduCloudResponse(""))
+        assertNull(CloudPinyinClient.parseBaiduCloudResponse("""["SUCCESS",[["nihao",["你好"]]]]"""))
+    }
+
+    @Test
     fun classifiesNetworkErrorsWithoutLeakingUserQuery() {
         assertEquals("请求超时", CloudPinyinClient.classifyError(SocketTimeoutException("connect timed out")))
-        assertTrue(CloudPinyinClient.classifyError(UnknownHostException("www.google.cn")).contains("域名"))
-        assertTrue(CloudPinyinClient.classifyError(ConnectException("failed to connect")).contains("google.cn"))
+        assertTrue(CloudPinyinClient.classifyError(UnknownHostException("olimenew.baidu.com")).contains("域名"))
+        assertTrue(CloudPinyinClient.classifyError(ConnectException("failed to connect"), CloudPinyinClient.SOURCE_BAIDU).contains("baidu"))
+        assertTrue(CloudPinyinClient.classifyError(ConnectException("failed to connect"), CloudPinyinClient.SOURCE_GOOGLE).contains("google.cn"))
         assertTrue(CloudPinyinClient.classifyError(SSLException("handshake")).contains("TLS"))
+    }
+
+    @Test
+    fun autoModeReturnsBaiduDirectlyWithoutCallingGoogle() = runBlocking {
+        val visited = mutableListOf<String>()
+        CloudPinyinClient.transportForTest = { url ->
+            visited.add(url)
+            CloudPinyinClient.FetchOutcome.Success(
+                """{"status":"T","errno":"0","errmsg":"","result":[[["滨寿司",9,{"pinyin":"bin'shou'si","type":"IMEDICT"}]]]}"""
+            )
+        }
+
+        val words = CloudPinyinClient.fetchCandidates("binshousi", CloudPinyinProvider.AUTO)
+        assertEquals(listOf("滨寿司"), words)
+        assertEquals(1, visited.size)
+        assertTrue(visited[0].startsWith("https://olimenew.baidu.com/py?"))
+
+        val st = CloudPinyinClient.status.value
+        assertEquals(CloudPinyinHealth.OK, st.health)
+        assertEquals(CloudPinyinClient.SOURCE_BAIDU, st.activeSource)
+        assertEquals(1, st.totalSuccesses)
+        assertEquals(0, st.totalFailures)
+        assertEquals(0, st.consecutiveFailures)
+        assertTrue(CloudPinyinClient.diagnosticSummary().contains("source=baidu"))
+    }
+
+    @Test
+    fun autoModeFallsBackToGoogleWhenBaiduFailsOrReturnsEmpty() = runBlocking {
+        val visited = mutableListOf<String>()
+        CloudPinyinClient.transportForTest = { url ->
+            visited.add(url)
+            if (url.contains("olimenew.baidu.com")) {
+                CloudPinyinClient.FetchOutcome.Failure("HTTP 502")
+            } else {
+                CloudPinyinClient.FetchOutcome.Success("""["SUCCESS",[["bawangchaji",["霸王茶姬"]]]]""")
+            }
+        }
+
+        val words = CloudPinyinClient.fetchCandidates("bawangchaji", CloudPinyinProvider.AUTO)
+        assertEquals(listOf("霸王茶姬"), words)
+        assertEquals(2, visited.size)
+        assertTrue(visited[0].contains("olimenew.baidu.com"))
+        assertTrue(visited[1].contains("www.google.cn/inputtools"))
+
+        val st = CloudPinyinClient.status.value
+        assertEquals(CloudPinyinHealth.OK, st.health)
+        assertEquals(CloudPinyinClient.SOURCE_GOOGLE, st.activeSource)
+        assertEquals(1, st.totalSuccesses)
+        assertEquals(0, st.totalFailures)
+        assertEquals(0, st.consecutiveFailures)
+
+        // Baidu returns valid empty result -> still falls back to Google
+        visited.clear()
+        CloudPinyinClient.transportForTest = { url ->
+            visited.add(url)
+            if (url.contains("olimenew.baidu.com")) {
+                CloudPinyinClient.FetchOutcome.Success("""{"status":"T","errno":"0","errmsg":"","result":[[]]}""")
+            } else {
+                CloudPinyinClient.FetchOutcome.Success("""["SUCCESS",[["nihaoma",["你好吗"]]]]""")
+            }
+        }
+        val emptyFallback = CloudPinyinClient.fetchCandidates("nihaoma", CloudPinyinProvider.AUTO)
+        assertEquals(listOf("你好吗"), emptyFallback)
+        assertEquals(2, visited.size)
+        assertEquals(0, CloudPinyinClient.status.value.totalFailures)
+        assertEquals(CloudPinyinClient.SOURCE_GOOGLE, CloudPinyinClient.status.value.activeSource)
     }
 
     @Test
@@ -60,15 +151,16 @@ class CloudPinyinClientTest {
         CloudPinyinClient.clockForTest = { fakeNow }
         CloudPinyinClient.transportForTest = { CloudPinyinClient.FetchOutcome.Failure("请求超时") }
 
-        // Failure #1 & #2: record failure reason & count, not yet degraded, no candidate hint, no CrashGuard spam
-        assertTrue(CloudPinyinClient.fetchCandidates("nihaoma").isEmpty())
+        // Failure #1 & #2 in AUTO: both sources fail, each call counts as 1 failure (not 2)
+        assertTrue(CloudPinyinClient.fetchCandidates("nihaoma", CloudPinyinProvider.AUTO).isEmpty())
         assertEquals(1, CloudPinyinClient.status.value.consecutiveFailures)
+        assertEquals(1, CloudPinyinClient.status.value.totalFailures)
         assertFalse(CloudPinyinClient.status.value.isDegraded)
         assertNull(CloudPinyinClient.consumeCandidateFailureHint())
         assertTrue(CrashGuard.getRecentEvents().isEmpty())
 
         fakeNow += 500L
-        assertTrue(CloudPinyinClient.fetchCandidates("zaima").isEmpty())
+        assertTrue(CloudPinyinClient.fetchCandidates("zaima", CloudPinyinProvider.AUTO).isEmpty())
         assertEquals(2, CloudPinyinClient.status.value.consecutiveFailures)
         assertFalse(CloudPinyinClient.status.value.isDegraded)
         assertNull(CloudPinyinClient.consumeCandidateFailureHint())
@@ -76,7 +168,7 @@ class CloudPinyinClientTest {
 
         // Failure #3: enters DEGRADED, logs once to CrashGuard, emits one candidate-bar hint
         fakeNow += 500L
-        assertTrue(CloudPinyinClient.fetchCandidates("shenme").isEmpty())
+        assertTrue(CloudPinyinClient.fetchCandidates("shenme", CloudPinyinProvider.AUTO).isEmpty())
         val degraded = CloudPinyinClient.status.value
         assertTrue(degraded.isDegraded)
         assertEquals(CloudPinyinHealth.DEGRADED, degraded.health)
@@ -89,7 +181,7 @@ class CloudPinyinClientTest {
         assertNotNull(firstHint)
         // Next keystrokes within cooldown must NOT spam candidate bar or CrashGuard
         fakeNow += 1_000L
-        assertTrue(CloudPinyinClient.fetchCandidates("keyima").isEmpty())
+        assertTrue(CloudPinyinClient.fetchCandidates("keyima", CloudPinyinProvider.AUTO).isEmpty())
         assertEquals(4, CloudPinyinClient.status.value.consecutiveFailures)
         assertNull(CloudPinyinClient.consumeCandidateFailureHint())
         assertEquals(1, CrashGuard.getRecentEvents().size)
@@ -103,14 +195,21 @@ class CloudPinyinClientTest {
         assertFalse(summary.contains("keyima"))
 
         // Recovery on success clears consecutiveFailures, restores OK, and logs recovery transition
-        CloudPinyinClient.transportForTest = {
-            CloudPinyinClient.FetchOutcome.Success("""["SUCCESS",[["woshishui",["我是谁"]]]]""")
+        CloudPinyinClient.transportForTest = { url ->
+            if (url.contains("olimenew.baidu.com")) {
+                CloudPinyinClient.FetchOutcome.Success(
+                    """{"status":"T","errno":"0","errmsg":"","result":[[["我是谁",9,{}]]]}"""
+                )
+            } else {
+                CloudPinyinClient.FetchOutcome.Failure("unused")
+            }
         }
         fakeNow += 2_000L
-        val recoveredWords = CloudPinyinClient.fetchCandidates("woshishui")
+        val recoveredWords = CloudPinyinClient.fetchCandidates("woshishui", CloudPinyinProvider.AUTO)
         assertEquals(listOf("我是谁"), recoveredWords)
         val okStatus = CloudPinyinClient.status.value
         assertEquals(CloudPinyinHealth.OK, okStatus.health)
+        assertEquals(CloudPinyinClient.SOURCE_BAIDU, okStatus.activeSource)
         assertFalse(okStatus.isDegraded)
         assertEquals(0, okStatus.consecutiveFailures)
         assertEquals(1, okStatus.totalSuccesses)
@@ -120,25 +219,86 @@ class CloudPinyinClientTest {
     }
 
     @Test
-    fun probeConnectivityBypassesCacheAndUpdatesStatus() = runBlocking {
-        var calls = 0
-        CloudPinyinClient.transportForTest = {
-            calls++
-            if (calls == 1) {
-                CloudPinyinClient.FetchOutcome.Success("""["SUCCESS",[["nihao",["你好"]]]]""")
+    fun switchingProviderDoesNotReuseCachedResultsFromPreviousProvider() = runBlocking {
+        var baiduCalls = 0
+        var googleCalls = 0
+        CloudPinyinClient.transportForTest = { url ->
+            if (url.contains("olimenew.baidu.com")) {
+                baiduCalls++
+                CloudPinyinClient.FetchOutcome.Success(
+                    """{"status":"T","errno":"0","errmsg":"","result":[[["滨寿司",9,{}]]]}"""
+                )
             } else {
-                CloudPinyinClient.FetchOutcome.Failure("HTTP 503")
+                googleCalls++
+                CloudPinyinClient.FetchOutcome.Success("""["SUCCESS",[["binshousi",["宾寿司"]]]]""")
             }
         }
 
-        val first = CloudPinyinClient.probeConnectivity()
-        assertEquals(CloudPinyinHealth.OK, first.health)
-        assertEquals(1, calls)
+        assertEquals(listOf("滨寿司"), CloudPinyinClient.fetchCandidates("binshousi", CloudPinyinProvider.BAIDU))
+        assertEquals(1, baiduCalls)
+        assertEquals(0, googleCalls)
 
-        // Second probe must hit network again instead of returning cached "nihao"
-        val second = CloudPinyinClient.probeConnectivity()
+        // Switching to GOOGLE must NOT return Baidu's cached ["滨寿司"]
+        assertEquals(listOf("宾寿司"), CloudPinyinClient.fetchCandidates("binshousi", CloudPinyinProvider.GOOGLE))
+        assertEquals(1, baiduCalls)
+        assertEquals(1, googleCalls)
+
+        // Repeated calls with same provider hit their own cache
+        assertEquals(listOf("滨寿司"), CloudPinyinClient.fetchCandidates("binshousi", CloudPinyinProvider.BAIDU))
+        assertEquals(listOf("宾寿司"), CloudPinyinClient.fetchCandidates("binshousi", CloudPinyinProvider.GOOGLE))
+        assertEquals(1, baiduCalls)
+        assertEquals(1, googleCalls)
+    }
+
+    @Test
+    fun probeConnectivityRespectsProviderAndBypassesCache() = runBlocking {
+        val urls = mutableListOf<String>()
+        var calls = 0
+        CloudPinyinClient.transportForTest = { url ->
+            urls.add(url)
+            calls++
+            when {
+                url.contains("olimenew.baidu.com") && calls == 1 ->
+                    CloudPinyinClient.FetchOutcome.Success("""{"status":"T","errno":"0","errmsg":"","result":[[["你好",5,{}]]]}""")
+                url.contains("www.google.cn") && calls == 2 ->
+                    CloudPinyinClient.FetchOutcome.Success("""["SUCCESS",[["nihao",["你好"]]]]""")
+                else ->
+                    CloudPinyinClient.FetchOutcome.Failure("HTTP 503")
+            }
+        }
+
+        val first = CloudPinyinClient.probeConnectivity(CloudPinyinProvider.BAIDU)
+        assertEquals(CloudPinyinHealth.OK, first.health)
+        assertEquals(CloudPinyinClient.SOURCE_BAIDU, first.activeSource)
+        assertEquals(1, calls)
+        assertTrue(urls.last().contains("olimenew.baidu.com"))
+
+        val second = CloudPinyinClient.probeConnectivity(CloudPinyinProvider.GOOGLE)
+        assertEquals(CloudPinyinHealth.OK, second.health)
+        assertEquals(CloudPinyinClient.SOURCE_GOOGLE, second.activeSource)
         assertEquals(2, calls)
-        assertEquals(1, second.consecutiveFailures)
-        assertEquals("HTTP 503", second.lastErrorReason)
+        assertTrue(urls.last().contains("www.google.cn/inputtools"))
+
+        // Subsequent probe must hit network again instead of returning cached "nihao"
+        val third = CloudPinyinClient.probeConnectivity(CloudPinyinProvider.BAIDU)
+        assertEquals(3, calls)
+        assertEquals(1, third.consecutiveFailures)
+        assertEquals("HTTP 503", third.lastErrorReason)
+    }
+
+    @Test
+    fun japaneseCandidatesAlwaysUseGoogleInputTools() = runBlocking {
+        val visited = mutableListOf<String>()
+        CloudPinyinClient.transportForTest = { url ->
+            visited.add(url)
+            CloudPinyinClient.FetchOutcome.Success("""["SUCCESS",[["nihongo",["日本語"]]]]""")
+        }
+
+        val words = CloudPinyinClient.fetchJapaneseCandidates("nihongo")
+        assertEquals(listOf("日本語"), words)
+        assertEquals(1, visited.size)
+        assertTrue(visited[0].contains("www.google.cn/inputtools"))
+        assertTrue(visited[0].contains("itc=ja-t-i0-und"))
+        assertEquals(CloudPinyinClient.SOURCE_GOOGLE, CloudPinyinClient.status.value.activeSource)
     }
 }

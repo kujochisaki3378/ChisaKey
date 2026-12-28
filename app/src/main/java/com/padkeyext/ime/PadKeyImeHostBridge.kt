@@ -171,7 +171,7 @@ internal fun PadKeyImeService.createImeHostBridge(): ImeHostBridge = object : Im
             val cloudWords = if (lang == InputLanguage.JAPANESE) {
                 CloudPinyinClient.fetchJapaneseCandidates(query)
             } else {
-                CloudPinyinClient.fetchCandidates(query)
+                CloudPinyinClient.fetchCandidates(query, AppPrefs.settings.value.cloudPinyinProvider)
             }
             val topCloud = cloudWords.firstOrNull()
             if (topCloud == null) {

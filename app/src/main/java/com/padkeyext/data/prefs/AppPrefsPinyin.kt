@@ -11,6 +11,7 @@ interface AppPrefsPinyinOps {
     fun setFuzzyDisabledPairs(pairs: Set<String>)
     fun setFuzzyPairEnabled(pairId: String, enabled: Boolean)
     fun setEnableCloudPinyin(enabled: Boolean)
+    fun setCloudPinyinProvider(provider: CloudPinyinProvider)
     fun setEnableEnglishPrediction(enabled: Boolean)
     fun setEnableEnglishAutoSpace(enabled: Boolean)
     fun setEnableEnglishAutoCorrect(enabled: Boolean)
@@ -124,6 +125,11 @@ internal class AppPrefsPinyinOpsImpl : AppPrefsPinyinOps {
     override fun setEnableCloudPinyin(enabled: Boolean) = store.persistAndUpdate(
         { putBoolean(KEY_CLOUD_PINYIN, enabled) },
         { it.copy(enableCloudPinyin = enabled) }
+    )
+
+    override fun setCloudPinyinProvider(provider: CloudPinyinProvider) = store.persistAndUpdate(
+        { putString(KEY_CLOUD_PINYIN_PROVIDER, provider.id) },
+        { it.copy(cloudPinyinProvider = provider) }
     )
 
     override fun setEnableEnglishPrediction(enabled: Boolean) = store.persistAndUpdate(

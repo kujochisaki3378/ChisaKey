@@ -1,7 +1,10 @@
 package com.padkeyext.data.pinyin
 
 import android.util.Log
+import com.padkeyext.data.prefs.AppPrefs
+import com.padkeyext.data.prefs.CloudPinyinProvider
 import com.padkeyext.data.prefs.CrashGuard
+import com.padkeyext.data.prefs.SimpleJson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +31,7 @@ data class CloudPinyinStatus(
     val consecutiveFailures: Int = 0,
     val totalFailures: Int = 0,
     val totalSuccesses: Int = 0,
+    val activeSource: String = "",
     val lastErrorReason: String = "",
     val lastAttemptAtMs: Long = 0L,
     val lastSuccessAtMs: Long = 0L,
@@ -38,8 +42,9 @@ data class CloudPinyinStatus(
 }
 
 /**
- * Lightweight direct cloud pinyin client using Google China's Input Tools endpoint
- * (verified reachable directly in mainland China without proxy).
+ * Lightweight direct cloud pinyin client supporting Baidu (`olimenew.baidu.com`) and
+ * Google China Input Tools (`www.google.cn/inputtools`) with configurable provider selection
+ * and automatic fallback in [CloudPinyinProvider.AUTO] mode.
  *
  * Tracks lightweight connectivity state ([status]) with privacy-safe error reasons and
  * throttled state-transition logging / candidate-bar hints so repeated failures are visible
@@ -50,7 +55,10 @@ object CloudPinyinClient {
     private const val TAG = "PadKeyExtCloud"
     private const val MAX_RESPONSE_BYTES = 64 * 1024
     private const val CACHE_CAPACITY = 256
-    private const val ENDPOINT_BASE = "https://www.google.cn/inputtools/request"
+    private const val BAIDU_ENDPOINT_BASE = "https://olimenew.baidu.com/py"
+    private const val GOOGLE_ENDPOINT_BASE = "https://www.google.cn/inputtools/request"
+    const val SOURCE_BAIDU = "baidu"
+    const val SOURCE_GOOGLE = "google.cn"
     const val FAILURE_NOTICE_THRESHOLD = 3
     private const val CANDIDATE_HINT_COOLDOWN_MS = 120_000L
     private const val LOG_REPEAT_COOLDOWN_MS = 60_000L
@@ -80,6 +88,11 @@ object CloudPinyinClient {
         data class Failure(val reason: String) : FetchOutcome()
     }
 
+    private sealed class SourceAttempt {
+        data class Success(val words: List<String>, val source: String) : SourceAttempt()
+        data class Failure(val reason: String, val source: String) : SourceAttempt()
+    }
+
     private val cache = SimpleLruCache<String, List<String>>(CACHE_CAPACITY)
     private val jaCache = SimpleLruCache<String, List<String>>(CACHE_CAPACITY)
 
@@ -100,23 +113,28 @@ object CloudPinyinClient {
 
     private fun nowMs(): Long = clockForTest?.invoke() ?: System.currentTimeMillis()
 
-    suspend fun fetchCandidates(pinyin: String): List<String> {
+    suspend fun fetchCandidates(
+        pinyin: String,
+        provider: CloudPinyinProvider = AppPrefs.settings.value.cloudPinyinProvider
+    ): List<String> {
         val clean = pinyin.trim().lowercase()
         if (clean.length < 4) return emptyList()
-        return fetchFromGoogleInputTools(clean, "zh-t-i0-pinyin", cache, bypassCache = false)
+        return fetchChineseInternal(clean, provider, bypassCache = false)
     }
 
     suspend fun fetchJapaneseCandidates(romaji: String): List<String> {
         val clean = romaji.trim().lowercase()
         if (clean.length < 3) return emptyList()
-        return fetchFromGoogleInputTools(clean, "ja-t-i0-und", jaCache, bypassCache = false)
+        return fetchJapaneseInternal(clean, bypassCache = false)
     }
 
     /**
      * Explicit connectivity check using a fixed privacy-safe probe (`nihao`) for the Settings UI.
      */
-    suspend fun probeConnectivity(): CloudPinyinStatus {
-        fetchFromGoogleInputTools("nihao", "zh-t-i0-pinyin", cache, bypassCache = true)
+    suspend fun probeConnectivity(
+        provider: CloudPinyinProvider = AppPrefs.settings.value.cloudPinyinProvider
+    ): CloudPinyinStatus {
+        fetchChineseInternal("nihao", provider, bypassCache = true)
         return _status.value
     }
 
@@ -154,48 +172,137 @@ object CloudPinyinClient {
     fun diagnosticSummary(): String {
         val s = _status.value
         val err = s.lastErrorReason.ifEmpty { "none" }
-        return "health=${s.health.name}, streak=${s.consecutiveFailures}, ok=${s.totalSuccesses}, fail=${s.totalFailures}, lastErr=$err"
+        val src = s.activeSource.ifEmpty { "none" }
+        return "health=${s.health.name}, source=$src, streak=${s.consecutiveFailures}, ok=${s.totalSuccesses}, fail=${s.totalFailures}, lastErr=$err"
     }
 
-    private suspend fun fetchFromGoogleInputTools(
+    private suspend fun fetchChineseInternal(
         clean: String,
-        itc: String,
-        targetCache: SimpleLruCache<String, List<String>>,
+        provider: CloudPinyinProvider,
         bypassCache: Boolean
     ): List<String> {
+        val cacheKey = "${provider.id}:$clean"
         if (!bypassCache) {
-            targetCache.get(clean)?.let { return it }
+            cache.get(cacheKey)?.let { return it }
         }
 
         return withContext(Dispatchers.IO) {
-            val encoded = URLEncoder.encode(clean, "UTF-8")
-            val requestUrl = "$ENDPOINT_BASE?text=$encoded&itc=$itc&num=5"
-            val outcome = transportForTest?.invoke(requestUrl) ?: executeHttpGet(requestUrl)
-            when (outcome) {
-                is FetchOutcome.Failure -> {
-                    recordFailure(outcome.reason)
-                    Log.d(TAG, "Cloud input ($itc) skipped: ${outcome.reason}")
-                    emptyList()
-                }
-                is FetchOutcome.Success -> {
-                    val parsed = parseGoogleInputToolsResponse(outcome.body)
-                    if (parsed == null) {
-                        recordFailure("服务响应异常")
-                        Log.d(TAG, "Cloud input ($itc) skipped: invalid response payload")
-                        emptyList()
-                    } else {
-                        recordSuccess()
-                        if (parsed.isNotEmpty()) {
-                            targetCache.put(clean, parsed)
+            when (provider) {
+                CloudPinyinProvider.BAIDU -> {
+                    when (val baidu = requestBaidu(clean)) {
+                        is SourceAttempt.Success -> {
+                            recordSuccess(baidu.source)
+                            if (baidu.words.isNotEmpty()) cache.put(cacheKey, baidu.words)
+                            baidu.words
                         }
-                        parsed
+                        is SourceAttempt.Failure -> {
+                            recordFailure(baidu.reason)
+                            Log.d(TAG, "Cloud input ($SOURCE_BAIDU) skipped: ${baidu.reason}")
+                            emptyList()
+                        }
+                    }
+                }
+                CloudPinyinProvider.GOOGLE -> {
+                    when (val google = requestGoogle(clean, "zh-t-i0-pinyin")) {
+                        is SourceAttempt.Success -> {
+                            recordSuccess(google.source)
+                            if (google.words.isNotEmpty()) cache.put(cacheKey, google.words)
+                            google.words
+                        }
+                        is SourceAttempt.Failure -> {
+                            recordFailure(google.reason)
+                            Log.d(TAG, "Cloud input ($SOURCE_GOOGLE) skipped: ${google.reason}")
+                            emptyList()
+                        }
+                    }
+                }
+                CloudPinyinProvider.AUTO -> {
+                    val baidu = requestBaidu(clean)
+                    if (baidu is SourceAttempt.Success && baidu.words.isNotEmpty()) {
+                        recordSuccess(baidu.source)
+                        cache.put(cacheKey, baidu.words)
+                        return@withContext baidu.words
+                    }
+                    when (val google = requestGoogle(clean, "zh-t-i0-pinyin")) {
+                        is SourceAttempt.Success -> {
+                            recordSuccess(google.source)
+                            if (google.words.isNotEmpty()) cache.put(cacheKey, google.words)
+                            google.words
+                        }
+                        is SourceAttempt.Failure -> {
+                            if (baidu is SourceAttempt.Success) {
+                                recordSuccess(baidu.source)
+                                emptyList()
+                            } else {
+                                val baiduErr = (baidu as SourceAttempt.Failure).reason
+                                val reason = google.reason.ifEmpty { baiduErr }
+                                recordFailure(reason)
+                                Log.d(TAG, "Cloud input (auto) skipped: baidu=$baiduErr, google=${google.reason}")
+                                emptyList()
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    private fun executeHttpGet(requestUrl: String): FetchOutcome {
+    private suspend fun fetchJapaneseInternal(
+        clean: String,
+        bypassCache: Boolean
+    ): List<String> {
+        if (!bypassCache) {
+            jaCache.get(clean)?.let { return it }
+        }
+        return withContext(Dispatchers.IO) {
+            when (val google = requestGoogle(clean, "ja-t-i0-und")) {
+                is SourceAttempt.Success -> {
+                    recordSuccess(google.source)
+                    if (google.words.isNotEmpty()) jaCache.put(clean, google.words)
+                    google.words
+                }
+                is SourceAttempt.Failure -> {
+                    recordFailure(google.reason)
+                    Log.d(TAG, "Cloud input (ja-t-i0-und) skipped: ${google.reason}")
+                    emptyList()
+                }
+            }
+        }
+    }
+
+    private fun requestBaidu(clean: String): SourceAttempt {
+        val encoded = URLEncoder.encode(clean, "UTF-8")
+        val requestUrl = "$BAIDU_ENDPOINT_BASE?input=$encoded&inputtype=py&resultcoding=utf-8"
+        return when (val outcome = transportForTest?.invoke(requestUrl) ?: executeHttpGet(requestUrl, SOURCE_BAIDU)) {
+            is FetchOutcome.Failure -> SourceAttempt.Failure(outcome.reason, SOURCE_BAIDU)
+            is FetchOutcome.Success -> {
+                val parsed = parseBaiduCloudResponse(outcome.body)
+                if (parsed == null) {
+                    SourceAttempt.Failure("服务响应异常", SOURCE_BAIDU)
+                } else {
+                    SourceAttempt.Success(parsed, SOURCE_BAIDU)
+                }
+            }
+        }
+    }
+
+    private fun requestGoogle(clean: String, itc: String): SourceAttempt {
+        val encoded = URLEncoder.encode(clean, "UTF-8")
+        val requestUrl = "$GOOGLE_ENDPOINT_BASE?text=$encoded&itc=$itc&num=5"
+        return when (val outcome = transportForTest?.invoke(requestUrl) ?: executeHttpGet(requestUrl, SOURCE_GOOGLE)) {
+            is FetchOutcome.Failure -> SourceAttempt.Failure(outcome.reason, SOURCE_GOOGLE)
+            is FetchOutcome.Success -> {
+                val parsed = parseGoogleInputToolsResponse(outcome.body)
+                if (parsed == null) {
+                    SourceAttempt.Failure("服务响应异常", SOURCE_GOOGLE)
+                } else {
+                    SourceAttempt.Success(parsed, SOURCE_GOOGLE)
+                }
+            }
+        }
+    }
+
+    private fun executeHttpGet(requestUrl: String, source: String): FetchOutcome {
         var conn: HttpURLConnection? = null
         return try {
             val url = URL(requestUrl)
@@ -213,13 +320,13 @@ object CloudPinyinClient {
                 FetchOutcome.Success(body)
             }
         } catch (e: Exception) {
-            FetchOutcome.Failure(classifyError(e))
+            FetchOutcome.Failure(classifyError(e, source))
         } finally {
             conn?.disconnect()
         }
     }
 
-    private fun recordSuccess() {
+    private fun recordSuccess(source: String) {
         val ts = nowMs()
         var recovered = false
         synchronized(statusLock) {
@@ -229,6 +336,7 @@ object CloudPinyinClient {
                 health = CloudPinyinHealth.OK,
                 consecutiveFailures = 0,
                 totalSuccesses = prev.totalSuccesses + 1,
+                activeSource = source,
                 lastErrorReason = "",
                 lastAttemptAtMs = ts,
                 lastSuccessAtMs = ts
@@ -237,7 +345,7 @@ object CloudPinyinClient {
             loggedOutageActive = false
         }
         if (recovered) {
-            CrashGuard.logEvent("CLOUD", "recovered")
+            CrashGuard.logEvent("CLOUD", "recovered source=$source")
         }
     }
 
@@ -280,13 +388,57 @@ object CloudPinyinClient {
         }
     }
 
-    internal fun classifyError(e: Throwable): String = when (e) {
+    internal fun classifyError(e: Throwable, source: String = "云拼音服务"): String = when (e) {
         is SocketTimeoutException -> "请求超时"
         is UnknownHostException -> "域名无法解析（可能断网或受限）"
-        is ConnectException, is NoRouteToHostException -> "无法连接 google.cn"
+        is ConnectException, is NoRouteToHostException -> "无法连接 $source"
         is SSLException -> "TLS 握手失败"
         is IOException -> "网络读取失败"
         else -> "请求异常"
+    }
+
+    /**
+     * Pure Kotlin parser for Baidu Cloud Input (`olimenew.baidu.com/py`) JSON object response:
+     * `{"status":"T","errno":"0","errmsg":"","result":[[["滨寿司",9,{"pinyin":"bin'shou'si","type":"IMEDICT"}]]]}`
+     *
+     * Returns `null` if the payload is malformed, `status != "T"`, or `errno != "0"`.
+     */
+    internal fun parseBaiduCloudResponse(body: String): List<String>? {
+        if (body.isBlank()) return null
+        val root = SimpleJson.parseObject(body) ?: return null
+        val status = root["status"] as? String ?: return null
+        if (status != "T") return null
+        val errnoOk = when (val errno = root["errno"]) {
+            is String -> errno == "0"
+            is Number -> errno.toInt() == 0
+            else -> false
+        }
+        if (!errnoOk) return null
+
+        val result = root["result"] as? List<*> ?: return null
+        if (result.isEmpty()) return emptyList()
+        val firstGroup = result[0] as? List<*> ?: return null
+
+        val out = ArrayList<String>(5)
+        val seen = HashSet<String>(8)
+        for (entry in firstGroup) {
+            val tuple = entry as? List<*> ?: continue
+            val rawText = tuple.firstOrNull() as? String ?: continue
+            val word = sanitizeCloudCandidate(rawText) ?: continue
+            if (seen.add(word)) {
+                out.add(word)
+                if (out.size >= 5) break
+            }
+        }
+        return out
+    }
+
+    private fun sanitizeCloudCandidate(raw: String): String? {
+        if (raw.any { it.isISOControl() && it != '\t' && it != '\n' && it != '\r' }) return null
+        val trimmed = raw.trim { it.isWhitespace() }
+        if (trimmed.isEmpty()) return null
+        if (trimmed.any { it.isISOControl() }) return null
+        return trimmed
     }
 
     /**
