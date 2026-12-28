@@ -145,12 +145,14 @@ internal fun SoftTopBar(
                 } else {
                     ShuangpinScheme.OFF
                 }
+                val isJapanese = state.inputLanguage == InputLanguage.JAPANESE
                 val caretOffset = SmartInputHelper.mapRawCursorToDisplayIndex(
                     display = rawDisplay,
                     rawCursor = state.composingCursor,
                     rawInput = state.composingRaw,
                     shuangpinScheme = effectiveSpScheme,
-                    shuangpinShowRawKeys = settings.shuangpinDisplayRawKeys
+                    shuangpinShowRawKeys = settings.shuangpinDisplayRawKeys,
+                    isJapanese = isJapanese
                 ).coerceIn(0, rawDisplay.length)
                 val delCount = state.composingSwipeDeleteCount.coerceIn(0, state.composingCursor)
                 val delStartDisp = if (delCount > 0) {
@@ -159,7 +161,8 @@ internal fun SoftTopBar(
                         rawCursor = (state.composingCursor - delCount).coerceAtLeast(0),
                         rawInput = state.composingRaw,
                         shuangpinScheme = effectiveSpScheme,
-                        shuangpinShowRawKeys = settings.shuangpinDisplayRawKeys
+                        shuangpinShowRawKeys = settings.shuangpinDisplayRawKeys,
+                        isJapanese = isJapanese
                     ).coerceIn(0, caretOffset)
                 } else -1
                 Row(
@@ -184,6 +187,8 @@ internal fun SoftTopBar(
                         deleteHighlightEndDisplay = if (delCount > 0) caretOffset else -1,
                         dangerBg = palette.dangerBg,
                         dangerText = palette.dangerText,
+                        composingRaw = state.composingRaw,
+                        isJapanese = isJapanese,
                         onSetComposingCursor = {}
                     )
                     Text(
@@ -382,12 +387,14 @@ internal fun SoftTopBar(
             } else {
                 ShuangpinScheme.OFF
             }
+            val isJapanese = state.inputLanguage == InputLanguage.JAPANESE
             val caretOffset = SmartInputHelper.mapRawCursorToDisplayIndex(
                 display = rawDisplay,
                 rawCursor = state.composingCursor,
                 rawInput = state.composingRaw,
                 shuangpinScheme = effectiveSpScheme,
-                shuangpinShowRawKeys = settings.shuangpinDisplayRawKeys
+                shuangpinShowRawKeys = settings.shuangpinDisplayRawKeys,
+                isJapanese = isJapanese
             ).coerceIn(0, rawDisplay.length)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -427,6 +434,7 @@ internal fun SoftTopBar(
                     composingRaw = state.composingRaw,
                     shuangpinScheme = effectiveSpScheme,
                     shuangpinShowRawKeys = settings.shuangpinDisplayRawKeys,
+                    isJapanese = isJapanese,
                     onSetComposingCursor = { pos ->
                         tabletPinyinTappedEditing = true
                         onSetComposingCursor(pos)

@@ -1,8 +1,17 @@
 package com.padkeyext.data.japanese
 
+data class RomajiSegment(
+    val rawStart: Int,
+    val rawEnd: Int,
+    val displayStart: Int,
+    val displayEnd: Int,
+    val isPending: Boolean = false
+)
+
 data class RomajiConversion(
     val kana: String,
-    val pending: String
+    val pending: String,
+    val segments: List<RomajiSegment> = emptyList()
 ) {
     val display: String get() = kana + pending
 }
@@ -91,85 +100,211 @@ object RomajiConverter {
     }
 
     fun convert(raw: String): RomajiConversion {
-        if (raw.isEmpty()) return RomajiConversion("", "")
+        if (raw.isEmpty()) return RomajiConversion("", "", emptyList())
         val lower = raw.lowercase()
         val out = StringBuilder(lower.length)
+        val segments = ArrayList<RomajiSegment>(lower.length)
         var pending = ""
+        var pendingStart = 0
 
-        for (ch in lower) {
+        fun emit(rawStart: Int, rawEnd: Int, text: String) {
+            if (text.isEmpty()) return
+            val dispStart = out.length
+            out.append(text)
+            segments.add(RomajiSegment(rawStart, rawEnd, dispStart, out.length, isPending = false))
+        }
+
+        for (i in lower.indices) {
+            val ch = lower[i]
             if (ch == '\'') {
                 if (pending == "n") {
-                    out.append('ん')
+                    emit(pendingStart, i + 1, "ん")
                     pending = ""
                 } else {
-                    out.append(pending)
-                    pending = ""
+                    if (pending.isNotEmpty()) {
+                        emit(pendingStart, i + 1, pending)
+                        pending = ""
+                    }
                 }
                 continue
             }
             if (ch == '-' || ch == 'ー') {
                 if (pending == "n") {
-                    out.append('ん')
+                    emit(pendingStart, i, "ん")
                     pending = ""
                 } else if (pending.isNotEmpty()) {
-                    out.append(pending)
+                    emit(pendingStart, i, pending)
                     pending = ""
                 }
-                out.append('ー')
+                emit(i, i + 1, "ー")
                 continue
             }
 
             if (pending == "n" && ch != 'n' && ch != 'y' && ch !in vowels) {
-                out.append('ん')
+                emit(pendingStart, i, "ん")
                 pending = ""
             }
 
             // Sokuon: repeated non-vowel consonant (excluding 'n')
             if (pending.length == 1 && pending[0] == ch && ch in 'a'..'z' && ch !in vowels && ch != 'n') {
-                out.append('っ')
-                // Keep ch in pending
+                emit(pendingStart, i, "っ")
+                // Keep ch in pending, starting at current index
+                pendingStart = i
                 continue
             }
 
             // Special English/Hebon sokuon: t + ch -> っち...
             if (pending == "t" && ch == 'c') {
-                out.append('っ')
+                emit(pendingStart, i, "っ")
                 pending = "c"
+                pendingStart = i
                 continue
             }
 
             val combined = pending + ch
             val exact = table[combined]
             if (exact != null && !(combined == "n'" && pending == "n")) {
-                // Note: 'n' is NOT in table so "na","ni",... wait; "nn" resolves to "ん" immediately.
-                out.append(exact)
+                val segStart = if (pending.isEmpty()) i else pendingStart
+                emit(segStart, i + 1, exact)
                 pending = ""
                 continue
             }
 
             if (combined in prefixes) {
+                if (pending.isEmpty()) pendingStart = i
                 pending = combined
                 continue
             }
 
             // Cannot extend combined: flush pending smartly and retry ch alone
             if (pending.isNotEmpty()) {
-                out.append(pending)
+                emit(pendingStart, i, pending)
                 pending = ""
             }
 
             val singleStr = ch.toString()
             val singleExact = table[singleStr]
             if (singleExact != null) {
-                out.append(singleExact)
+                emit(i, i + 1, singleExact)
             } else if (singleStr in prefixes) {
                 pending = singleStr
+                pendingStart = i
             } else {
-                out.append(ch)
+                emit(i, i + 1, singleStr)
             }
         }
 
-        return RomajiConversion(kana = out.toString(), pending = pending)
+        if (pending.isNotEmpty()) {
+            val dispStart = out.length
+            segments.add(
+                RomajiSegment(
+                    rawStart = pendingStart,
+                    rawEnd = lower.length,
+                    displayStart = dispStart,
+                    displayEnd = dispStart + pending.length,
+                    isPending = true
+                )
+            )
+        }
+
+        return RomajiConversion(kana = out.toString(), pending = pending, segments = segments)
+    }
+
+    /**
+     * Maps a raw Romaji cursor index (`0..raw.length`) to its exact character offset inside
+     * [RomajiConversion.display] (e.g. `watashi`: `2 -> 1` (`わ|たし`), `4 -> 2` (`わた|し`)).
+     */
+    fun mapRawCursorToDisplay(raw: String, rawCursor: Int): Int {
+        if (raw.isEmpty() || rawCursor <= 0) return 0
+        val conv = convert(raw)
+        val displayLen = conv.display.length
+        val c = rawCursor.coerceIn(0, raw.length)
+        if (c >= raw.length) return displayLen
+        for (seg in conv.segments) {
+            if (c <= seg.rawStart) return seg.displayStart.coerceIn(0, displayLen)
+            if (c < seg.rawEnd) {
+                return if (seg.isPending) {
+                    (seg.displayStart + (c - seg.rawStart)).coerceIn(seg.displayStart, seg.displayEnd)
+                } else {
+                    seg.displayStart.coerceIn(0, displayLen)
+                }
+            }
+        }
+        return displayLen
+    }
+
+    /**
+     * Maps a tapped character offset inside [RomajiConversion.display] back to a complete-kana
+     * boundary in raw Romaji (`0..raw.length`), never landing mid-kana (e.g. `わ|たし` offset `1` -> `2`).
+     */
+    fun mapDisplayOffsetToRawCursor(raw: String, displayOffset: Int): Int {
+        if (raw.isEmpty() || displayOffset <= 0) return 0
+        val conv = convert(raw)
+        val displayLen = conv.display.length
+        if (displayLen == 0) return 0
+        val offset = displayOffset.coerceIn(0, displayLen)
+        if (offset >= displayLen) return raw.length
+        for (seg in conv.segments) {
+            if (offset <= seg.displayStart) return seg.rawStart.coerceIn(0, raw.length)
+            if (offset < seg.displayEnd) {
+                return if (seg.isPending) {
+                    (seg.rawStart + (offset - seg.displayStart)).coerceIn(seg.rawStart, seg.rawEnd)
+                } else {
+                    val segDispLen = seg.displayEnd - seg.displayStart
+                    if ((offset - seg.displayStart) * 2 >= segDispLen) {
+                        seg.rawEnd.coerceIn(0, raw.length)
+                    } else {
+                        seg.rawStart.coerceIn(0, raw.length)
+                    }
+                }
+            }
+        }
+        return raw.length
+    }
+
+    /**
+     * Steps [rawCursor] left (`delta < 0`) or right (`delta > 0`) by complete kana-unit boundaries
+     * (e.g. `watashi` from `7` left 1 -> `4`, left 1 -> `2`, left 1 -> `0`).
+     */
+    fun stepRawCursorByKana(raw: String, rawCursor: Int, delta: Int): Int {
+        if (raw.isEmpty()) return 0
+        val c = rawCursor.coerceIn(0, raw.length)
+        if (delta == 0) return c
+        val conv = convert(raw)
+        val boundaries = ArrayList<Int>(conv.segments.size + 2)
+        boundaries.add(0)
+        for (seg in conv.segments) {
+            if (seg.isPending) {
+                for (r in (seg.rawStart + 1)..seg.rawEnd) {
+                    if (r > boundaries.last()) boundaries.add(r)
+                }
+            } else if (seg.rawEnd > boundaries.last()) {
+                boundaries.add(seg.rawEnd)
+            }
+        }
+        if (boundaries.last() < raw.length) {
+            boundaries.add(raw.length)
+        }
+
+        return if (delta < 0) {
+            var targetIdx = -1
+            for (i in boundaries.lastIndex downTo 0) {
+                if (boundaries[i] < c) {
+                    targetIdx = i
+                    break
+                }
+            }
+            if (targetIdx < 0) 0 else boundaries[(targetIdx - (-delta - 1)).coerceAtLeast(0)]
+        } else {
+            var targetIdx = -1
+            for (i in boundaries.indices) {
+                if (boundaries[i] > c) {
+                    targetIdx = i
+                    break
+                }
+            }
+            if (targetIdx < 0) raw.length else boundaries[(targetIdx + (delta - 1)).coerceAtMost(boundaries.lastIndex)]
+        }
     }
 
     fun toCommitHiragana(raw: String): String {
@@ -195,15 +330,20 @@ object RomajiConverter {
     }
 
     /**
-     * Finds the shortest prefix length of [raw] whose committed hiragana length >= [targetKanaLen].
+     * Finds the exact raw Romaji prefix length whose completed kana length reaches [targetKanaLen]
+     * (never counting trailing incomplete pending consonants like `"watas"` -> `"わたs"` as a
+     * completed kana).
      */
     fun rawLengthForKanaPrefix(raw: String, targetKanaLen: Int): Int {
-        if (targetKanaLen <= 0) return 0
-        for (len in 1..raw.length) {
-            val h = toCommitHiragana(raw.substring(0, len))
-            if (h.length >= targetKanaLen) {
-                return len
+        if (targetKanaLen <= 0 || raw.isEmpty()) return 0
+        val conv = convert(raw)
+        for (seg in conv.segments) {
+            if (!seg.isPending && seg.displayEnd >= targetKanaLen) {
+                return seg.rawEnd
             }
+        }
+        if (conv.pending == "n" && conv.kana.length + 1 >= targetKanaLen) {
+            return raw.length
         }
         return raw.length
     }

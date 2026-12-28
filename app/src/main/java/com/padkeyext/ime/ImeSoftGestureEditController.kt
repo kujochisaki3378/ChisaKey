@@ -8,6 +8,7 @@ import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import androidx.compose.runtime.getValue
 import com.padkeyext.data.input.SmartInputHelper
+import com.padkeyext.data.japanese.RomajiConverter
 import com.padkeyext.data.pinyin.ChemFormulaEngine
 import com.padkeyext.data.pinyin.PinyinBigramIndex
 import com.padkeyext.data.pinyin.PinyinEngine
@@ -770,7 +771,9 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
         val state = _uiState.value
         if (state.composingRaw.isNotEmpty()) {
             if (dx != 0) {
-                val nextPos = (state.composingCursor + dx).coerceIn(0, state.composingRaw.length)
+                val nextPos = if (state.inputLanguage == InputLanguage.JAPANESE) {
+                    RomajiConverter.stepRawCursorByKana(state.composingRaw, state.composingCursor, dx)
+                } else (state.composingCursor + dx).coerceIn(0, state.composingRaw.length)
                 _uiState.update { it.copy(composingCursor = nextPos) }
             }
             return

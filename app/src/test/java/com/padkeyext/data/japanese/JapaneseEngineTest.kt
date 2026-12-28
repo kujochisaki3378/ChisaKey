@@ -119,4 +119,13 @@ class JapaneseEngineTest {
             assertTrue("Expected $expected in chi candidates: $chi", expected in chi)
         }
     }
+
+    @Test
+    fun partialPrefixCandidateForWatashihaConsumesFullWatashiLeavingHa() {
+        val res = JapaneseEngine.queryAll("watashiha")
+        val watashi = res.candidates.firstOrNull { it.text == "私" }
+        assertTrue("Expected partial candidate 私 in ${res.candidates.map { "${it.text}(${it.consumedLength})" }}", watashi != null)
+        assertEquals(7, watashi!!.consumedLength)
+        assertEquals("ha", "watashiha".substring(watashi.consumedLength))
+    }
 }

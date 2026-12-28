@@ -1,5 +1,6 @@
 package com.padkeyext.data.input
 
+import com.padkeyext.data.japanese.RomajiConverter
 import com.padkeyext.data.pinyin.ShuangpinEngine
 import com.padkeyext.data.pinyin.ShuangpinScheme
 
@@ -147,11 +148,16 @@ object SmartInputHelper {
         rawCursor: Int,
         rawInput: String = "",
         shuangpinScheme: ShuangpinScheme = ShuangpinScheme.OFF,
-        shuangpinShowRawKeys: Boolean = false
+        shuangpinShowRawKeys: Boolean = false,
+        isJapanese: Boolean = false
     ): Int {
         if (display.isEmpty() || rawCursor <= 0) return 0
         if (rawInput.isNotEmpty()) {
             if (rawCursor >= rawInput.length) return display.length
+            if (isJapanese && display == RomajiConverter.convert(rawInput).display) {
+                return RomajiConverter.mapRawCursorToDisplay(rawInput, rawCursor)
+                    .coerceIn(0, display.length)
+            }
             if (shuangpinScheme != ShuangpinScheme.OFF && display != rawInput) {
                 val expected = ShuangpinEngine.decode(rawInput, shuangpinScheme)
                 val targetDisplay = if (shuangpinShowRawKeys) expected.rawKeyDisplay else expected.displayPinyin
@@ -186,13 +192,18 @@ object SmartInputHelper {
         rawLength: Int,
         rawInput: String = "",
         shuangpinScheme: ShuangpinScheme = ShuangpinScheme.OFF,
-        shuangpinShowRawKeys: Boolean = false
+        shuangpinShowRawKeys: Boolean = false,
+        isJapanese: Boolean = false
     ): Int {
         if (rawLength <= 0 || rawDisplay.isEmpty()) return 0
         val adjustedDisplayOffset = if (caretDisplayOffset >= 0 && tappedAnnotatedOffset > caretDisplayOffset) {
             (tappedAnnotatedOffset - 1).coerceIn(0, rawDisplay.length)
         } else {
             tappedAnnotatedOffset.coerceIn(0, rawDisplay.length)
+        }
+        if (rawInput.isNotEmpty() && isJapanese && rawDisplay == RomajiConverter.convert(rawInput).display) {
+            return RomajiConverter.mapDisplayOffsetToRawCursor(rawInput, adjustedDisplayOffset)
+                .coerceIn(0, rawLength)
         }
         if (rawInput.isNotEmpty() && shuangpinScheme != ShuangpinScheme.OFF && rawDisplay != rawInput) {
             val expected = ShuangpinEngine.decode(rawInput, shuangpinScheme)

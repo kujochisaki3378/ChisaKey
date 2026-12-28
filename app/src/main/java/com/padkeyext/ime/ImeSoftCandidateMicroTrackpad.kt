@@ -111,12 +111,14 @@ internal fun SoftTopBarCompactPhone(
             } else {
                 ShuangpinScheme.OFF
             }
+            val isJapanese = state.inputLanguage == InputLanguage.JAPANESE
             val caretOffset = SmartInputHelper.mapRawCursorToDisplayIndex(
                 display = rawDisplay,
                 rawCursor = state.composingCursor,
                 rawInput = state.composingRaw,
                 shuangpinScheme = effectiveSpScheme,
-                shuangpinShowRawKeys = settings.shuangpinDisplayRawKeys
+                shuangpinShowRawKeys = settings.shuangpinDisplayRawKeys,
+                isJapanese = isJapanese
             ).coerceIn(0, rawDisplay.length)
             Popup(
                 alignment = Alignment.TopStart,
@@ -163,6 +165,7 @@ internal fun SoftTopBarCompactPhone(
                             composingRaw = state.composingRaw,
                             shuangpinScheme = effectiveSpScheme,
                             shuangpinShowRawKeys = settings.shuangpinDisplayRawKeys,
+                            isJapanese = isJapanese,
                             onSetComposingCursor = { pos ->
                                 pinyinTappedEditing = true
                                 onSetComposingCursor(pos)

@@ -616,15 +616,13 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
             return true
         }
 
-        if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+        if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+            val delta = if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
             _uiState.update { st ->
-                st.copy(composingCursor = (st.composingCursor + 1).coerceAtMost(st.composingRaw.length))
-            }
-            return true
-        }
-        if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
-            _uiState.update { st ->
-                st.copy(composingCursor = (st.composingCursor - 1).coerceAtLeast(0))
+                val next = if (st.inputLanguage == InputLanguage.JAPANESE) {
+                    RomajiConverter.stepRawCursorByKana(st.composingRaw, st.composingCursor, delta)
+                } else (st.composingCursor + delta).coerceIn(0, st.composingRaw.length)
+                st.copy(composingCursor = next)
             }
             return true
         }

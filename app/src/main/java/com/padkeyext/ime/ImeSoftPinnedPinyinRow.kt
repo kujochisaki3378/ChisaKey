@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.padkeyext.data.input.SmartInputHelper
 import com.padkeyext.data.pinyin.ShuangpinScheme
+import com.padkeyext.data.prefs.InputLanguage
 
 /**
  * Optional dedicated pinned pinyin row displayed above the candidate strip (independent per orientation).
@@ -42,12 +43,14 @@ internal fun SoftPinnedPinyinRow(
     onSetComposingCursor: (Int) -> Unit
 ) {
     val rawDisplay = state.composingDisplay.ifEmpty { state.composingRaw }
+    val isJapanese = state.inputLanguage == InputLanguage.JAPANESE
     val caretOffset = SmartInputHelper.mapRawCursorToDisplayIndex(
         display = rawDisplay,
         rawCursor = state.composingCursor,
         rawInput = state.composingRaw,
         shuangpinScheme = shuangpinScheme,
-        shuangpinShowRawKeys = shuangpinDisplayRawKeys
+        shuangpinShowRawKeys = shuangpinDisplayRawKeys,
+        isJapanese = isJapanese
     ).coerceIn(0, rawDisplay.length)
     val delStartRaw = (state.composingCursor - state.composingSwipeDeleteCount).coerceAtLeast(0)
     val delStartDisp = if (state.composingSwipeDeleteCount > 0) {
@@ -56,7 +59,8 @@ internal fun SoftPinnedPinyinRow(
             rawCursor = delStartRaw,
             rawInput = state.composingRaw,
             shuangpinScheme = shuangpinScheme,
-            shuangpinShowRawKeys = shuangpinDisplayRawKeys
+            shuangpinShowRawKeys = shuangpinDisplayRawKeys,
+            isJapanese = isJapanese
         ).coerceIn(0, caretOffset)
     } else -1
     var pinnedPinyinEditing by remember(state.composingRaw.isEmpty()) { mutableStateOf(false) }
@@ -111,6 +115,7 @@ internal fun SoftPinnedPinyinRow(
             composingRaw = state.composingRaw,
             shuangpinScheme = shuangpinScheme,
             shuangpinShowRawKeys = shuangpinDisplayRawKeys,
+            isJapanese = isJapanese,
             modifier = Modifier.fillMaxHeight(),
             onSetComposingCursor = { pos ->
                 pinnedPinyinEditing = pos < state.composingRaw.length

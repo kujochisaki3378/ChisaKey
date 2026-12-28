@@ -155,7 +155,8 @@ internal fun BlinkingComposingText(
     dangerText: Color = Color.Unspecified,
     composingRaw: String = "",
     shuangpinScheme: ShuangpinScheme = ShuangpinScheme.OFF,
-    shuangpinShowRawKeys: Boolean = false
+    shuangpinShowRawKeys: Boolean = false,
+    isJapanese: Boolean = false
 ) {
     val view = LocalView.current
     val density = LocalDensity.current
@@ -198,7 +199,7 @@ internal fun BlinkingComposingText(
     }
     Box(
         modifier = modifier
-            .pointerInput(rawDisplay, caretOffset, composingRawLength, padHPx, composingRaw, shuangpinScheme, shuangpinShowRawKeys) {
+            .pointerInput(rawDisplay, caretOffset, composingRawLength, padHPx, composingRaw, shuangpinScheme, shuangpinShowRawKeys, isJapanese) {
                 detectTapGestures { pos ->
                     val layout = textLayout ?: return@detectTapGestures
                     val adjX = (pos.x - padHPx).coerceIn(0f, layout.size.width.toFloat())
@@ -211,7 +212,8 @@ internal fun BlinkingComposingText(
                         rawLength = composingRawLength,
                         rawInput = composingRaw,
                         shuangpinScheme = shuangpinScheme,
-                        shuangpinShowRawKeys = shuangpinShowRawKeys
+                        shuangpinShowRawKeys = shuangpinShowRawKeys,
+                        isJapanese = isJapanese
                     )
                     SoftHapticFeedback.perform(view, SoftHapticKind.GLIDE_STEP)
                     onSetComposingCursor(targetRawCursor)
