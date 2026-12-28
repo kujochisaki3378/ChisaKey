@@ -87,7 +87,11 @@ internal object PinyinCandidatePruner {
         var fullLengthAdded = 0
         var composedAdded = 0
         var uncollocatedGlueAdded = 0
-        val uncollocatedGlueCap = if (hasDirectMatch) 1 else 3
+        val uncollocatedGlueCap = when {
+            hasDirectMatch -> 1
+            rawInvalid > 0 -> 3
+            else -> 4
+        }
         val overflow = ArrayList<ImeCandidate>(12)
         for (item in scoredFull) {
             if (fullLengthAdded >= fullLengthCap) break

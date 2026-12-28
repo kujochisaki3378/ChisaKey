@@ -251,4 +251,68 @@ class PinyinEngineTest {
         val topZhengdeFuzzy = PinyinEngine.queryCandidates("zhengde", emptyMap(), allFuzzy).firstOrNull()?.text
         assertTrue("Expected exact zhengde ('整的'/'正的') to stay #1 under allFuzzy, got $topZhengdeFuzzy", topZhengdeFuzzy == "整的" || topZhengdeFuzzy == "正的")
     }
+
+    @Test
+    fun cleanFullPinyinNeverCarvesSyllablesAndRetainsOovHomophones() {
+        val fuzzySettings = PadKeySettings(
+            fuzzyRetroflex = true,
+            fuzzyNasal = true,
+            fuzzyInitialNLFR = false
+        )
+        val cands = PinyinEngine.queryCandidates(
+            rawInput = "binshousi",
+            symbolUsage = emptyMap(),
+            settings = fuzzySettings,
+            now = 1_700_000_000_000L
+        ).map { it.text }
+        val top5 = cands.take(5)
+        assertTrue(
+            "Expected #1 for fuzzy 'binshousi' to be 3-char full-pinyin '宾寿司' or '滨寿司', got $top5",
+            cands.firstOrNull() == "宾寿司" || cands.firstOrNull() == "滨寿司"
+        )
+        assertTrue(
+            "Carved 5-char garbage '比那时候是' must never appear for 'binshousi': ${cands.take(15)}",
+            "比那时候是" !in cands
+        )
+        assertTrue(
+            "Expected both '宾寿司' and '滨寿司' in top-3 for fuzzy 'binshousi', got $top5",
+            "宾寿司" in cands.take(3) && "滨寿司" in cands.take(3)
+        )
+        assertTrue(
+            "Expected both '宾寿司' and '滨寿司' in top-5 for fuzzy 'binshousi', got $top5",
+            "宾寿司" in top5 && "滨寿司" in top5
+        )
+
+        val strictSettings = PadKeySettings(
+            fuzzyRetroflex = false,
+            fuzzyNasal = false,
+            fuzzyInitialNLFR = false
+        )
+        val strictTop3 = PinyinEngine.queryCandidates(
+            rawInput = "binshousi",
+            symbolUsage = emptyMap(),
+            settings = strictSettings,
+            now = 1_700_000_000_000L
+        ).take(3).map { it.text }
+        assertTrue(
+            "Expected both '宾寿司' and '滨寿司' in top-3 for strict 'binshousi', got $strictTop3",
+            "宾寿司" in strictTop3 && "滨寿司" in strictTop3
+        )
+
+        // Ensure trailing incomplete prefixes, explicit apostrophes, and collocated fuzzy sentences stay intact
+        val beijingd = PinyinEngine.queryCandidates("beijingd", emptyMap(), fuzzySettings).take(5).map { it.text }
+        assertTrue("Expected '北京的' in top-3 for 'beijingd', got $beijingd", "北京的" in beijingd.take(3))
+
+        val woshizgr = PinyinEngine.queryCandidates("woshizgr", emptyMap(), fuzzySettings).take(5).map { it.text }
+        assertTrue("Expected '我是中国人' in top-5 for 'woshizgr', got $woshizgr", "我是中国人" in woshizgr)
+
+        val xian = PinyinEngine.queryCandidates("xi'an", emptyMap(), fuzzySettings).take(3).map { it.text }
+        assertEquals("Expected '西安' #1 for \"xi'an\", got $xian", "西安", xian.firstOrNull())
+
+        val collocatedFuzzy = PinyinEngine.queryCandidates("binbuzhidao", emptyMap(), fuzzySettings).take(3).map { it.text }
+        assertEquals("Expected collocated fuzzy '并不知道' #1 for 'binbuzhidao', got $collocatedFuzzy", "并不知道", collocatedFuzzy.firstOrNull())
+
+        val retroflexSentence = PinyinEngine.queryCandidates("wosizhongguoren", emptyMap(), fuzzySettings).take(3).map { it.text }
+        assertEquals("Expected collocated fuzzy '我是中国人' #1 for 'wosizhongguoren', got $retroflexSentence", "我是中国人", retroflexSentence.firstOrNull())
+    }
 }
