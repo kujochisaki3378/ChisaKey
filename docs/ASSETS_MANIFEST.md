@@ -1,6 +1,6 @@
 # ChisaKey 离线二进制资产清单与构建规范
 
-> 所有随包资产均位于 `app/src/main/assets/`，通过 [verify_assets.py](file:///C:/Users/kaoruko/.gemini/antigravity/scratch/PadKeyExt/scripts/verify_assets.py) 自动校验格式、版本、大小与 APK 非压缩存储（`compress_type == 0`，保障 Android `openFd` 零 GC mmap）。
+> 所有随包资产均位于 `app/src/main/assets/`，通过 [verify_assets.py](../scripts/verify_assets.py) 自动校验格式、版本、大小与 APK 非压缩存储（`compress_type == 0`，保障 Android `openFd` 零 GC mmap）。
 
 ## 1. 资产清单（总计 `45.236 MB`，预算上限 `45.5 MB`）
 

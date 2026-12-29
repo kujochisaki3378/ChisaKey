@@ -1,6 +1,6 @@
-# ChisaKey 开发上下文速查（v1.8.1）
+# ChisaKey 开发上下文速查（v1.8.2）
 
-> 当前版本：**v1.8.1**（`versionCode = 22`） · 仓库：https://github.com/kujochisaki3378/ChisaKey  
+> 当前版本：**v1.8.2**（`versionCode = 23`） · 仓库：https://github.com/kujochisaki3378/ChisaKey  
 > 架构边界与红线见 [ARCHITECTURE_MAP.md](ARCHITECTURE_MAP.md)，二进制资产清单见 [ASSETS_MANIFEST.md](ASSETS_MANIFEST.md)。
 
 ## 1. 项目定位与铁律
@@ -21,7 +21,7 @@ py scripts/verify_assets.py --apk app/build/outputs/apk/release/app-release.apk
 
 # 一键评测与回归套件（资产校验 + 单测 + Benchmark + 竞品对照）
 py scripts/run_eval_suite.py --tag dev_check --quick
-py scripts/run_eval_suite.py --tag v1.8.1 --with-apk app/build/outputs/apk/release/app-release.apk
+py scripts/run_eval_suite.py --tag v1.8.2 --with-apk app/build/outputs/apk/release/app-release.apk
 ```
 
 > 本机 ADB 装机、代理与发版命令已迁至根目录 `LOCAL_DEV.md`（已加入 `.gitignore`，不入库）。

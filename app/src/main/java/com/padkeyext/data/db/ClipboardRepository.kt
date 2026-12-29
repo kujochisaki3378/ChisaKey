@@ -139,8 +139,11 @@ object ClipboardRepository {
         synchronized(stateLock) {
             val rec = lastSavedClip ?: return false
             val elapsed = nowMs - rec.timestampMs
-            if (elapsed !in 0L..DUPLICATE_SAVE_WINDOW_MS) {
+            if (elapsed > DUPLICATE_SAVE_WINDOW_MS) {
                 lastSavedClip = null
+                return false
+            }
+            if (elapsed < -DUPLICATE_SAVE_WINDOW_MS) {
                 return false
             }
             return rec.matches(text)

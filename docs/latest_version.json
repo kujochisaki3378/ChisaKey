@@ -1,9 +1,9 @@
 {
-  "version": "1.8.1",
-  "tag": "v1.8.1",
-  "title": "ChisaKey v1.8.1",
-  "notes": "• 内置语言模型升级 CKBF v1 (Binary Fuse 16，1,038 万条搭配，体积几乎不变，P50 提速 21%)\n• 新增可选外挂 60M / 130M 高阶语言模型与原生 .gram 零 GC 挂载，支持国内免代理断点续传\n• 全链路免代理国内镜像路由（更新检查 / APK / 模型 / 词库 / 符号包免代理直连）\n• 新增按需下载的 Emoji 与符号扩展包（270 面全球国旗、Unicode 16/17 新表情、现代颜文字、科研数学符号）\n• 9/14/18 键解码引擎大修（Top-1 提升 +5~18 pp），优化人名排序、机械拼词与长按字母弹窗",
-  "apk_name": "ChisaKey-v1.8.1-release.apk",
-  "apk_url": "https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.1/ChisaKey-v1.8.1-release.apk",
-  "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.1"
+  "version": "1.8.2",
+  "tag": "v1.8.2",
+  "title": "ChisaKey v1.8.2",
+  "notes": "• 新增离线 OpenCC 繁简转换输出、键盘内快捷设置面板与可选输入框内联预览\n• 云拼音新增百度候选源，支持源切换、连通性检测与异常自动回退\n• u 模式拆字升级倒排检索、自动过滤豆腐块缺字，并在软键盘上方显示拼音注音\n• 性能优化：后台异步解码、软键盘防整盘重组、日语 CKJD v1 本地 mmap 缓存与并行冷启动\n• 修复 Gemini 光标闪烁、日语假名光标对齐、大写锁定/输网址空格/双拼分号、多行字符画 (#2)、剪贴板并发去重及平板侧边栏溢出等问题",
+  "apk_name": "ChisaKey-v1.8.2-release.apk",
+  "apk_url": "https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.2/ChisaKey-v1.8.2-release.apk",
+  "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.2"
 }

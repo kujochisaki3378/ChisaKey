@@ -214,6 +214,24 @@ class ClipboardRepositoryTest {
     }
 
     @Test
+    fun outOfOrderTimestampsWithinWindowAreDeduplicated() = runBlocking {
+        val dao = FakeClipDao()
+        val t0 = 45_000L
+
+        assertTrue(ClipboardRepository.saveClipboardText(dao, "out-of-order-clip", now = t0 + 30L))
+        assertFalse(
+            "Earlier timestamp arriving after a newer save within window must still deduplicate",
+            ClipboardRepository.saveClipboardText(dao, "out-of-order-clip", now = t0)
+        )
+        assertFalse(
+            "Subsequent arrival within window must still see intact lastSavedClip",
+            ClipboardRepository.saveClipboardText(dao, "out-of-order-clip", now = t0 + 15L)
+        )
+        assertEquals(1, dao.insertCount.get())
+        assertEquals(0, dao.updateCount.get())
+    }
+
+    @Test
     fun clearInternalWriteRecordAllowsImmediateSave() = runBlocking {
         val dao = FakeClipDao()
         val t0 = 50_000L
