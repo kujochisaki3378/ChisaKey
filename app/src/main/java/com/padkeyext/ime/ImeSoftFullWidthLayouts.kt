@@ -556,6 +556,8 @@ internal fun ExpandedCandidateGridPanel(
                 .fillMaxWidth()
                 .verticalScroll(scrollState)
         ) {
+            val hasAnyRadicalPinyin = candidates.any { formatRadicalTopPinyin(it).isNotEmpty() }
+            val cellHeight = if (hasAnyRadicalPinyin) 42.dp else 38.dp
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -563,6 +565,7 @@ internal fun ExpandedCandidateGridPanel(
             ) {
                 candidates.forEachIndexed { idx, cand ->
                     val isSelected = idx == selectedIndex
+                    val radicalPinyin = formatRadicalTopPinyin(cand)
                     val minW = when {
                         cand.text.length <= 1 -> 46.dp
                         cand.text.length == 2 -> 64.dp
@@ -571,7 +574,7 @@ internal fun ExpandedCandidateGridPanel(
                     Box(
                         modifier = Modifier
                             .widthIn(min = minW)
-                            .height(38.dp)
+                            .height(cellHeight)
                             .clip(shape)
                             .background(if (isSelected) palette.accentBg else palette.keyBg)
                             .border(
@@ -583,15 +586,46 @@ internal fun ExpandedCandidateGridPanel(
                             .padding(horizontal = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = cand.text,
-                            fontSize = if (cand.text.length <= 2) 15.5.sp else 14.sp,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (isSelected) palette.accentText else palette.keyText,
-                            maxLines = 1,
-                            softWrap = false,
-                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                        )
+                        if (radicalPinyin.isNotEmpty()) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = radicalPinyin,
+                                    fontSize = 8.5.sp,
+                                    color = if (isSelected) palette.accentText.copy(alpha = 0.85f) else palette.subText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = TextStyle(
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                        lineHeight = 9.5.sp
+                                    )
+                                )
+                                Text(
+                                    text = cand.text,
+                                    fontSize = 15.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (isSelected) palette.accentText else palette.keyText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = TextStyle(
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                        lineHeight = 17.sp
+                                    )
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = cand.text,
+                                fontSize = if (cand.text.length <= 2) 15.5.sp else 14.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isSelected) palette.accentText else palette.keyText,
+                                maxLines = 1,
+                                softWrap = false,
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                            )
+                        }
                     }
                 }
             }

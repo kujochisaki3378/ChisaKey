@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -45,8 +46,10 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
@@ -59,6 +62,89 @@ import com.padkeyext.data.prefs.SoftKeyboardSettingsSlice
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+/**
+ * Extracts a concise tone-marked pinyin header for `u`-mode radical candidates
+ * (e.g. `"cuàn·jiu·tong..."` -> `"cuàn"`, `"fén/fèn·lin·huo"` -> `"fén/fèn"`).
+ * Keeps at most 1-2 readings separated by `/` so candidate chips stay compact,
+ * and returns empty when the annotation only contains a bare ASCII radical code.
+ */
+internal fun formatRadicalTopPinyin(cand: ImeCandidate): String {
+    if (!cand.isRadical || cand.annotation.isEmpty()) return ""
+    val head = cand.annotation.substringBefore('·').trim()
+    if (head.isEmpty()) return ""
+    // Guard against bare ASCII radical codes (e.g. "xing·mu") when dictionary pinyin is absent
+    if (head.none { it > '\u007F' || it == '/' }) return ""
+    val readings = head.split('/').map { it.trim() }.filter { it.isNotEmpty() }
+    if (readings.isEmpty()) return ""
+    return when {
+        readings.size == 1 -> readings[0]
+        readings[0].length + readings[1].length + 1 <= 11 -> "${readings[0]}/${readings[1]}"
+        else -> readings[0]
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun SoftTopBarCandidateChip(
+    cand: ImeCandidate,
+    selected: Boolean,
+    textColor: Color,
+    subTextColor: Color,
+    bgColor: Color,
+    fontSize: TextUnit,
+    horizontalPad: Dp,
+    verticalPad: Dp,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val radicalPinyin = formatRadicalTopPinyin(cand)
+    val chipModifier = Modifier
+        .clip(RoundedCornerShape(8.dp))
+        .background(bgColor)
+        .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    if (radicalPinyin.isNotEmpty()) {
+        Column(
+            modifier = chipModifier.padding(horizontal = horizontalPad, vertical = 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = radicalPinyin,
+                fontSize = 8.5.sp,
+                color = subTextColor,
+                maxLines = 1,
+                softWrap = false,
+                style = TextStyle(
+                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    lineHeight = 9.5.sp
+                )
+            )
+            Text(
+                text = cand.text,
+                fontSize = fontSize,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = textColor,
+                maxLines = 1,
+                softWrap = false,
+                style = TextStyle(
+                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    lineHeight = (fontSize.value + 1.5f).sp
+                )
+            )
+        }
+    } else {
+        Text(
+            text = cand.text,
+            fontSize = fontSize,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = textColor,
+            maxLines = 1,
+            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+            modifier = chipModifier.padding(horizontal = horizontalPad, vertical = verticalPad)
+        )
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -292,24 +378,20 @@ internal fun SoftTopBarCompactPhone(
                     ) {
                         itemsIndexed(allCandidates) { globalIdx, cand ->
                             val selected = globalIdx == state.selectedCandidateIndex
-                            Text(
-                                text = cand.text,
+                            SoftTopBarCandidateChip(
+                                cand = cand,
+                                selected = selected,
+                                textColor = if (selected) palette.accentText else palette.keyText,
+                                subTextColor = if (selected) palette.accentText.copy(alpha = 0.85f) else palette.subText,
+                                bgColor = if (selected) palette.accentBg else Color.Transparent,
                                 fontSize = 16.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (selected) palette.accentText else palette.keyText,
-                                maxLines = 1,
-                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (selected) palette.accentBg else Color.Transparent)
-                                    .combinedClickable(
-                                        onClick = { onSelectCandidate(globalIdx) },
-                                        onLongClick = {
-                                            SoftHapticFeedback.perform(view, SoftHapticKind.LONG_PRESS_OR_FLICK)
-                                            longPressedCandIdx = globalIdx
-                                        }
-                                    )
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                horizontalPad = 10.dp,
+                                verticalPad = 6.dp,
+                                onClick = { onSelectCandidate(globalIdx) },
+                                onLongClick = {
+                                    SoftHapticFeedback.perform(view, SoftHapticKind.LONG_PRESS_OR_FLICK)
+                                    longPressedCandIdx = globalIdx
+                                }
                             )
                         }
                     }

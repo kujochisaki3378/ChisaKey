@@ -487,37 +487,37 @@ internal fun SoftTopBar(
                     } else {
                         globalIdx == state.selectedCandidateIndex
                     }
-                    Text(
-                        text = cand.text,
-                        fontSize = 15.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (selected) {
-                            if (scrubHighlightIdx >= 0) palette.enterText else palette.accentText
+                    val chipTextColor = if (selected) {
+                        if (scrubHighlightIdx >= 0) palette.enterText else palette.accentText
+                    } else {
+                        palette.keyText
+                    }
+                    val chipSubColor = if (selected) {
+                        (if (scrubHighlightIdx >= 0) palette.enterText else palette.accentText).copy(alpha = 0.85f)
+                    } else {
+                        palette.subText
+                    }
+                    SoftTopBarCandidateChip(
+                        cand = cand,
+                        selected = selected,
+                        textColor = chipTextColor,
+                        subTextColor = chipSubColor,
+                        bgColor = if (selected) {
+                            if (scrubHighlightIdx >= 0) palette.enterBg else palette.accentBg
                         } else {
-                            palette.keyText
+                            Color.Transparent
                         },
-                        maxLines = 1,
-                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                if (selected) {
-                                    if (scrubHighlightIdx >= 0) palette.enterBg else palette.accentBg
-                                } else {
-                                    Color.Transparent
-                                }
-                            )
-                            .combinedClickable(
-                                onClick = {
-                                    SoftHapticFeedback.perform(topBarView, SoftHapticKind.CANDIDATE_COMMIT)
-                                    onSelectCandidate(globalIdx)
-                                },
-                                onLongClick = {
-                                    SoftHapticFeedback.perform(topBarView, SoftHapticKind.LONG_PRESS_OR_FLICK)
-                                    longPressedCandIdx = globalIdx
-                                }
-                            )
-                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                        fontSize = 15.sp,
+                        horizontalPad = 9.dp,
+                        verticalPad = 5.dp,
+                        onClick = {
+                            SoftHapticFeedback.perform(topBarView, SoftHapticKind.CANDIDATE_COMMIT)
+                            onSelectCandidate(globalIdx)
+                        },
+                        onLongClick = {
+                            SoftHapticFeedback.perform(topBarView, SoftHapticKind.LONG_PRESS_OR_FLICK)
+                            longPressedCandIdx = globalIdx
+                        }
                     )
                 }
             }

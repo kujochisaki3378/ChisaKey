@@ -1,6 +1,7 @@
 package com.padkeyext.data.symbol
 
 import android.content.Context
+import android.graphics.Paint
 import android.util.Log
 import com.padkeyext.data.db.SymbolUsageEntity
 import com.padkeyext.data.pinyin.PinyinFuzzyCorrector
@@ -60,10 +61,36 @@ object RadicalDictIndex {
     private var prefix2Map: Map<String, List<RadicalRecord>> = emptyMap()
 
     @Volatile
+    private var partToRecords: Map<String, List<RadicalRecord>> = emptyMap()
+
+    @Volatile
     private var charToPinyin: Map<String, String> = emptyMap()
 
     @Volatile
     private var plainPinyinMap: Map<String, List<RadicalRecord>> = emptyMap()
+
+    /**
+     * Optional injectable glyph renderability checker for unit tests.
+     * When null, Android runtime uses [Paint.hasGlyph] with a bounded LRU cache;
+     * JVM unit tests (where stubbed Paint returns false for basic "一") automatically pass through.
+     */
+    @Volatile
+    var glyphChecker: ((String) -> Boolean)? = null
+
+    private val glyphPaintLock = Any()
+
+    @Volatile
+    private var paintGlyphProbed = false
+
+    @Volatile
+    private var paintGlyphAvailable = false
+
+    private val glyphPaint by lazy { Paint() }
+
+    private val glyphLru = object : LinkedHashMap<String, Boolean>(512, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean =
+            size > 1024
+    }
 
     private val _loadedCount = MutableStateFlow(0)
     val loadedCount: StateFlow<Int> = _loadedCount.asStateFlow()
@@ -106,8 +133,10 @@ object RadicalDictIndex {
             records = emptyList()
             exactMap = emptyMap()
             prefix2Map = emptyMap()
+            partToRecords = emptyMap()
             charToPinyin = emptyMap()
             plainPinyinMap = emptyMap()
+            synchronized(glyphPaintLock) { glyphLru.clear() }
             _loadedCount.value = 0
             Log.i(TAG, "Released radical dictionary index")
         }
@@ -139,9 +168,11 @@ object RadicalDictIndex {
         val loadedRecords = ArrayList<RadicalRecord>(135_000)
         val exact = HashMap<String, MutableList<RadicalRecord>>(65_536)
         val prefix2 = HashMap<String, MutableList<RadicalRecord>>(1024)
+        val byPart = HashMap<String, MutableList<RadicalRecord>>(512)
         val pinyinLookup = HashMap<String, String>(32_768)
         val byPlainPinyin = HashMap<String, MutableList<RadicalRecord>>(512)
         val plainCache = HashMap<String, List<String>>(32_768)
+        val seenParts = HashSet<String>(16)
 
         for (line in lines) {
             val cols = line.split('\t')
@@ -170,6 +201,23 @@ object RadicalDictIndex {
                     if (compact.length >= 2) {
                         prefix2.getOrPut(compact.substring(0, 2)) { ArrayList(64) }.add(rec)
                     }
+                    when (parts.size) {
+                        1 -> byPart.getOrPut(parts[0]) { ArrayList(32) }.add(rec)
+                        2 -> {
+                            byPart.getOrPut(parts[0]) { ArrayList(32) }.add(rec)
+                            if (parts[1] != parts[0]) {
+                                byPart.getOrPut(parts[1]) { ArrayList(32) }.add(rec)
+                            }
+                        }
+                        else -> {
+                            seenParts.clear()
+                            for (p in parts) {
+                                if (seenParts.add(p)) {
+                                    byPart.getOrPut(p) { ArrayList(32) }.add(rec)
+                                }
+                            }
+                        }
+                    }
                     if (pinyin.isNotEmpty()) {
                         val plainList = plainCache.getOrPut(pinyin) { extractPlainPinyins(pinyin) }
                         for (py in plainList) {
@@ -183,6 +231,7 @@ object RadicalDictIndex {
         records = loadedRecords
         exactMap = exact
         prefix2Map = prefix2
+        partToRecords = byPart
         charToPinyin = pinyinLookup
         plainPinyinMap = byPlainPinyin
         _loadedCount.value = loadedRecords.size
@@ -281,8 +330,8 @@ object RadicalDictIndex {
                 "shuang" -> add(rad.repeat(2), 0.0)
                 "san" -> add(rad.repeat(3), 0.0)
                 "si" -> add(rad.repeat(4), 0.0)
-                "shan" -> if (fuzzyRetroflex) add(rad.repeat(3), -43.0)
-                "shi" -> if (fuzzyRetroflex) add(rad.repeat(4), -43.0)
+                "shan" -> if (fuzzyRetroflex) add(rad.repeat(3), -135.0)
+                "shi" -> if (fuzzyRetroflex) add(rad.repeat(4), -135.0)
             }
         }
 
@@ -313,30 +362,30 @@ object RadicalDictIndex {
                 if ((syl == "ni" && cand == "nin") || (syl == "nin" && cand == "ni")) {
                     if (!settings.fuzzyNasal) continue
                 }
-                add(cand, p * 20.0)
+                add(cand, p * 55.0)
             }
         } else {
             // Partial / prefix syllable fuzzy expansion (e.g. `zh` <-> `z`, `sh` <-> `s`, `ch` <-> `c`)
             if (settings.fuzzyRetroflex) {
                 when {
-                    syl.startsWith("zh") -> add("z" + syl.substring(2), -45.0)
-                    syl.startsWith("ch") -> add("c" + syl.substring(2), -45.0)
-                    syl.startsWith("sh") -> add("s" + syl.substring(2), -45.0)
-                    syl.startsWith("z") -> add("zh" + syl.substring(1), -45.0)
-                    syl.startsWith("c") -> add("ch" + syl.substring(1), -45.0)
-                    syl.startsWith("s") -> add("sh" + syl.substring(1), -45.0)
+                    syl.startsWith("zh") -> add("z" + syl.substring(2), -118.0)
+                    syl.startsWith("ch") -> add("c" + syl.substring(2), -118.0)
+                    syl.startsWith("sh") -> add("s" + syl.substring(2), -118.0)
+                    syl.startsWith("z") -> add("zh" + syl.substring(1), -118.0)
+                    syl.startsWith("c") -> add("ch" + syl.substring(1), -118.0)
+                    syl.startsWith("s") -> add("sh" + syl.substring(1), -118.0)
                 }
             }
             if (settings.fuzzyInitialNLFR) {
                 when {
-                    syl.startsWith("n") -> add("l" + syl.substring(1), -48.0)
+                    syl.startsWith("n") -> add("l" + syl.substring(1), -122.0)
                     syl.startsWith("l") -> {
-                        add("n" + syl.substring(1), -48.0)
-                        add("r" + syl.substring(1), -50.0)
+                        add("n" + syl.substring(1), -122.0)
+                        add("r" + syl.substring(1), -126.0)
                     }
-                    syl.startsWith("r") -> add("l" + syl.substring(1), -50.0)
-                    syl.startsWith("f") -> add("h" + syl.substring(1), -48.0)
-                    syl.startsWith("h") -> add("f" + syl.substring(1), -48.0)
+                    syl.startsWith("r") -> add("l" + syl.substring(1), -126.0)
+                    syl.startsWith("f") -> add("h" + syl.substring(1), -122.0)
+                    syl.startsWith("h") -> add("f" + syl.substring(1), -122.0)
                 }
             }
         }
@@ -363,7 +412,7 @@ object RadicalDictIndex {
                     for ((alt, p2) in alts) {
                         val merged = prefix + alt
                         val pen = p1 + p2
-                        if (pen < -260.0) continue
+                        if (pen < -620.0) continue
                         val prev = nextTok[merged]
                         if (prev == null || pen > prev) nextTok[merged] = pen
                     }
@@ -378,7 +427,7 @@ object RadicalDictIndex {
             for ((listSoFar, p1) in acc) {
                 for ((tokAlt, p2) in tokAcc) {
                     val pen = p1 + p2
-                    if (pen < -260.0) continue
+                    if (pen < -620.0) continue
                     next.add((listSoFar + tokAlt) to pen)
                 }
             }
@@ -387,12 +436,102 @@ object RadicalDictIndex {
         return acc
     }
 
+    private fun hasRenderableGlyph(ch: String, overrideChecker: ((String) -> Boolean)? = null): Boolean {
+        val custom = overrideChecker ?: glyphChecker
+        if (custom != null) return custom(ch)
+        synchronized(glyphPaintLock) {
+            if (!paintGlyphProbed) {
+                paintGlyphAvailable = try { glyphPaint.hasGlyph("一") } catch (_: Throwable) { false }
+                paintGlyphProbed = true
+            }
+            if (!paintGlyphAvailable) return true
+            glyphLru[ch]?.let { return it }
+            val ok = try { glyphPaint.hasGlyph(ch) } catch (_: Throwable) { true }
+            glyphLru[ch] = ok
+            return ok
+        }
+    }
+
+    private fun rareExtPenalty(rec: RadicalRecord): Double = when {
+        rec.char.length > 1 && rec.weight <= 2 -> if (rec.pinyin.isEmpty()) -105.0 else -75.0
+        rec.char.length == 1 && rec.char[0] in '\u3400'..'\u4DBF' && rec.weight <= 2 -> -12.0
+        else -> 0.0
+    }
+
+    private fun buildRadicalTokenVariants(
+        rawRadical: String,
+        settings: PadKeySettings
+    ): List<Pair<List<String>, Double>> {
+        val rawTokens = rawRadical.split(Regex("[\\s']+")).filter { it.isNotEmpty() }
+        val noSpaces = rawTokens.joinToString("")
+        if (noSpaces.isEmpty()) return emptyList()
+
+        val variants = LinkedHashMap<List<String>, Double>(24)
+        fun addVariant(toks: List<String>, pen: Double) {
+            if (toks.isEmpty()) return
+            val prev = variants[toks]
+            if (prev == null || pen > prev) variants[toks] = pen
+        }
+
+        if (rawTokens.size >= 2) {
+            addVariant(rawTokens, 0.0)
+            val segExpanded = ArrayList<String>(rawTokens.size + 2)
+            for (t in rawTokens) {
+                val sh = expandNumericShorthand(t, settings.fuzzyRetroflex)
+                val primary = sh.lastOrNull { it.second == 0.0 }?.first ?: t
+                segExpanded.addAll(PinyinSegmenter.segment(primary))
+            }
+            addVariant(segExpanded, 0.0)
+        }
+
+        val shorthandList = expandNumericShorthand(noSpaces, settings.fuzzyRetroflex)
+        for ((sv, basePen) in shorthandList) {
+            addVariant(PinyinSegmenter.segment(sv), basePen)
+        }
+        numericRegex.matchEntire(noSpaces)?.let { m ->
+            val count = m.groupValues[1].toInt()
+            val radSegs = PinyinSegmenter.segment(m.groupValues[2])
+            if (radSegs.size >= 2) {
+                addVariant(List(count) { radSegs[0] } + radSegs.drop(1), 0.0)
+            }
+        }
+
+        // Colloquial radical names (`sandianshui`->`shui`, `tishou`->`shou`, `caotou`->`cao`, ...)
+        for ((toks, pen) in variants.entries.toList()) {
+            if (pen >= -1.0) {
+                RadicalComponentAliases.normalizeColloquial(toks)?.let { addVariant(it, pen - 8.0) }
+            }
+        }
+
+        // Snapshot base + colloquial entries for fuzzy expansion before adding visual rewrites
+        val fuzzySeeds = variants.entries.filter { it.value >= -10.0 }.map { it.key to it.value }
+
+        // Lightweight visual-similarity & compound part equivalences (`xing`->`jiu+tong`, `lin`<->`mu+mu`, ...)
+        for ((toks, pen) in variants.entries.toList()) {
+            if (pen >= -20.0) RadicalComponentAliases.expandVisual(toks, pen, ::addVariant)
+        }
+
+        // Fuzzy component spellings (penalized more heavily than exact/visual matches)
+        if (hasAnyFuzzy(settings)) {
+            for ((seedToks, basePen) in fuzzySeeds) {
+                if (seedToks.sumOf { it.length } <= 24) {
+                    for ((fToks, fPen) in expandTokenListFuzzy(seedToks, settings, maxCombos = 10)) {
+                        if (fPen < 0.0) addVariant(fToks, basePen + fPen)
+                    }
+                }
+            }
+        }
+
+        return variants.entries.sortedByDescending { it.value }.map { it.key to it.value }
+    }
+
     fun search(
         query: String,
         usageMap: Map<String, SymbolUsageEntity>,
         now: Long = System.currentTimeMillis(),
         maxResults: Int = 48,
-        settings: PadKeySettings = AppPrefs.settings.value
+        settings: PadKeySettings = AppPrefs.settings.value,
+        glyphChecker: ((String) -> Boolean)? = null
     ): List<SymbolEntry> {
         if (!isLoaded) return emptyList()
         val trimmed = query.trim().lowercase()
@@ -408,14 +547,14 @@ object RadicalDictIndex {
                     usageMap = usageMap,
                     now = now,
                     maxResults = maxResults,
-                    settings = settings
+                    settings = settings,
+                    glyphCheckerOverride = glyphChecker
                 )
             }
-            // User just typed `umuv` (hasn't typed reading yet): keep showing radical candidates for `mu`
-            return searchRadicalOnly(combined.radicalPart, usageMap, now, maxResults, settings)
+            return searchRadicalOnly(combined.radicalPart, usageMap, now, maxResults, settings, glyphChecker)
         }
 
-        return searchRadicalOnly(trimmed, usageMap, now, maxResults, settings)
+        return searchRadicalOnly(trimmed, usageMap, now, maxResults, settings, glyphChecker)
     }
 
     private fun searchRadicalOnly(
@@ -423,104 +562,131 @@ object RadicalDictIndex {
         usageMap: Map<String, SymbolUsageEntity>,
         now: Long,
         maxResults: Int,
-        settings: PadKeySettings
+        settings: PadKeySettings,
+        glyphCheckerOverride: ((String) -> Boolean)?
     ): List<SymbolEntry> {
         val rawTokens = trimmed.split(Regex("[\\s']+")).filter { it.isNotEmpty() }
         val noSpaces = rawTokens.joinToString("")
         if (noSpaces.isEmpty()) return emptyList()
 
-        val shorthandVariants = expandNumericShorthand(noSpaces, settings.fuzzyRetroflex)
-
-        // Expand compact variants with fuzzy component spellings
-        val compactVariants = LinkedHashMap<String, Double>(16)
-        fun addCompact(code: String, pen: Double) {
-            if (code.isEmpty()) return
-            val prev = compactVariants[code]
-            if (prev == null || pen > prev) compactVariants[code] = pen
-        }
-        for ((sv, basePen) in shorthandVariants) {
-            addCompact(sv, basePen)
-            if (hasAnyFuzzy(settings) && sv.length <= 24) {
-                val segs = PinyinSegmenter.segment(sv)
-                for ((expandedSegs, fPen) in expandTokenListFuzzy(segs, settings, maxCombos = 14)) {
-                    addCompact(expandedSegs.joinToString(""), basePen + fPen)
-                }
-            }
-        }
-
-        val tokenVariants: List<Pair<List<String>, Double>> = if (rawTokens.size >= 2) {
-            expandTokenListFuzzy(rawTokens, settings, maxCombos = 12)
-        } else {
-            emptyList()
-        }
-
+        val tokenVariants = buildRadicalTokenVariants(trimmed, settings)
         val bestByChar = HashMap<String, Pair<RadicalRecord, Double>>(64)
+
         fun consider(rec: RadicalRecord, baseScore: Double) {
             val usage = usageMap[rec.char]
             val frecency = if (usage != null) {
                 SymbolRepository.frecencyScore(usage.useCount, usage.lastUsedAt, now)
             } else 0.0
-            val rareExtPenalty = if (rec.char.length > 1 && rec.weight <= 2) -30.0 else 0.0
-            val total = baseScore + frecency * 60.0 + ln(rec.weight.toDouble() + 1.0) * 16.0 + rareExtPenalty
+            val total = baseScore + frecency * 60.0 + ln(rec.weight.toDouble() + 1.0) * 16.0 + rareExtPenalty(rec)
             val existing = bestByChar[rec.char]
             if (existing == null || total > existing.second) {
                 bestByChar[rec.char] = rec to total
             }
         }
 
-        // Exact compact code hits (exact + shorthand + fuzzy)
-        for ((variant, fPen) in compactVariants) {
-            exactMap[variant]?.forEach { rec ->
-                consider(rec, 1000.0 + fPen)
+        // Phase 1: Exact compact hits (O(1))
+        val compactVariants = LinkedHashMap<String, Double>(tokenVariants.size + 2)
+        fun addCompact(code: String, pen: Double) {
+            if (code.isEmpty()) return
+            val prev = compactVariants[code]
+            if (prev == null || pen > prev) compactVariants[code] = pen
+        }
+        addCompact(noSpaces, 0.0)
+        for ((toks, pen) in tokenVariants) addCompact(toks.joinToString(""), pen)
+        for ((variant, pen) in compactVariants) {
+            exactMap[variant]?.forEach { consider(it, 1000.0 + pen) }
+        }
+
+        // Phase 2: Inverted-index multi-part subsequence & unordered lookup (skip-first-part capable)
+        val partIndex = partToRecords
+        for ((toks, pen) in tokenVariants) {
+            if (pen < -40.0 && bestByChar.size >= maxResults / 2) continue
+            if (toks.size >= 2) {
+                var smallestBucket: List<RadicalRecord>? = null
+                var allPartsIndexed = true
+                for (t in toks) {
+                    val b = partIndex[t]
+                    if (b == null) {
+                        allPartsIndexed = false
+                        break
+                    }
+                    if (smallestBucket == null || b.size < smallestBucket.size) smallestBucket = b
+                }
+                if (allPartsIndexed && smallestBucket != null) {
+                    val isNonFuzzy = pen >= -40.0
+                    var scanned = 0
+                    for (rec in smallestBucket) {
+                        if (rec.parts.size < toks.size) continue
+                        val extra = (rec.parts.size - toks.size).coerceAtMost(10)
+                        when {
+                            rec.parts.size == toks.size && rec.parts == toks -> consider(rec, 1000.0 + pen)
+                            matchesExactPartsInOrder(rec.parts, toks) -> {
+                                val base = if (rec.parts[0] == toks[0]) 920.0 - extra * 6.0 else 840.0 - extra * 3.0
+                                consider(rec, base + pen)
+                            }
+                            isNonFuzzy && containsAllPartsMultiset(rec.parts, toks) -> {
+                                consider(rec, 720.0 - extra * 3.0 + pen)
+                            }
+                        }
+                        if (!isNonFuzzy && ++scanned >= 2500 && bestByChar.size >= maxResults * 2) break
+                    }
+                } else if (pen >= -40.0) {
+                    // Partial last syllable (e.g. `linh` -> `["lin", "h"]`)
+                    var prefixSmallest: List<RadicalRecord>? = null
+                    var prefixOk = true
+                    for (i in 0 until toks.lastIndex) {
+                        val b = partIndex[toks[i]]
+                        if (b == null) {
+                            prefixOk = false
+                            break
+                        }
+                        if (prefixSmallest == null || b.size < prefixSmallest.size) prefixSmallest = b
+                    }
+                    if (prefixOk && prefixSmallest != null) {
+                        var scanned = 0
+                        for (rec in prefixSmallest) {
+                            if (rec.parts.size >= toks.size && matchesTokensInOrder(rec.parts, toks)) {
+                                val extra = (rec.parts.size - toks.size).coerceAtMost(10)
+                                val base = if (rec.parts[0].startsWith(toks[0])) 760.0 - extra * 5.0 else 700.0 - extra * 5.0
+                                consider(rec, base + pen)
+                            }
+                            if (++scanned >= 3000 && bestByChar.size >= maxResults * 2) break
+                        }
+                    }
+                }
+            } else if (toks.size == 1 && pen >= -40.0 && toks[0].length >= 2) {
+                val bucket = partIndex[toks[0]]
+                if (bucket != null && bestByChar.size < maxResults * 2) {
+                    var scanned = 0
+                    for (rec in bucket) {
+                        val extra = (rec.parts.size - 1).coerceAtMost(8)
+                        val base = if (rec.parts[0] == toks[0]) 780.0 - extra * 8.0 else 640.0 - extra * 6.0
+                        consider(rec, base + pen)
+                        if (++scanned >= 2000 && bestByChar.size >= maxResults * 2) break
+                    }
+                }
             }
         }
 
-        // Prefix & multi-token matches
+        // Phase 3: Compact prefix hits (mid-syllable typing fallback)
         if (noSpaces.length >= 2) {
             val scannedBuckets = HashSet<String>(8)
             for ((variant, fPen) in compactVariants) {
-                if (variant.length < 2) continue
+                if (variant.length < 2 || (fPen < -40.0 && bestByChar.size >= maxResults / 2)) continue
                 val p2 = variant.substring(0, 2)
+                if (!scannedBuckets.add("$p2|$variant")) continue
                 val bucket = prefix2Map[p2] ?: continue
                 var scanned = 0
-                val isPrimary = variant == noSpaces && fPen == 0.0
-                val allowBucketScan = scannedBuckets.add("$p2|$variant")
-                if (!allowBucketScan) continue
-
                 for (rec in bucket) {
-                    if (isPrimary && rawTokens.size >= 2) {
-                        if (matchesTokensInOrder(rec.parts, rawTokens)) {
-                            consider(rec, if (rec.parts.size == rawTokens.size) 860.0 else 760.0)
-                        }
-                    } else if (rec.compactCode.startsWith(variant)) {
+                    if (rec.compactCode.startsWith(variant)) {
                         val exactnessPenalty = (rec.compactCode.length - variant.length).coerceAtMost(20)
                         consider(rec, 680.0 + fPen - exactnessPenalty * 4.0)
                     }
-                    scanned++
-                    if (scanned >= 4000 && bestByChar.size >= maxResults * 2) break
-                }
-            }
-
-            // Fuzzy multi-token matching (e.g. `mu zhi` <-> `mu zi`)
-            if (tokenVariants.size > 1) {
-                for ((toks, fPen) in tokenVariants) {
-                    if (fPen == 0.0 || toks.isEmpty()) continue
-                    val joined = toks.joinToString("")
-                    if (joined.length < 2) continue
-                    val bucket = prefix2Map[joined.substring(0, 2)] ?: continue
-                    var scanned = 0
-                    for (rec in bucket) {
-                        if (matchesTokensInOrder(rec.parts, toks)) {
-                            consider(rec, (if (rec.parts.size == toks.size) 860.0 else 760.0) + fPen)
-                        }
-                        scanned++
-                        if (scanned >= 3000 && bestByChar.size >= maxResults * 2) break
-                    }
+                    if (++scanned >= 4000 && bestByChar.size >= maxResults * 2) break
                 }
             }
         } else {
-            val singleVariants = expandRadicalSyllable(noSpaces, settings)
-            for ((sv, fPen) in singleVariants) {
+            for ((sv, fPen) in expandRadicalSyllable(noSpaces, settings)) {
                 for (rec in records) {
                     if (rec.compactCode.startsWith(sv)) {
                         consider(rec, 620.0 + fPen)
@@ -530,15 +696,14 @@ object RadicalDictIndex {
             }
         }
 
-        return formatResults(bestByChar, maxResults)
+        return formatResults(bestByChar, maxResults, glyphCheckerOverride)
     }
 
     /**
      * Combined `u<部件>v<读音>` search:
      * Uses `plainPinyinMap` (~410 syllable buckets) to narrow candidate records by pronunciation first
      * (supporting exact, prefix, and fuzzy pronunciation), then filters & ranks by radical component
-     * matching (exact full code, ordered multi-parts, any single part match, or prefix match, all
-     * supporting fuzzy component spelling & numeric shorthand).
+     * matching (exact full code, ordered multi-parts, unordered multi-parts, single part, or prefix).
      */
     private fun searchCombined(
         radicalPart: String,
@@ -546,47 +711,16 @@ object RadicalDictIndex {
         usageMap: Map<String, SymbolUsageEntity>,
         now: Long,
         maxResults: Int,
-        settings: PadKeySettings
+        settings: PadKeySettings,
+        glyphCheckerOverride: ((String) -> Boolean)?
     ): List<SymbolEntry> {
         val cleanPy = pinyinPart.replace("'", "").replace(" ", "")
         if (cleanPy.isEmpty()) return emptyList()
 
-        // 1. Expand target pronunciation (exact + fuzzy)
         val pyQueries = expandRadicalSyllable(cleanPy, settings)
+        val radicalTokenSets = buildRadicalTokenVariants(radicalPart, settings)
+        if (radicalTokenSets.isEmpty()) return emptyList()
 
-        // 2. Build radical matching variants (segmented tokens + shorthand + fuzzy)
-        val rawRadTokens = radicalPart.split(Regex("[\\s']+")).filter { it.isNotEmpty() }
-        val radNoSpaces = rawRadTokens.joinToString("")
-        if (radNoSpaces.isEmpty()) return emptyList()
-
-        val shorthandList = expandNumericShorthand(radNoSpaces, settings.fuzzyRetroflex)
-        val radicalTokenSets = ArrayList<Pair<List<String>, Double>>(16)
-        val seenSets = HashSet<String>(16)
-
-        fun addTokenSet(toks: List<String>, pen: Double) {
-            if (toks.isEmpty()) return
-            val key = toks.joinToString("'")
-            if (seenSets.add(key)) {
-                radicalTokenSets.add(toks to pen)
-            }
-        }
-
-        if (rawRadTokens.size >= 2) {
-            for ((toks, pen) in expandTokenListFuzzy(rawRadTokens, settings, maxCombos = 10)) {
-                addTokenSet(toks, pen)
-            }
-        }
-        for ((sv, basePen) in shorthandList) {
-            val segs = PinyinSegmenter.segment(sv)
-            addTokenSet(segs, basePen)
-            if (hasAnyFuzzy(settings) && sv.length <= 20) {
-                for ((fSegs, fPen) in expandTokenListFuzzy(segs, settings, maxCombos = 10)) {
-                    addTokenSet(fSegs, basePen + fPen)
-                }
-            }
-        }
-
-        // Precompute compact strings for fast comparison
         val radMatchers = radicalTokenSets.map { (toks, pen) ->
             Triple(toks, toks.joinToString(""), pen)
         }
@@ -611,6 +745,7 @@ object RadicalDictIndex {
                     }
                     matchesExactPartsInOrder(rec.parts, toks) -> 560.0 - (rec.parts.size - toks.size).coerceAtLeast(0) * 10.0
                     matchesTokensInOrder(rec.parts, toks) -> 480.0 - (rec.parts.size - toks.size).coerceAtLeast(0) * 10.0
+                    radPen >= -40.0 && containsAllPartsMultiset(rec.parts, toks) -> 430.0 - (rec.parts.size - toks.size).coerceAtLeast(0) * 10.0
                     rec.compactCode.startsWith(compact) -> 380.0
                     else -> Double.NEGATIVE_INFINITY
                 }
@@ -630,8 +765,7 @@ object RadicalDictIndex {
                 val frecency = if (usage != null) {
                     SymbolRepository.frecencyScore(usage.useCount, usage.lastUsedAt, now)
                 } else 0.0
-                val rareExtPenalty = if (rec.char.length > 1 && rec.weight <= 2) -30.0 else 0.0
-                val total = pyScore + radScore + frecency * 60.0 + ln(rec.weight.toDouble() + 1.0) * 14.0 + rareExtPenalty
+                val total = pyScore + radScore + frecency * 60.0 + ln(rec.weight.toDouble() + 1.0) * 14.0 + rareExtPenalty(rec)
                 val existing = bestByChar[rec.char]
                 if (existing == null || total > existing.second) {
                     bestByChar[rec.char] = rec to total
@@ -639,19 +773,15 @@ object RadicalDictIndex {
             }
         }
 
-        // Exact pronunciation hits first
         val visitedPinyins = HashSet<String>(16)
         for ((py, pyPen) in pyQueries) {
             if (visitedPinyins.add(py)) {
-                plainPinyinMap[py]?.let { bucket ->
-                    evaluateBucket(bucket, 520.0 + pyPen)
-                }
+                plainPinyinMap[py]?.let { bucket -> evaluateBucket(bucket, 520.0 + pyPen) }
             }
         }
 
-        // Prefix pronunciation hits (e.g. `umuvl` or `umuvli` while typing `umuvlin`)
         for ((py, pyPen) in pyQueries) {
-            if (pyPen < -120.0 && bestByChar.size >= maxResults) continue
+            if (pyPen < -250.0 && bestByChar.size >= maxResults) continue
             for ((key, bucket) in plainPinyinMap) {
                 if (key.length > py.length && key.startsWith(py) && visitedPinyins.add(key)) {
                     val lenPen = (key.length - py.length).coerceAtMost(6) * 18.0
@@ -660,16 +790,27 @@ object RadicalDictIndex {
             }
         }
 
-        return formatResults(bestByChar, maxResults)
+        return formatResults(bestByChar, maxResults, glyphCheckerOverride)
     }
 
     private fun formatResults(
         bestByChar: HashMap<String, Pair<RadicalRecord, Double>>,
-        maxResults: Int
-    ): List<SymbolEntry> = bestByChar.values
-        .sortedByDescending { it.second }
-        .take(maxResults)
-        .map { (rec, _) ->
+        maxResults: Int,
+        glyphCheckerOverride: ((String) -> Boolean)?
+    ): List<SymbolEntry> {
+        val sorted = bestByChar.values.sortedByDescending { it.second }
+        val renderable = ArrayList<RadicalRecord>(minOf(maxResults, sorted.size))
+        val unrenderable = ArrayList<RadicalRecord>(8)
+        for ((rec, _) in sorted) {
+            if (hasRenderableGlyph(rec.char, glyphCheckerOverride)) {
+                renderable.add(rec)
+                if (renderable.size >= maxResults) break
+            } else if (unrenderable.size < maxResults) {
+                unrenderable.add(rec)
+            }
+        }
+        val selected = if (renderable.size >= 6) renderable else (renderable + unrenderable).take(maxResults)
+        return selected.map { rec ->
             SymbolEntry(
                 symbol = rec.char,
                 name = rec.displayCode,
@@ -679,6 +820,43 @@ object RadicalDictIndex {
                 pinyin = rec.pinyin
             )
         }
+    }
+
+    private fun containsAllPartsMultiset(parts: List<String>, tokens: List<String>): Boolean {
+        if (tokens.size > parts.size) return false
+        if (tokens.size == 2) {
+            val t0 = tokens[0]
+            val t1 = tokens[1]
+            if (t0 == t1) {
+                var count = 0
+                for (p in parts) {
+                    if (p == t0 && ++count >= 2) return true
+                }
+                return false
+            }
+            var has0 = false
+            var has1 = false
+            for (p in parts) {
+                if (!has0 && p == t0) has0 = true
+                else if (!has1 && p == t1) has1 = true
+                if (has0 && has1) return true
+            }
+            return false
+        }
+        val used = BooleanArray(parts.size)
+        for (tok in tokens) {
+            var found = false
+            for (i in parts.indices) {
+                if (!used[i] && parts[i] == tok) {
+                    used[i] = true
+                    found = true
+                    break
+                }
+            }
+            if (!found) return false
+        }
+        return true
+    }
 
     private fun matchesExactPartsInOrder(parts: List<String>, tokens: List<String>): Boolean {
         if (tokens.size > parts.size) return false
