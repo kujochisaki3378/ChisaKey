@@ -71,6 +71,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -824,7 +825,7 @@ fun ComposingCandidateBar(
                                 else palette.subText
                             )
                             Text(
-                                text = cand.text,
+                                text = formatSingleLineCandidateDisplay(cand),
                                 fontSize = (13f * scale).sp,
                                 fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
                                 style = TextStyle(
@@ -833,8 +834,9 @@ fun ComposingCandidateBar(
                                 ),
                                 maxLines = 1,
                                 softWrap = false,
-                                color = if (isSelected) palette.accentText
-                                else palette.keyText.copy(alpha = 0.92f)
+                                overflow = TextOverflow.Ellipsis,
+                                color = if (isSelected) palette.accentText else palette.keyText.copy(alpha = 0.92f),
+                                modifier = Modifier.widthIn(max = (160f * scale).dp)
                             )
                             if (cand.annotation.isNotEmpty()) {
                                 Text(

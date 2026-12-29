@@ -3,6 +3,7 @@ package com.padkeyext.data.pinyin
 import com.padkeyext.data.prefs.PadKeySettings
 import com.padkeyext.data.symbol.SymbolAssetsIndex
 import com.padkeyext.data.symbol.SymbolRepository
+import com.padkeyext.ime.formatSingleLineCandidateDisplay
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -196,5 +197,92 @@ class VModeAndExtrasTest {
 
         val tri = VModeEngine.query("vfsanjiao", emptyMap()).candidates.map { it.commitText }
         assertTrue("Expected △ in vfsanjiao: $tri", "△" in tri)
+    }
+
+    @Test
+    fun issue2MultilineKaomojiGuardAndEmojiAnchoringWork() {
+        val settings = PadKeySettings(
+            enablePinyinEmoji = true,
+            enableDirectSymbolSuggest = true
+        )
+        val allEmojiSymbols = SymbolAssetsIndex.emojiEntries.map { it.symbol }.toSet()
+        val allKaomojiSymbols = SymbolAssetsIndex.kaomojiEntries.map { it.symbol }.toSet()
+
+        // 1. Single-syllable `miao`: common chars stay in top 7, no multiline ASCII art, <= 1 emoji anchored right after `喵`
+        val miaoCands = PinyinEngine.queryCandidates("miao", emptyMap(), settings)
+        val miaoTop7 = miaoCands.take(7).map { it.text }
+        for (expectedChar in listOf("秒", "苗", "妙", "庙", "描", "喵")) {
+            assertTrue("Expected '$expectedChar' in top 7 for 'miao', got $miaoTop7", expectedChar in miaoTop7)
+        }
+        val miaoTop10 = miaoCands.take(10)
+        assertTrue(
+            "Top 10 display texts for 'miao' must be single-line and not start with full-width space: ${miaoTop10.map { it.text }}",
+            miaoTop10.all { !it.text.contains('\n') && !it.text.startsWith('\u3000') }
+        )
+        val miaoEmojis = miaoCands.filter { it.isSymbol && it.commitText in allEmojiSymbols }
+        assertTrue("Single-syllable 'miao' must emit <= 1 emoji, got ${miaoEmojis.map { it.text }}", miaoEmojis.size <= 1)
+        val miaoCharIdx = miaoCands.indexOfFirst { !it.isSymbol && it.text == "喵" }
+        assertTrue("Expected '喵' in 'miao' candidates", miaoCharIdx >= 0)
+        assertEquals("Expected 🐱 anchored right after '喵'", "🐱", miaoCands.getOrNull(miaoCharIdx + 1)?.commitText)
+        assertFalse(
+            "Single-syllable 'miao' must not emit multiline ASCII art",
+            miaoCands.any { it.isSymbol && it.commitText.contains('\n') }
+        )
+
+        // 2. Multi-syllable `kaixin`: emoji anchored right after `开心` (anchorIdx + 1) and no spam duplicates
+        val kaixinCands = PinyinEngine.queryCandidates("kaixin", emptyMap(), settings)
+        val kaixinIdx = kaixinCands.indexOfFirst { !it.isSymbol && it.text == "开心" }
+        assertTrue("Expected '开心' in 'kaixin' candidates", kaixinIdx >= 0)
+        val nextAfterKaixin = kaixinCands.getOrNull(kaixinIdx + 1)
+        assertTrue(
+            "Expected an Emoji right after '开心' (anchorIdx + 1), got $nextAfterKaixin in ${kaixinCands.take(6).map { it.text }}",
+            nextAfterKaixin != null && nextAfterKaixin.isSymbol && nextAfterKaixin.commitText in allEmojiSymbols
+        )
+        val kaixinEmojis = kaixinCands.filter { it.isSymbol && it.commitText in allEmojiSymbols }
+        assertEquals("Expected only 1 emoji anchored to '开心', got ${kaixinEmojis.map { it.text }}", 1, kaixinEmojis.size)
+
+        // 2b. Multi-syllable `yezi`: distinct words `叶子` and `椰子` each anchor their own emoji
+        val yeziCands = PinyinEngine.queryCandidates("yezi", emptyMap(), settings)
+        val yeziCoconutIdx = yeziCands.indexOfFirst { !it.isSymbol && it.text == "椰子" }
+        val yeziLeafIdx = yeziCands.indexOfFirst { !it.isSymbol && it.text == "叶子" }
+        assertTrue("Expected both 椰子 and 叶子 in yezi candidates", yeziCoconutIdx >= 0 && yeziLeafIdx >= 0)
+        assertEquals("Expected 🥥 anchored right after 椰子", "🥥", yeziCands.getOrNull(yeziCoconutIdx + 1)?.commitText)
+        assertEquals("Expected 🍃 anchored right after 叶子", "🍃", yeziCands.getOrNull(yeziLeafIdx + 1)?.commitText)
+
+        // 3. 2-letter non-syllable abbreviations (`my`, `gg`, `dx`, `wx`, `xh`, `lb`) must not emit Emoji or Kaomoji
+        for (abbr in listOf("my", "gg", "dx", "wx", "xh", "lb")) {
+            val abbrCands = PinyinEngine.queryCandidates(abbr, emptyMap(), settings)
+            val leaked = abbrCands.filter { it.isSymbol && (it.commitText in allEmojiSymbols || it.commitText in allKaomojiSymbols) }
+            assertTrue("2-letter abbrev '$abbr' must not emit emoji/kaomoji, got ${leaked.map { it.text }}", leaked.isEmpty())
+        }
+        // Valid 2-letter syllable `ye` still emits `✌️` anchored after `耶`
+        val yeCands = PinyinEngine.queryCandidates("ye", emptyMap(), settings)
+        val yeIdx = yeCands.indexOfFirst { !it.isSymbol && it.text == "耶" }
+        assertTrue("Expected '耶' in 'ye' candidates", yeIdx >= 0)
+        assertEquals("Expected ✌️ right after '耶'", "✌️", yeCands.getOrNull(yeIdx + 1)?.commitText)
+
+        // 4. Dedicated multi-syllable trigger `cuigengmiao` still recalls multiline ASCII art with compact display label
+        val cgmCands = PinyinEngine.queryCandidates("cuigengmiao", emptyMap(), settings)
+        val cgmArt = cgmCands.firstOrNull { it.isSymbol && it.commitText.contains('\n') }
+        assertTrue("Expected multiline ASCII art for 'cuigengmiao', got ${cgmCands.take(10).map { it.text }}", cgmArt != null)
+        assertTrue("Display text should be compact '[画]...' label, got '${cgmArt!!.text}'", cgmArt.text.startsWith("[画]"))
+        assertFalse("Display text must not contain newline", cgmArt.text.contains('\n'))
+        assertFalse("Display text must not start with full-width space", cgmArt.text.startsWith('\u3000'))
+        assertTrue("commitText must retain full multiline ASCII art", cgmArt.commitText.contains('\n'))
+
+        // 5. Shared single-line candidate display sanitizer preserves commitText and guards multiline/leading spaces
+        val rawArt = "\u3000\u3000＿＿＿\n\u3000／＞　　フ"
+        val annotatedArt = ImeCandidate(text = rawArt, commitText = rawArt, annotation = "催更喵gkd", consumedLength = 4, isSymbol = true)
+        assertEquals("[画]催更喵gkd", formatSingleLineCandidateDisplay(annotatedArt))
+        assertEquals(rawArt, annotatedArt.commitText)
+
+        val unannotatedArt = ImeCandidate(text = "\u3000\u3000\n\u3000／＞　　フ\nline2", commitText = rawArt, consumedLength = 4, isSymbol = true)
+        assertEquals("／＞　　フ", formatSingleLineCandidateDisplay(unannotatedArt))
+
+        val leadingFullSpace = ImeCandidate(text = "\u3000( ´_ゝ`)", commitText = "\u3000( ´_ゝ`)", consumedLength = 4, isSymbol = true)
+        assertEquals("( ´_ゝ`)", formatSingleLineCandidateDisplay(leadingFullSpace))
+
+        val pureFullSpace = ImeCandidate(text = "\u3000", commitText = "\u3000", consumedLength = 2, isSymbol = true)
+        assertEquals("\u3000", formatSingleLineCandidateDisplay(pureFullSpace))
     }
 }

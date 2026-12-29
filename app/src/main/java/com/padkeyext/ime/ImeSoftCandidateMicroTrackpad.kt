@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -84,6 +85,32 @@ internal fun formatRadicalTopPinyin(cand: ImeCandidate): String {
     }
 }
 
+/**
+ * Sanitizes candidate text for single-line candidate chips (soft top bar & hardware bar):
+ * - Multiline text (e.g. ASCII art / multiline custom phrases) collapses to `"[画]${annotation}"`
+ *   when annotated, or the first non-blank line otherwise.
+ * - Leading half-width/full-width whitespace (`' '`, `'\t'`, `'\u3000'`) is trimmed for display only
+ *   (leaving [ImeCandidate.commitText] completely intact).
+ */
+internal fun formatSingleLineCandidateDisplay(cand: ImeCandidate): String {
+    val raw = cand.text
+    if (raw.isEmpty()) return raw
+    val isLeadingSpace: (Char) -> Boolean = { ch -> ch == ' ' || ch == '\t' || ch == '\u3000' || ch.isWhitespace() }
+    if (raw.contains('\n') || raw.contains('\r')) {
+        val ann = cand.annotation.trimStart(isLeadingSpace)
+        if (ann.isNotEmpty()) {
+            return if (ann.startsWith("[画]")) ann else "[画]$ann"
+        }
+        val firstNonBlank = raw.lineSequence()
+            .map { it.trimStart(isLeadingSpace) }
+            .firstOrNull { it.isNotEmpty() }
+        return firstNonBlank ?: raw.replace('\r', ' ').replace('\n', ' ').trimStart(isLeadingSpace)
+    }
+    if (!isLeadingSpace(raw[0])) return raw
+    val trimmed = raw.trimStart(isLeadingSpace)
+    return trimmed.ifEmpty { raw }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SoftTopBarCandidateChip(
@@ -99,6 +126,7 @@ internal fun SoftTopBarCandidateChip(
     onLongClick: () -> Unit
 ) {
     val radicalPinyin = formatRadicalTopPinyin(cand)
+    val displayText = formatSingleLineCandidateDisplay(cand)
     val chipModifier = Modifier
         .clip(RoundedCornerShape(8.dp))
         .background(bgColor)
@@ -121,27 +149,33 @@ internal fun SoftTopBarCandidateChip(
                 )
             )
             Text(
-                text = cand.text,
+                text = displayText,
                 fontSize = fontSize,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 color = textColor,
                 maxLines = 1,
                 softWrap = false,
+                overflow = TextOverflow.Ellipsis,
                 style = TextStyle(
                     platformStyle = PlatformTextStyle(includeFontPadding = false),
                     lineHeight = (fontSize.value + 1.5f).sp
-                )
+                ),
+                modifier = Modifier.widthIn(max = 160.dp)
             )
         }
     } else {
         Text(
-            text = cand.text,
+            text = displayText,
             fontSize = fontSize,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = textColor,
             maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
             style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-            modifier = chipModifier.padding(horizontal = horizontalPad, vertical = verticalPad)
+            modifier = chipModifier
+                .widthIn(max = 160.dp)
+                .padding(horizontal = horizontalPad, vertical = verticalPad)
         )
     }
 }
@@ -310,12 +344,14 @@ internal fun SoftTopBarCompactPhone(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "「${targetCand.text}」",
+                            text = "「${formatSingleLineCandidateDisplay(targetCand)}」",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.keyText,
                             maxLines = 1,
-                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                            modifier = Modifier.widthIn(max = 160.dp)
                         )
                         if (targetCand.isSymbol) {
                             SoftToolbarPill("降频", palette) {
@@ -617,7 +653,7 @@ internal fun CandidateMicroTrackpad(
                     isTouching && hoverZone == 2 -> "松手取消"
                     isTouching && hoverZone == -1 -> "‹ 左滚"
                     isTouching && hoverZone == 1 -> "右滚 ›"
-                    isTouching && hoveredIdx in allCandidates.indices -> "${allCandidates[hoveredIdx].text} ${hoveredIdx + 1}/$total"
+                    isTouching && hoveredIdx in allCandidates.indices -> "${formatSingleLineCandidateDisplay(allCandidates[hoveredIdx])} ${hoveredIdx + 1}/$total"
                     else -> "滑选 $visLast/$total"
                 }
                 Text(
