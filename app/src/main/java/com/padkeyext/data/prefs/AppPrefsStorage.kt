@@ -154,6 +154,9 @@ internal object AppPrefsStorage {
                 bottomRowHidden = readHidden(KEY_PORTRAIT_BOTTOM_ROW_HIDDEN, legacyBottomHidden)
             ),
             enableFlickUpSubLabel = sp.getBoolean(KEY_ENABLE_FLICK_UP_SUB, true),
+            softPortraitOneHandedMode = SoftOneHandedMode.fromPref(
+                sp.getString(KEY_SOFT_PORTRAIT_ONE_HANDED_MODE, null)
+            ),
             enableSmartDigitPunct = sp.getBoolean(KEY_ENABLE_SMART_DIGIT_PUNCT, true),
             enableAutoPairBrackets = sp.getBoolean(KEY_ENABLE_AUTO_PAIR, true),
             enableAutoSpaceCjkLatin = sp.getBoolean(KEY_ENABLE_AUTO_SPACE_CJK_LATIN, false),

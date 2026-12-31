@@ -190,6 +190,17 @@ enum class SoftLetterLongPressMode(val code: Int, val label: String) {
     }
 }
 
+enum class SoftOneHandedMode(val prefValue: String, val label: String) {
+    OFF("off", "关"),
+    LEFT("left", "左手"),
+    RIGHT("right", "右手");
+
+    companion object {
+        fun fromPref(value: String?): SoftOneHandedMode =
+            entries.firstOrNull { it.prefValue.equals(value, ignoreCase = true) } ?: OFF
+    }
+}
+
 data class CustomThemePreset(
     val id: String,
     val name: String,
@@ -373,7 +384,8 @@ data class PadKeySettings(
     val symbolGroupOrder: List<String> = emptyList(),
     val hiddenSymbolGroups: Set<String> = emptySet(),
     val enableInlineComposing: Boolean = false,
-    val enableTraditionalChinese: Boolean = false
+    val enableTraditionalChinese: Boolean = false,
+    val softPortraitOneHandedMode: SoftOneHandedMode = SoftOneHandedMode.OFF
 ) : ThemeSettingsSource {
     fun effectiveNextWordPrediction(isSoft: Boolean): Boolean =
         if (isSoft) enableNextWordPrediction
@@ -500,7 +512,8 @@ data class SoftKeyboardSettingsSlice(
     val fuzzyInitialNLFR: Boolean = false,
     val enableInlineComposing: Boolean = false,
     val chinesePunctuation: Boolean = true,
-    val enableCloudPinyin: Boolean = false
+    val enableCloudPinyin: Boolean = false,
+    val softPortraitOneHandedMode: SoftOneHandedMode = SoftOneHandedMode.OFF
 ) : ThemeSettingsSource {
     fun softProfile(isLandscape: Boolean): SoftKeyboardOrientationProfile =
         if (isLandscape) landscapeSoftProfile else portraitSoftProfile
@@ -614,7 +627,8 @@ fun PadKeySettings.toSoftKeyboardSlice(): SoftKeyboardSettingsSlice = SoftKeyboa
     fuzzyInitialNLFR = fuzzyInitialNLFR,
     enableInlineComposing = enableInlineComposing,
     chinesePunctuation = chinesePunctuation,
-    enableCloudPinyin = enableCloudPinyin
+    enableCloudPinyin = enableCloudPinyin,
+    softPortraitOneHandedMode = softPortraitOneHandedMode
 )
 
 /**

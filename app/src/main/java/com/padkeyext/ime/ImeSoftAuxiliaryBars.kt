@@ -734,6 +734,7 @@ internal fun SoftTextEditPanel(
     onClose: () -> Unit
 ) {
     val editKeyHeight = ((contentHeight - rowGap * 2) / 3f).coerceIn(42.dp, 76.dp)
+    val actionKeyHeight = ((contentHeight - rowGap * 3) / 4f).coerceIn(32.dp, 56.dp)
     val navCluster: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(rowGap)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
@@ -764,16 +765,20 @@ internal fun SoftTextEditPanel(
     val actionCluster: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(rowGap)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-                SoftKeyCap("复制", editKeyHeight, 1f, palette, SoftKeyKind.CHAR, onTap = { onEditAction(SoftEditAction.COPY) })
-                SoftKeyCap("剪切", editKeyHeight, 1f, palette, SoftKeyKind.CHAR, onTap = { onEditAction(SoftEditAction.CUT) })
+                SoftKeyCap("复制", actionKeyHeight, 1f, palette, SoftKeyKind.CHAR, onTap = { onEditAction(SoftEditAction.COPY) })
+                SoftKeyCap("剪切", actionKeyHeight, 1f, palette, SoftKeyKind.CHAR, onTap = { onEditAction(SoftEditAction.CUT) })
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-                SoftKeyCap("粘贴", editKeyHeight, 1f, palette, SoftKeyKind.CHAR, onTap = { onEditAction(SoftEditAction.PASTE) })
-                SoftKeyCap("↶ 撤销", editKeyHeight, 1f, palette, SoftKeyKind.FN, onTap = { onEditAction(SoftEditAction.UNDO) })
+                SoftKeyCap("粘贴", actionKeyHeight, 1f, palette, SoftKeyKind.CHAR, onTap = { onEditAction(SoftEditAction.PASTE) })
+                SoftKeyCap("↶ 撤销", actionKeyHeight, 1f, palette, SoftKeyKind.FN, onTap = { onEditAction(SoftEditAction.UNDO) })
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
-                SoftKeyCap("⌫ 删除", editKeyHeight, 1f, palette, SoftKeyKind.FN, repeatOnHold = true, onTap = onBackspace)
-                SoftKeyCap("完成", editKeyHeight, 1f, palette, SoftKeyKind.ENTER, onTap = onClose)
+                SoftKeyCap("简⇄繁", actionKeyHeight, 1f, palette, SoftKeyKind.FN, onTap = { onEditAction(SoftEditAction.TOGGLE_SCRIPT) })
+                SoftKeyCap("Aa", actionKeyHeight, 1f, palette, SoftKeyKind.FN, onTap = { onEditAction(SoftEditAction.CYCLE_CASE) })
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(keyGap)) {
+                SoftKeyCap("⌫ 删除", actionKeyHeight, 1f, palette, SoftKeyKind.FN, repeatOnHold = true, onTap = onBackspace)
+                SoftKeyCap("完成", actionKeyHeight, 1f, palette, SoftKeyKind.ENTER, onTap = onClose)
             }
         }
     }

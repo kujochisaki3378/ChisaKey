@@ -15,6 +15,8 @@ interface AppPrefsLayoutOps {
     fun resetOverlayBounds()
 
     fun setSoftSplitEnabled(isLandscape: Boolean, enabled: Boolean)
+    fun setSoftPortraitOneHandedMode(mode: SoftOneHandedMode)
+    fun cycleSoftPortraitOneHandedMode(): SoftOneHandedMode
     fun setSoftNumpadLeft(isLandscape: Boolean, left: Boolean)
     fun setSoftSplitHalfPercent(isLandscape: Boolean, percent: Int)
     fun setSoftHeightLevel(isLandscape: Boolean, level: Int)
@@ -162,6 +164,21 @@ internal class AppPrefsLayoutOpsImpl : AppPrefsLayoutOps {
     override fun setSoftSplitEnabled(isLandscape: Boolean, enabled: Boolean) {
         store.editPrefs { putBoolean(if (isLandscape) KEY_SOFT_KB_SPLIT_LANDSCAPE else KEY_PORTRAIT_SPLIT, enabled) }
         store.updateSoftProfile(isLandscape) { it.copy(splitEnabled = enabled) }
+    }
+
+    override fun setSoftPortraitOneHandedMode(mode: SoftOneHandedMode) = store.persistAndUpdate(
+        { putString(KEY_SOFT_PORTRAIT_ONE_HANDED_MODE, mode.prefValue) },
+        { it.copy(softPortraitOneHandedMode = mode) }
+    )
+
+    override fun cycleSoftPortraitOneHandedMode(): SoftOneHandedMode {
+        val next = when (store.current().softPortraitOneHandedMode) {
+            SoftOneHandedMode.OFF -> SoftOneHandedMode.RIGHT
+            SoftOneHandedMode.RIGHT -> SoftOneHandedMode.LEFT
+            SoftOneHandedMode.LEFT -> SoftOneHandedMode.OFF
+        }
+        setSoftPortraitOneHandedMode(next)
+        return next
     }
 
     override fun setSoftNumpadLeft(isLandscape: Boolean, left: Boolean) {

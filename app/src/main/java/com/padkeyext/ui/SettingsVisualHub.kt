@@ -99,7 +99,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsQuickSearchEntry> = listOf(
     SettingsQuickSearchEntry("中英混输 / 英文自动空格、纠错、句首大写、双击句号 / 云拼音", "中英 混输 英文 预测 空格 纠错 大写 双击句号 邮箱 云拼音 联网 zhongying hunshu yingwen yunpinyin", "pinyin"),
     SettingsQuickSearchEntry("符号联想 / Emoji 联想 / 颜文字直出 / 化学式快速输入 (vc 模式)", "符号 联想 emoji 颜文字 直出 化学 化学式 离子 上标 下标 vc fuhao huaxue yanwenzi", "symbols"),
     // ── 软键盘布局 ──
-    SettingsQuickSearchEntry("竖屏 / 横屏独立布局（26 / 18 / 14 / 九键）、分体宽度、14/18 左侧符号栏、悬浮小键盘", "竖屏 横屏 布局 26 18 14 九键 t9 分体 宽度 悬浮 小键盘 符号栏 shuping hengping fenti xuanfu", "layout"),
+    SettingsQuickSearchEntry("竖屏 / 横屏独立布局（26 / 18 / 14 / 九键）、分体宽度、14/18 左侧符号栏、悬浮小键盘 & 手机单手模式", "竖屏 横屏 布局 26 18 14 九键 t9 分体 宽度 悬浮 小键盘 符号栏 shuping hengping fenti xuanfu 单手 单手模式 贴边 缩窄 左右手 danshou", "layout"),
     SettingsQuickSearchEntry("顶部独立数字行 & 底部快捷垫高条 & 底行按键管理", "数字行 5行 底行 按键 管理 垫高条 小窗 shuzi dihang diangao", "layout"),
     SettingsQuickSearchEntry("底部垫高条高度与左右留白（进阶微调）", "垫高条 高度 左右 留白 避让 间隔 进阶微调 diangao liubai gaodu", "layout", sectionKey = SettingsSectionKeys.LAYOUT_CHIN_TUNE),
     SettingsQuickSearchEntry("候选栏微触控板像素宽度（进阶微调）", "候选栏 微触控 微触控板 宽度 像素 进阶微调 weichukong kuandu", "layout", sectionKey = SettingsSectionKeys.LAYOUT_TRACKPAD_WIDTH),

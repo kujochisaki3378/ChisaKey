@@ -120,6 +120,7 @@ internal object AppPrefsSerialization {
             put("symbolShowTrackpadOnPhone", s.symbolShowTrackpadOnPhone)
             put("phoneClipboardPreviewExpanded", s.phoneClipboardPreviewExpanded)
             put("softBottomChinRightAction", s.softBottomChinRightAction)
+            put("softPortraitOneHandedMode", s.softPortraitOneHandedMode.prefValue)
             put("softKeyFlickMap", JSONObject().apply {
                 s.softKeyFlickMap.forEach { (k, v) -> put(k, v) }
             })
@@ -310,6 +311,9 @@ internal object AppPrefsSerialization {
                 }.take(60)
             } ?: cur.pinnedSymbols,
             softCapsLockMode = SoftCapsLockMode.fromCode(obj.optInt("softCapsLockMode", cur.softCapsLockMode.code)),
+            softPortraitOneHandedMode = SoftOneHandedMode.fromPref(
+                obj.optString("softPortraitOneHandedMode", cur.softPortraitOneHandedMode.prefValue)
+            ),
             customThemePresets = obj.optString("customThemePresetsJson", "").takeIf { it.isNotBlank() }
                 ?.let { parseCustomThemePresetsJson(it) } ?: cur.customThemePresets,
             enableDirectSymbolSuggest = obj.optBoolean("enableDirectSymbolSuggest", cur.enableDirectSymbolSuggest),
@@ -537,6 +541,7 @@ internal object AppPrefsSerialization {
             putBoolean(KEY_FORCE_SOFT_IGNORE_HW, updated.forceSoftKeyboardIgnoreHw)
             putString(KEY_PINNED_SYMBOLS, updated.pinnedSymbols.joinToString("\u001F"))
             putInt(KEY_SOFT_CAPS_LOCK_MODE, updated.softCapsLockMode.code)
+            putString(KEY_SOFT_PORTRAIT_ONE_HANDED_MODE, updated.softPortraitOneHandedMode.prefValue)
             putString(KEY_CUSTOM_THEME_PRESETS, serializeCustomThemePresetsJson(updated.customThemePresets))
             putBoolean(KEY_ENABLE_DIRECT_SYMBOL_SUGGEST, updated.enableDirectSymbolSuggest)
             putStringSet(KEY_DISABLED_SYMBOL_SUGGEST_CATS, updated.disabledSymbolSuggestCategories.map { it.toString() }.toSet())

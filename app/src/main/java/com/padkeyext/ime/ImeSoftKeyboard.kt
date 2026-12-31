@@ -43,6 +43,7 @@ import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.ChineseKeyLayout
 import com.padkeyext.data.prefs.CursorGlideMode
 import com.padkeyext.data.prefs.InputLanguage
+import com.padkeyext.data.prefs.SoftOneHandedMode
 import com.padkeyext.data.prefs.SoftCapsLockMode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -99,6 +100,11 @@ fun ImeSoftKeyboard(
     val isWideScreen = config.screenWidthDp >= 640 && !isFloating
     val isCompactPhone = !isWideScreen && !isFloating
     val isSplit = isWideScreen && layoutState.softKeyboardSplitLandscape
+    val activeOneHandedMode = if (isCompactPhone && !isLandscape && !isFloating && !isSplit) {
+        themeSettings.softPortraitOneHandedMode
+    } else {
+        SoftOneHandedMode.OFF
+    }
     val activeCnLayoutNow = themeSettings.effectiveChineseKeyLayout(isLandscape)
     val showCompactRailNow = themeSettings.effectiveCompactLeftSymbolRail(isLandscape)
 
@@ -426,6 +432,13 @@ fun ImeSoftKeyboard(
             .background(palette.panelBg)
             .padding(start = sideMargin, end = sideMargin, top = 6.dp, bottom = safeBottom)
     }
+    val keyboardColumnModifier = if (activeOneHandedMode == SoftOneHandedMode.OFF) {
+        outerModifier
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .padding(start = sideMargin, end = sideMargin, top = 6.dp, bottom = safeBottom)
+    }
 
     CompositionLocalProvider(
         LocalSoftHapticEnabled provides themeSettings.enableSoftHapticFeedback,
@@ -436,8 +449,19 @@ fun ImeSoftKeyboard(
         LocalSoftComposingActiveProvider provides composingActiveProvider,
         LocalSoftLongPressDelayMs provides themeSettings.softLongPressDelayMs.toLong()
     ) {
+    SoftOneHandedContainer(
+        mode = activeOneHandedMode,
+        palette = palette,
+        onSwapHand = {
+            AppPrefs.setSoftPortraitOneHandedMode(
+                if (activeOneHandedMode == SoftOneHandedMode.LEFT) SoftOneHandedMode.RIGHT else SoftOneHandedMode.LEFT
+            )
+        },
+        onExit = { AppPrefs.setSoftPortraitOneHandedMode(SoftOneHandedMode.OFF) },
+        modifier = Modifier.fillMaxWidth().background(palette.panelBg)
+    ) {
     Column(
-        modifier = outerModifier,
+        modifier = keyboardColumnModifier,
         verticalArrangement = Arrangement.spacedBy(if (isFloating) 4.dp else 6.dp)
     ) {
         if (isFloating) {
@@ -992,6 +1016,7 @@ fun ImeSoftKeyboard(
                 )
             }
         }
+    }
     }
     }
 }

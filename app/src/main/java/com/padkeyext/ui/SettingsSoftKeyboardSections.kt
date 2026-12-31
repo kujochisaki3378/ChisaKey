@@ -59,6 +59,7 @@ import com.padkeyext.data.prefs.SoftBottomKey
 import com.padkeyext.data.prefs.SoftCapsLockMode
 import com.padkeyext.data.prefs.SoftHapticStrength
 import com.padkeyext.data.prefs.SoftLetterLongPressMode
+import com.padkeyext.data.prefs.SoftOneHandedMode
 import com.padkeyext.ime.KeyboardThemePresets
 import com.padkeyext.ime.SoftHapticFeedback
 import com.padkeyext.ime.SoftHapticKind
@@ -630,6 +631,23 @@ fun SettingsSoftKeyboardLayoutSection(settings: PadKeySettings) {
                     subtitle = "宽屏 / 横屏下切换数字九宫格在左侧或右侧（另一侧为符号区）",
                     checked = profile.numpadLeft,
                     onCheckedChange = { AppPrefs.setSoftNumpadLeft(isLandscape = editingLandscape, left = it) }
+                )
+            }
+            if (!editingLandscape) {
+                Text("手机单手模式", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SoftOneHandedMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.softPortraitOneHandedMode == mode,
+                            onClick = { AppPrefs.setSoftPortraitOneHandedMode(mode) },
+                            label = { Text(mode.label) }
+                        )
+                    }
+                }
+                Text(
+                    text = "仅手机竖屏非悬浮时生效，贴边缩窄为 82% 宽；可从键盘侧边 ⇄ / ⤢ 快速切换",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             HorizontalDivider(thickness = 0.5.dp)

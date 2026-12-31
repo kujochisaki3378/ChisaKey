@@ -40,6 +40,7 @@ import com.padkeyext.data.pinyin.ShuangpinScheme
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.ChineseKeyLayout
 import com.padkeyext.data.prefs.SoftKeyboardSettingsSlice
+import com.padkeyext.data.prefs.SoftOneHandedMode
 
 private val QUICK_SHUANGPIN_OPTIONS: List<Pair<ShuangpinScheme, String>> = listOf(
     ShuangpinScheme.OFF to "全拼",
@@ -196,6 +197,24 @@ internal fun ImeSoftQuickSettingsPanel(
                         }
                     )
                 }
+            }
+            if (!isWideScreen && !isLandscape && !isFloating) {
+                val oneHanded = settings.softPortraitOneHandedMode
+                val oneHandedLabel = when (oneHanded) {
+                    SoftOneHandedMode.OFF -> "关"
+                    SoftOneHandedMode.LEFT -> "左"
+                    SoftOneHandedMode.RIGHT -> "右"
+                }
+                QuickToggleChip(
+                    label = "单手: $oneHandedLabel",
+                    checked = oneHanded != SoftOneHandedMode.OFF,
+                    palette = palette,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        SoftHapticFeedback.perform(view, SoftHapticKind.CHAR_TAP)
+                        AppPrefs.cycleSoftPortraitOneHandedMode()
+                    }
+                )
             }
         }
     }

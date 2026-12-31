@@ -937,7 +937,6 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
             _uiState.update { it.copy(hasActiveSoftSelection = true) }
         }
     }
-
     fun handleSoftEditAction(action: SoftEditAction, selecting: Boolean) : Unit = service.run {
         val ic = currentInputConnection ?: return
         val curState = _uiState.value
@@ -963,7 +962,7 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
                     }
                     if (clipTxt.isNotEmpty()) commitDirectText(clipTxt, applySmartRules = false)
                 }
-                else -> Unit
+                else -> ImeSoftTextTransformHelper.handleTransformEditAction(action, null, this, inlineDraft = d, onInlineDraftUpdate = { nd -> _uiState.update { st -> st.copy(inlineLexiconDraft = nd) } })
             }
             return
         }
@@ -1065,6 +1064,7 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
                 _uiState.update { it.copy(hasActiveSoftSelection = false) }
                 return
             }
+            SoftEditAction.TOGGLE_SCRIPT, SoftEditAction.CYCLE_CASE -> { editSelectionAnchor = -1; val r = ImeSoftTextTransformHelper.handleTransformEditAction(action, ic, this, onRememberUndo = ::rememberSoftUndo); if (r.applied) _uiState.update { it.copy(hasActiveSoftSelection = r.reselected) }; return }
             else -> Unit
         }
 

@@ -90,7 +90,7 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 enum class SoftEditAction {
-    UP, DOWN, LEFT, RIGHT, HOME, END, SELECT_ALL, COPY, CUT, PASTE, UNDO, DELETE, DELETE_SELECTION_ONLY, CLEAR_SELECTION
+    UP, DOWN, LEFT, RIGHT, HOME, END, SELECT_ALL, COPY, CUT, PASTE, UNDO, DELETE, DELETE_SELECTION_ONLY, CLEAR_SELECTION, TOGGLE_SCRIPT, CYCLE_CASE
 }
 
 enum class CandidateStripMode {

@@ -405,6 +405,7 @@ object SyncSettingsSanitizer {
         "portraitSoftProfile",
         "softFloatingWidthLevel",
         "softFloatingOpacityPercent",
+        "softPortraitOneHandedMode",
         "softToolbarOrder",
         "softToolbarHidden",
         "softToolbarAlign",
