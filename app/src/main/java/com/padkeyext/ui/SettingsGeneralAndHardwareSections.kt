@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.padkeyext.data.db.AppDatabase
+import com.padkeyext.data.pinyin.ClipboardTransientLexicon
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.CandidatePositionMode
 import com.padkeyext.data.prefs.HwSoftKeyboardPolicy
@@ -99,6 +100,12 @@ fun SettingsClipboardAndFormattingSection(
                     subtitle = "密码框、验证码与敏感字段不计入剪贴板历史",
                     checked = settings.ignoreSensitiveClips,
                     onCheckedChange = { AppPrefs.setIgnoreSensitiveClips(it) }
+                )
+                SettingSwitchRow(
+                    title = "剪贴板瞬时借词",
+                    subtitle = "从近期非敏感剪贴板中临时借词，纯内存暂存 30 分钟不落盘，刚复制的生僻店名/人名盲打拼音秒出",
+                    checked = settings.enableClipboardTransientLexicon,
+                    onCheckedChange = { AppPrefs.setEnableClipboardTransientLexicon(it) }
                 )
                 SettingSwitchRow(
                     title = "手机剪贴板默认展开选中条目全文",
@@ -181,6 +188,7 @@ fun SettingsClipboardAndFormattingSection(
             confirmButton = {
                 TextButton(onClick = {
                     showClearClipboardDialog = false
+                    ClipboardTransientLexicon.clear()
                     scope.launch {
                         withContext(Dispatchers.IO) {
                             database.clipDao().clearNonPinned()

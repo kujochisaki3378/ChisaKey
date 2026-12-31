@@ -1,5 +1,6 @@
 package com.padkeyext.data.prefs
 
+import com.padkeyext.data.pinyin.ClipboardTransientLexicon
 import com.padkeyext.data.symbol.SymbolGroupKey
 import com.padkeyext.data.symbol.SymbolRepository
 
@@ -7,6 +8,7 @@ interface AppPrefsSymbolOps {
     fun setClipboardHotkey(hotkey: TriggerHotkey)
     fun setSymbolHotkey(hotkey: TriggerHotkey)
     fun setIgnoreSensitiveClips(enabled: Boolean)
+    fun setEnableClipboardTransientLexicon(enabled: Boolean)
     fun toggleIgnoredPackage(packageName: String)
     fun addIgnoredPackage(packageName: String)
     fun setSymbolCategoryOrder(order: List<Int>)
@@ -53,6 +55,14 @@ internal class AppPrefsSymbolOpsImpl : AppPrefsSymbolOps {
         { putBoolean(KEY_IGNORE_SENSITIVE, enabled) },
         { it.copy(ignoreSensitiveClips = enabled) }
     )
+
+    override fun setEnableClipboardTransientLexicon(enabled: Boolean) {
+        store.persistAndUpdate(
+            { putBoolean(KEY_ENABLE_CLIPBOARD_TRANSIENT_LEXICON, enabled) },
+            { it.copy(enableClipboardTransientLexicon = enabled) }
+        )
+        if (!enabled) ClipboardTransientLexicon.clear()
+    }
 
     override fun toggleIgnoredPackage(packageName: String) {
         val pkg = packageName.trim()

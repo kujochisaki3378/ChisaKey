@@ -65,6 +65,7 @@ internal object AppPrefsStorage {
                 TriggerHotkey.ALT_S
             ),
             ignoreSensitiveClips = sp.getBoolean(KEY_IGNORE_SENSITIVE, true),
+            enableClipboardTransientLexicon = sp.getBoolean(KEY_ENABLE_CLIPBOARD_TRANSIENT_LEXICON, true),
             ignoredPackages = sp.getStringSet(KEY_IGNORED_PACKAGES, AppPrefs.DEFAULT_IGNORED_PACKAGES)?.toSet()
                 ?: AppPrefs.DEFAULT_IGNORED_PACKAGES,
             enableSymbolLongPress = sp.getBoolean(KEY_SYMBOL_LONG_PRESS, true),

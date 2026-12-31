@@ -1,6 +1,7 @@
 package com.padkeyext.data.prefs
 
 import android.content.SharedPreferences
+import com.padkeyext.data.pinyin.ClipboardTransientLexicon
 import com.padkeyext.data.pinyin.ShuangpinScheme
 import com.padkeyext.data.input.DynamicKeyHitModel
 import org.json.JSONArray
@@ -65,6 +66,7 @@ internal object AppPrefsSerialization {
         }
         if (selection.includeInputPrefs) {
             put("ignoreSensitiveClips", s.ignoreSensitiveClips)
+            put("enableClipboardTransientLexicon", s.enableClipboardTransientLexicon)
             put("ignoredPackages", JSONArray(s.ignoredPackages.toList()))
             put("chinesePunctuation", s.chinesePunctuation)
             put("fuzzyRetroflex", s.fuzzyRetroflex)
@@ -204,6 +206,7 @@ internal object AppPrefsSerialization {
             clipboardHotkey = TriggerHotkey.fromId(obj.optString("clipboardHotkey", cur.clipboardHotkey.id), cur.clipboardHotkey),
             symbolHotkey = TriggerHotkey.fromId(obj.optString("symbolHotkey", cur.symbolHotkey.id), cur.symbolHotkey),
             ignoreSensitiveClips = obj.optBoolean("ignoreSensitiveClips", cur.ignoreSensitiveClips),
+            enableClipboardTransientLexicon = obj.optBoolean("enableClipboardTransientLexicon", cur.enableClipboardTransientLexicon),
             ignoredPackages = pkgs,
             enableSymbolLongPress = obj.optBoolean("enableSymbolLongPress", cur.enableSymbolLongPress),
             enableLetterLongPress = obj.optBoolean("enableLetterLongPress", cur.enableLetterLongPress),
@@ -414,6 +417,7 @@ internal object AppPrefsSerialization {
             putString(KEY_CLIPBOARD_HOTKEY, updated.clipboardHotkey.id)
             putString(KEY_SYMBOL_HOTKEY, updated.symbolHotkey.id)
             putBoolean(KEY_IGNORE_SENSITIVE, updated.ignoreSensitiveClips)
+            putBoolean(KEY_ENABLE_CLIPBOARD_TRANSIENT_LEXICON, updated.enableClipboardTransientLexicon)
             putStringSet(KEY_IGNORED_PACKAGES, updated.ignoredPackages)
             putBoolean(KEY_SYMBOL_LONG_PRESS, updated.enableSymbolLongPress)
             putBoolean(KEY_LETTER_LONG_PRESS, updated.enableLetterLongPress)
@@ -560,6 +564,9 @@ internal object AppPrefsSerialization {
             putBoolean(KEY_ENABLE_INLINE_COMPOSING, updated.enableInlineComposing)
             putBoolean(KEY_ENABLE_TRADITIONAL_CHINESE, updated.enableTraditionalChinese)
             apply()
+        }
+        if (!updated.enableClipboardTransientLexicon) {
+            ClipboardTransientLexicon.clear()
         }
         return updated
     }

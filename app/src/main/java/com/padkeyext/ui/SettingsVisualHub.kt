@@ -122,7 +122,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsQuickSearchEntry> = listOf(
     SettingsQuickSearchEntry("符号面板微触控（松手即上屏 / 同侧 / 靠左 / 侧栏宽度）", "符号 面板 微触控 松手 上屏 同侧 靠左 侧栏 宽度 触控 weichukong", "symbols"),
     SettingsQuickSearchEntry("颜文字 (vy) / Emoji (vb) / 直出符号 (vf) / 自定义分组（本体 · 名称 · 触发词 · 二级分组）", "颜文字 emoji 表情 符号库 自定义 v模式 分组 二级分组 快捷语 yanwenzi biaoqing fuhaoku erjifenzu", "symbols"),
     // ── 剪贴板与排版 ──
-    SettingsQuickSearchEntry("顶栏快捷粘贴 / 验证码胶囊 & 自动忽略敏感剪贴板 & 手机剪贴板默认展开", "粘贴 胶囊 验证码 隐私 敏感 剪贴板 忽略 手机 展开 zhantie jiandban yinsi", "clipboard"),
+    SettingsQuickSearchEntry("顶栏快捷粘贴 / 验证码胶囊 & 自动忽略敏感剪贴板 & 手机剪贴板默认展开 & 剪贴板瞬时借词", "粘贴 胶囊 验证码 隐私 敏感 剪贴板 忽略 手机 展开 zhantie jiandban yinsi 借词 瞬时 生僻 店名 人名 jieci shunshi", "clipboard"),
     SettingsQuickSearchEntry("一键清空非置顶剪贴板历史", "清空 剪贴板 历史 置顶 qingkong jiandban lishi", "clipboard"),
     SettingsQuickSearchEntry("智能标点与排版（全角 / 智能半角 / 成对括号 / 中英空格 / 数学运算符空格）", "标点 全角 半角 智能 括号 成对 中英 空格 数学 运算符 biaodian quanjuo", "clipboard"),
     // ── 外接键盘 ──

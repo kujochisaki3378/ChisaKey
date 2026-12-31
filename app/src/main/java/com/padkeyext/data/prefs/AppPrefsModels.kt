@@ -278,6 +278,7 @@ data class PadKeySettings(
     val enableSplitSpaceSelect: Boolean = false,     // Scheme D
     val splitSpaceSelectOnRight: Boolean = false,    // false: left space selects; true: right space selects
     val enableTopBarClipboardSuggestion: Boolean = true,
+    val enableClipboardTransientLexicon: Boolean = true,
     val letterLongPressMap: Map<Char, String> = AppPrefs.DEFAULT_LETTER_LONG_PRESS_MAP,
     override val kbThemeId: String = "system",
     override val kbThemeBgColor: Int = 0xFF14161B.toInt(),

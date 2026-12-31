@@ -262,7 +262,7 @@ object PinyinEngine {
         settings: PadKeySettings = AppPrefs.settings.value,
         now: Long = System.currentTimeMillis(),
         contextBeforeCursor: CharSequence? = null,
-        isLandscape: Boolean = false
+        isLandscape: Boolean = false, isNoLearningField: Boolean = false
     ): PinyinQueryResult {
         if (rawInput.isEmpty()) {
             return PinyinQueryResult(emptyList(), ComposingDisplayInfo(""), "")
@@ -308,7 +308,7 @@ object PinyinEngine {
             val spSettings = settings.copy(shuangpinScheme = ShuangpinScheme.OFF)
             val baseCands = queryCandidatesInternal(
                 sp.fullPinyin, spClean, listOf(spClean to 0.0), spSettings, now,
-                contextWord, secondaryContextWord
+                contextWord, secondaryContextWord, isNoLearningField = isNoLearningField
             )
             val fullSylCount = sp.fullPinyin.split('\'').count { it.isNotEmpty() }
             val mappedCands = baseCands.map { cand ->
@@ -364,7 +364,7 @@ object PinyinEngine {
         // bestCloudQuery historically segmented the apostrophe-free `clean` form; only reuse when identical.
         val cleanSeg = if (normRaw == clean) rawSeg else PinyinSegmenter.segment(clean)
         val candidates = queryCandidatesInternal(
-            normRaw, clean, typoVariants, settings, now, contextWord, secondaryContextWord, rawSeg, rawInvalid
+            normRaw, clean, typoVariants, settings, now, contextWord, secondaryContextWord, rawSeg, rawInvalid, isNoLearningField = isNoLearningField
         )
         val displayInfo = PinyinDisplayFormatter.formatComposingDisplayInternal(
             normRaw, clean, typoVariants, rawSeg, rawInvalid
@@ -378,12 +378,12 @@ object PinyinEngine {
         symbolUsage: Map<String, SymbolUsageEntity>,
         settings: PadKeySettings = AppPrefs.settings.value,
         now: Long = System.currentTimeMillis(),
-        contextBeforeCursor: CharSequence? = null
+        contextBeforeCursor: CharSequence? = null, isNoLearningField: Boolean = false
     ): List<ImeCandidate> {
         if (rawInput.isEmpty()) return emptyList()
         val isShuangpin = settings.shuangpinScheme != ShuangpinScheme.OFF
         if (isShuangpin) {
-            return queryAll(rawInput, symbolUsage, settings, now, contextBeforeCursor).candidates
+            return queryAll(rawInput, symbolUsage, settings, now, contextBeforeCursor, isNoLearningField = isNoLearningField).candidates
         }
         if (rawInput.startsWith("v", ignoreCase = true)) {
             return VModeEngine.query(rawInput, symbolUsage, now).candidates
@@ -414,7 +414,7 @@ object PinyinEngine {
             listOf(clean to 0.0)
         }
         return ChineseScriptConverter.convertCandidates(queryCandidatesInternal(
-            normRaw, clean, typoVariants, settings, now, contextWord, secondaryContextWord
+            normRaw, clean, typoVariants, settings, now, contextWord, secondaryContextWord, isNoLearningField = isNoLearningField
         ), settings.enableTraditionalChinese)
     }
 
@@ -458,7 +458,7 @@ object PinyinEngine {
         val contextWord: String,
         val secondaryContextWord: String,
         precomputedRawSeg: List<String>?,
-        precomputedRawInvalid: Int
+        precomputedRawInvalid: Int, val isNoLearningField: Boolean
     ) {
         val scoredFull = ArrayList<PinyinCandidatePruner.ScoredFullCandidate>(32)
         val demotedPersonNames = ArrayList<ImeCandidate>(6)
@@ -536,7 +536,7 @@ object PinyinEngine {
         contextWord: String = "",
         secondaryContextWord: String = "",
         precomputedRawSeg: List<String>? = null,
-        precomputedRawInvalid: Int = -1
+        precomputedRawInvalid: Int = -1, isNoLearningField: Boolean = false
     ): List<ImeCandidate> {
         if (clean.length > 64 || PinyinFuzzyCorrector.hasTripleRepeat(clean)) {
             return queryTripleRepeatFallback(rawInput, clean)
@@ -551,7 +551,7 @@ object PinyinEngine {
             contextWord = contextWord,
             secondaryContextWord = secondaryContextWord,
             precomputedRawSeg = precomputedRawSeg,
-            precomputedRawInvalid = precomputedRawInvalid
+            precomputedRawInvalid = precomputedRawInvalid, isNoLearningField = isNoLearningField
         )
 
         // 0-1. Custom person names, user words & custom prefix matches
@@ -1208,7 +1208,7 @@ object PinyinEngine {
             rawInvalid = q.rawInvalid,
             settings = q.settings,
             out = q.out,
-            seen = q.seen
+            seen = q.seen, now = q.now, isNoLearningField = q.isNoLearningField
         )
 
         // Filtered person names from exact/prefix lookups are heavily demoted to the tail (never top-3,

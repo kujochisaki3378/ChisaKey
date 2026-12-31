@@ -155,7 +155,7 @@ internal object ImeSessionHelpers {
                         settings = settings,
                         now = request.nowMs,
                         contextBeforeCursor = ctxBefore,
-                        isLandscape = request.isLandscape
+                        isLandscape = request.isLandscape, isNoLearningField = request.isNoLearningField
                     )
                     candidates = mergeMixedCnEnCandidates(raw, res.candidates, settings.enableMixedCnEnInput)
                     displayText = res.displayInfo.displayText

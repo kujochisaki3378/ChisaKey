@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import com.padkeyext.data.pinyin.ClipboardTransientLexicon
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.PadKeySettings
 import com.padkeyext.data.symbol.SymbolRepository
@@ -111,6 +112,7 @@ object ClipboardRepository {
     /** Invalidates short-term save dedupe when a clip is deleted so immediate re-copy works. */
     fun invalidateRecentSavedText(text: String) {
         if (text.isBlank()) return
+        ClipboardTransientLexicon.removeSource(text)
         synchronized(stateLock) {
             if (lastSavedClip?.matches(text) == true) {
                 lastSavedClip = null
@@ -120,6 +122,7 @@ object ClipboardRepository {
 
     fun invalidateRecentSavedTexts(texts: Collection<String>) {
         if (texts.isEmpty()) return
+        ClipboardTransientLexicon.removeSources(texts)
         synchronized(stateLock) {
             val current = lastSavedClip ?: return
             if (texts.any { current.matches(it) }) {
@@ -133,6 +136,7 @@ object ClipboardRepository {
             lastInternalWrite = null
             lastSavedClip = null
         }
+        ClipboardTransientLexicon.clear()
     }
 
     private fun isRecentDuplicateSave(text: String, nowMs: Long): Boolean {
@@ -242,6 +246,9 @@ object ClipboardRepository {
                 if (lastInternalWrite?.matches(text) == false) {
                     lastInternalWrite = null
                 }
+            }
+            if (AppPrefs.settings.value.enableClipboardTransientLexicon) {
+                ClipboardTransientLexicon.ingestClipboardText(text, now)
             }
             true
         }

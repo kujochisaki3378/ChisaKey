@@ -80,7 +80,9 @@ internal object PinyinExtraRecall {
         rawInvalid: Int,
         settings: PadKeySettings,
         out: MutableList<ImeCandidate>,
-        seen: MutableSet<String>
+        seen: MutableSet<String>,
+        now: Long = System.currentTimeMillis(),
+        isNoLearningField: Boolean = false
     ) {
         fun addUnique(candidate: ImeCandidate): Boolean {
             if (out.size >= 160) return false
@@ -89,6 +91,55 @@ internal object PinyinExtraRecall {
                 return true
             }
             return false
+        }
+
+        // 6b. Clipboard transient lexicon: borrow just-copied rare names for a short in-memory window.
+        //     Never recalls inside no-learning (password/incognito) fields and respects the setting switch.
+        if (settings.enableClipboardTransientLexicon && clean.length >= 3 && !isNoLearningField) {
+            val clipHits = ClipboardTransientLexicon.lookup(clean, nowMs = now, limit = 2)
+            if (clipHits.isNotEmpty()) {
+                val isPureAbbr = PinyinSegmenter.segment(clean).all { !PinyinSegmenter.isValidSyllable(it) }
+                var insertIdx = when {
+                    out.isEmpty() -> 0
+                    out[0].isFromUserDict && out[0].consumedLength == rawInput.length -> 1
+                    isPureAbbr -> minOf(1, out.size)
+                    else -> 0
+                }
+                for (term in clipHits) {
+                    // Already in the top two slots: leave the better-ranked candidate untouched.
+                    if (out.size > 0 && out[0].text == term) continue
+                    if (out.size > 1 && out[1].text == term) continue
+                    val existingIdx = out.indexOfFirst { it.text == term }
+                    if (existingIdx >= 2) {
+                        out.removeAt(existingIdx)
+                        out.add(
+                            minOf(insertIdx, out.size),
+                            ImeCandidate(
+                                text = term,
+                                annotation = "剪贴板",
+                                consumedLength = rawInput.length,
+                                isSymbol = false
+                            )
+                        )
+                        insertIdx++
+                    } else if (existingIdx < 0) {
+                        seen.add(term)
+                        out.add(
+                            minOf(insertIdx, out.size),
+                            ImeCandidate(
+                                text = term,
+                                annotation = "剪贴板",
+                                consumedLength = rawInput.length,
+                                isSymbol = false
+                            )
+                        )
+                        insertIdx++
+                    }
+                }
+                if (out.size > 160) {
+                    out.subList(160, out.size).clear()
+                }
+            }
         }
 
         // 7. Bilingual bonus: valid English word typed in Chinese mode as secondary candidate
