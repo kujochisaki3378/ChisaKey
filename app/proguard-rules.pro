@@ -27,3 +27,11 @@
 
 # Keep clean stack traces with source file and line numbers for crash diagnosis
 -keepattributes SourceFile,LineNumberTable
+
+# OkHttp / Okio (used by WebDAV cloud sync)
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn javax.annotation.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
