@@ -160,4 +160,55 @@ class CloudSyncManagerTest {
         assertTrue(summary.contains("删除词 1"))
         assertTrue(summary.contains("符号 2"))
     }
+
+    @Test
+    fun settingsTimestampUsesInitialSentinelOneAndOnlyBumpsOnRealLocalChange() {
+        val t1000 = 1_700_000_000_000L
+        val t1005 = t1000 + 5 * 60_000L
+        val t1010 = t1000 + 10 * 60_000L
+
+        // Brand-new device (never synced: prevHash == null && prevTs == 0L) -> returns 1L (NOT nowMs)
+        assertEquals(
+            1L,
+            CloudSyncManager.computeSettingsTimestamp(
+                prevHash = null,
+                prevTs = 0L,
+                currentHash = "hash-default",
+                nowMs = t1005
+            )
+        )
+
+        // Repeated sync with unchanged hash after initial baseline -> keeps 1L (still does not bump)
+        assertEquals(
+            1L,
+            CloudSyncManager.computeSettingsTimestamp(
+                prevHash = "hash-default",
+                prevTs = 1L,
+                currentHash = "hash-default",
+                nowMs = t1005 + 10_000L
+            )
+        )
+
+        // After pulling Device A's settings (ts = 10:00) and saving post-apply hash -> keeps 10:00
+        assertEquals(
+            t1000,
+            CloudSyncManager.computeSettingsTimestamp(
+                prevHash = "hash-from-device-a",
+                prevTs = t1000,
+                currentHash = "hash-from-device-a",
+                nowMs = t1005 + 60_000L
+            )
+        )
+
+        // Device B actively modifies local settings at 10:10 (prevHash != null && hash changed) -> bumps to 10:10
+        assertEquals(
+            t1010,
+            CloudSyncManager.computeSettingsTimestamp(
+                prevHash = "hash-from-device-a",
+                prevTs = t1000,
+                currentHash = "hash-modified-by-b",
+                nowMs = t1010
+            )
+        )
+    }
 }

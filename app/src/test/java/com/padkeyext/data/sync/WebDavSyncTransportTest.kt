@@ -397,7 +397,10 @@ class WebDavSyncTransportTest {
             val jgyRes = jgyTransport.testConnection()
             assertTrue(jgyRes.isFailure)
             val jgyMsg = jgyRes.exceptionOrNull()?.message.orEmpty()
-            assertTrue("Expected Jianguoyun app-password guidance, got: $jgyMsg", jgyMsg.contains("坚果云") && jgyMsg.contains("应用密码"))
+            assertTrue(
+                "Expected Jianguoyun client app-password guidance, got: $jgyMsg",
+                jgyMsg.contains("坚果云客户端") && jgyMsg.contains("设置 → 第三方应用管理") && jgyMsg.contains("应用密码")
+            )
             assertFalse("Error message must never leak password", jgyMsg.contains(secretPass))
             assertFalse("Error message must never leak Authorization header", jgyMsg.contains("Basic "))
 

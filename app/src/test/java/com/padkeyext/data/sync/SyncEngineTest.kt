@@ -577,4 +577,91 @@ class SyncEngineTest {
         assertEquals(6_000L, outcome.mergedState.userBigrams.first().lastUsedAt)
         assertEquals(890L, outcome.mergedState.userBigrams.last().lastUsedAt)
     }
+
+    @Test
+    fun newDeviceJoiningLaterPullsExistingDeviceSettingsWithoutOverwritingAndCanLaterPushEdits() = runBlocking {
+        val transport = InMemorySyncTransport()
+        val scope = SyncScopeSelection(
+            includeCustomWords = true,
+            includeSymbolsAndKaomoji = true,
+            includeLearningHabits = true,
+            includeGeneralSettings = true,
+            includeSameFormFactorLayout = true
+        )
+
+        val t1000 = 1_700_000_000_000L
+        val t1005 = t1000 + 5 * 60_000L
+        val t1006 = t1000 + 6 * 60_000L
+        val t1010 = t1000 + 10 * 60_000L
+        val t1011 = t1000 + 11 * 60_000L
+
+        val cfgA = SyncConfig("phone-a", "Device A", SyncDeviceFormFactor.PHONE, scope = scope)
+        val cfgB = SyncConfig("phone-b", "Device B", SyncDeviceFormFactor.PHONE, scope = scope)
+
+        // 10:00 Device A (first device seeding cloud) starts with sentinel initial timestamp 1L
+        var stateA = SyncLocalState(
+            generalSettings = mapOf("kbThemeId" to "ocean", "fuzzyRetroflex" to true),
+            generalSettingsUpdatedAt = 1L,
+            layoutSettings = mapOf("chineseKeyLayout" to "t9_9", "portraitHeightLevel" to 2L),
+            layoutSettingsUpdatedAt = 1L
+        )
+        val resA1 = SyncCoordinator.syncOnce(transport, { stateA }, { stateA = it }, cfgA, nowMs = t1000)
+        assertTrue(resA1.success)
+        assertFalse(resA1.generalSettingsApplied)
+        assertFalse(resA1.layoutApplied)
+        assertTrue(resA1.layoutUploaded)
+        // Seed promotion: Device A's timestamps must be promoted from 1L to t1000 locally and in cloud
+        assertEquals(t1000, stateA.generalSettingsUpdatedAt)
+        assertEquals(t1000, stateA.layoutSettingsUpdatedAt)
+
+        // 10:05 Brand-new Device B joins with default settings (sentinel timestamp 1L, NOT t1005)
+        var stateB = SyncLocalState(
+            generalSettings = mapOf("kbThemeId" to "default", "fuzzyRetroflex" to false),
+            generalSettingsUpdatedAt = 1L,
+            layoutSettings = mapOf("chineseKeyLayout" to "qwerty_26", "portraitHeightLevel" to 0L),
+            layoutSettingsUpdatedAt = 1L
+        )
+        val resB1 = SyncCoordinator.syncOnce(transport, { stateB }, { stateB = it }, cfgB, nowMs = t1005)
+        assertTrue(resB1.success)
+        assertTrue("Brand-new Device B must pull Device A's general settings", resB1.generalSettingsApplied)
+        assertTrue("Brand-new Device B must pull Device A's same-form-factor layout", resB1.layoutApplied)
+        assertEquals("ocean", stateB.generalSettings["kbThemeId"])
+        assertEquals(true, stateB.generalSettings["fuzzyRetroflex"])
+        assertEquals("t9_9", stateB.layoutSettings["chineseKeyLayout"])
+        assertEquals(2L, stateB.layoutSettings["portraitHeightLevel"])
+        assertEquals(t1000, stateB.generalSettingsUpdatedAt)
+        assertEquals(t1000, stateB.layoutSettingsUpdatedAt)
+
+        // 10:06 Device A syncs again -> Device B must NEVER have overwritten Device A
+        val resA2 = SyncCoordinator.syncOnce(transport, { stateA }, { stateA = it }, cfgA, nowMs = t1006)
+        assertTrue(resA2.success)
+        assertFalse(resA2.generalSettingsApplied)
+        assertFalse(resA2.layoutApplied)
+        assertEquals("ocean", stateA.generalSettings["kbThemeId"])
+        assertEquals("t9_9", stateA.layoutSettings["chineseKeyLayout"])
+
+        // 10:10 Device B intentionally edits its settings (timestamp bumps to t1010) and syncs
+        stateB = stateB.copy(
+            generalSettings = mapOf("kbThemeId" to "sakura", "fuzzyRetroflex" to false),
+            generalSettingsUpdatedAt = t1010,
+            layoutSettings = mapOf("chineseKeyLayout" to "compact_14", "portraitHeightLevel" to 3L),
+            layoutSettingsUpdatedAt = t1010
+        )
+        val resB2 = SyncCoordinator.syncOnce(transport, { stateB }, { stateB = it }, cfgB, nowMs = t1010)
+        assertTrue(resB2.success)
+        assertFalse(resB2.generalSettingsApplied)
+        assertTrue(resB2.layoutUploaded)
+
+        // 10:11 Device A syncs -> cleanly pulls Device B's intentional 10:10 edits
+        val resA3 = SyncCoordinator.syncOnce(transport, { stateA }, { stateA = it }, cfgA, nowMs = t1011)
+        assertTrue(resA3.success)
+        assertTrue(resA3.generalSettingsApplied)
+        assertTrue(resA3.layoutApplied)
+        assertEquals("sakura", stateA.generalSettings["kbThemeId"])
+        assertEquals(false, stateA.generalSettings["fuzzyRetroflex"])
+        assertEquals("compact_14", stateA.layoutSettings["chineseKeyLayout"])
+        assertEquals(3L, stateA.layoutSettings["portraitHeightLevel"])
+        assertEquals(t1010, stateA.generalSettingsUpdatedAt)
+        assertEquals(t1010, stateA.layoutSettingsUpdatedAt)
+    }
 }

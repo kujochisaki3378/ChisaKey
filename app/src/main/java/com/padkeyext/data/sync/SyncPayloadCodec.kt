@@ -245,24 +245,7 @@ object SyncPayloadCodec {
             "hiddenEmojis" to snapshot.hiddenEmojis.sorted(),
             "customSymbols" to serializeCustomSymbols(snapshot.customSymbols),
             "hiddenSymbols" to snapshot.hiddenSymbols.sorted(),
-            "customVGroups" to snapshot.customVGroups.map { g ->
-                linkedMapOf<String, Any?>(
-                    "prefix" to g.prefix.trim().lowercase(),
-                    "title" to g.title,
-                    "allowDirectSuggest" to g.allowDirectSuggest,
-                    "updatedAt" to g.updatedAt,
-                    "items" to g.items.map { it ->
-                        val trigs = it.effectiveTriggers()
-                        linkedMapOf<String, Any?>(
-                            "content" to it.content,
-                            "label" to it.label,
-                            "key" to trigs.firstOrNull().orEmpty(),
-                            "triggers" to trigs,
-                            "subGroup" to it.subGroup
-                        )
-                    }
-                )
-            },
+            "customVGroups" to serializeCustomVGroups(snapshot.customVGroups),
             "hiddenSymbolLww" to snapshot.hiddenSymbolLww.entries.associate { (k, v) ->
                 k to linkedMapOf<String, Any?>(
                     "hidden" to v.hidden,
@@ -391,6 +374,106 @@ object SyncPayloadCodec {
         )
     }
 
+    // ---- Local Rollback Snapshot (Unencrypted GZIP CKSY Envelope) ----
+
+    fun encodeLocalState(state: SyncLocalState): ByteArray {
+        val sanitizedGeneral = SyncSettingsSanitizer.sanitizeGeneralSettings(state.generalSettings)
+        val sanitizedLayout = SyncSettingsSanitizer.sanitizeLayoutSettings(state.layoutSettings)
+        val map = linkedMapOf<String, Any?>(
+            "app" to "ChisaKey",
+            "kind" to "rollback",
+            "schemaVersion" to SyncSharedSnapshot.CURRENT_SCHEMA_VERSION,
+            "customWords" to state.customWords.map { w ->
+                linkedMapOf<String, Any?>(
+                    "code" to SyncKeys.normalizeWordCode(w.code),
+                    "word" to w.word.trim(),
+                    "weight" to w.weight,
+                    "updatedAt" to w.updatedAt
+                )
+            },
+            "learnedWords" to state.learnedWords.map { w ->
+                linkedMapOf<String, Any?>(
+                    "code" to SyncKeys.normalizeWordCode(w.code),
+                    "word" to w.word.trim(),
+                    "weight" to w.weight,
+                    "useCount" to w.useCount,
+                    "lastUsedAt" to w.lastUsedAt
+                )
+            },
+            "userBigrams" to state.userBigrams.map { b ->
+                linkedMapOf<String, Any?>(
+                    "prev" to b.prevWord,
+                    "next" to b.nextWord,
+                    "useCount" to b.useCount,
+                    "lastUsedAt" to b.lastUsedAt
+                )
+            },
+            "symbolUsage" to state.symbolUsage.map { u ->
+                linkedMapOf<String, Any?>(
+                    "symbol" to u.symbol,
+                    "useCount" to u.useCount,
+                    "lastUsedAt" to u.lastUsedAt
+                )
+            },
+            "customNextWordRules" to state.customNextWordRules,
+            "customPersonNames" to state.customPersonNames,
+            "customKaomojis" to serializeCustomSymbols(state.customKaomojis),
+            "hiddenKaomojis" to state.hiddenKaomojis.sorted(),
+            "customEmojis" to serializeCustomSymbols(state.customEmojis),
+            "hiddenEmojis" to state.hiddenEmojis.sorted(),
+            "customSymbols" to serializeCustomSymbols(state.customSymbols),
+            "hiddenSymbols" to state.hiddenSymbols.sorted(),
+            "customVGroups" to serializeCustomVGroups(state.customVGroups),
+            "hiddenSymbolLww" to state.hiddenSymbolLww.entries.associate { (k, v) ->
+                k to linkedMapOf<String, Any?>("hidden" to v.hidden, "updatedAt" to v.updatedAt)
+            },
+            "generalSettings" to sanitizedGeneral,
+            "generalSettingsUpdatedAt" to state.generalSettingsUpdatedAt,
+            "layoutSettings" to sanitizedLayout,
+            "layoutSettingsUpdatedAt" to state.layoutSettingsUpdatedAt,
+            "deletedWords" to state.deletedWords,
+            "deletedSymbols" to state.deletedSymbols
+        )
+        return wrapEnvelope(toJsonString(map), passphrase = null)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun decodeLocalState(bytes: ByteArray): SyncLocalState {
+        val raw = unwrapEnvelope(bytes, passphrase = null).removePrefix("\uFEFF").trim()
+        val obj = SimpleJson.parseObject(raw)
+            ?: throw SyncCodecException(SyncErrorCode.CORRUPT_PAYLOAD, "本地回滚快照 JSON 解析失败")
+        val kind = (obj["kind"] as? String).orEmpty()
+        if (kind.isNotEmpty() && kind != "rollback") {
+            throw SyncCodecException(SyncErrorCode.CORRUPT_PAYLOAD, "快照类型不匹配（期望 rollback，实际 $kind）")
+        }
+        return SyncLocalState(
+            customWords = parseCustomWords(obj["customWords"] as? List<*>, 0L),
+            learnedWords = parseLearnedWords(obj["learnedWords"] as? List<*>),
+            userBigrams = parseUserBigrams(obj["userBigrams"] as? List<*>),
+            symbolUsage = parseSymbolUsage(obj["symbolUsage"] as? List<*>),
+            customNextWordRules = parseNextWordRules(obj["customNextWordRules"] as? Map<String, Any?>),
+            customPersonNames = parseStringList(obj["customPersonNames"] as? List<*>, maxLen = 48, limit = 120),
+            customKaomojis = parseCustomSymbols(obj["customKaomojis"] as? List<*>, 0L),
+            hiddenKaomojis = parseStringSet(obj["hiddenKaomojis"] as? List<*>),
+            customEmojis = parseCustomSymbols(obj["customEmojis"] as? List<*>, 0L),
+            hiddenEmojis = parseStringSet(obj["hiddenEmojis"] as? List<*>),
+            customSymbols = parseCustomSymbols(obj["customSymbols"] as? List<*>, 0L),
+            hiddenSymbols = parseStringSet(obj["hiddenSymbols"] as? List<*>),
+            customVGroups = parseCustomVGroups(obj["customVGroups"] as? List<*>, 0L),
+            hiddenSymbolLww = parseHiddenSymbolLww(obj["hiddenSymbolLww"] as? Map<String, Any?>),
+            generalSettings = SyncSettingsSanitizer.sanitizeGeneralSettings(
+                (obj["generalSettings"] as? Map<String, Any?>).orEmpty()
+            ),
+            generalSettingsUpdatedAt = ((obj["generalSettingsUpdatedAt"] as? Number)?.toLong() ?: 0L).coerceAtLeast(0L),
+            layoutSettings = SyncSettingsSanitizer.sanitizeLayoutSettings(
+                (obj["layoutSettings"] as? Map<String, Any?>).orEmpty()
+            ),
+            layoutSettingsUpdatedAt = ((obj["layoutSettingsUpdatedAt"] as? Number)?.toLong() ?: 0L).coerceAtLeast(0L),
+            deletedWords = parseLongMap(obj["deletedWords"] as? Map<String, Any?>),
+            deletedSymbols = parseLongMap(obj["deletedSymbols"] as? Map<String, Any?>)
+        )
+    }
+
     // ---- Pure-Kotlin JSON Writer ----
 
     fun toJsonString(value: Any?): String {
@@ -459,6 +542,26 @@ object SyncPayloadCodec {
                 "triggers" to item.triggers,
                 "subGroup" to item.subGroup,
                 "updatedAt" to item.updatedAt
+            )
+        }
+
+    private fun serializeCustomVGroups(list: List<SyncCustomVGroup>): List<Map<String, Any?>> =
+        list.map { g ->
+            linkedMapOf<String, Any?>(
+                "prefix" to g.prefix.trim().lowercase(),
+                "title" to g.title,
+                "allowDirectSuggest" to g.allowDirectSuggest,
+                "updatedAt" to g.updatedAt,
+                "items" to g.items.map { item ->
+                    val trigs = item.effectiveTriggers()
+                    linkedMapOf<String, Any?>(
+                        "content" to item.content,
+                        "label" to item.label,
+                        "key" to trigs.firstOrNull().orEmpty(),
+                        "triggers" to trigs,
+                        "subGroup" to item.subGroup
+                    )
+                }
             )
         }
 

@@ -6,20 +6,8 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import com.padkeyext.data.db.AppDatabase
-import com.padkeyext.data.db.SymbolUsageEntity
-import com.padkeyext.data.db.UserBigramEntity
-import com.padkeyext.data.db.UserWordEntity
-import com.padkeyext.data.english.EnglishEngine
-import com.padkeyext.data.pinyin.PinyinBigramIndex
-import com.padkeyext.data.pinyin.PinyinEngine
-import com.padkeyext.data.pinyin.PinyinLexiconEpoch
 import com.padkeyext.data.prefs.AppPrefs
-import com.padkeyext.data.prefs.BackupExportSelection
-import com.padkeyext.data.prefs.LearnedWordRecord
 import com.padkeyext.data.prefs.SimpleJson
-import com.padkeyext.data.prefs.SymbolUsageRecord
-import com.padkeyext.data.prefs.UserBigramRecord
-import com.padkeyext.data.symbol.CustomLexiconStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,7 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
+import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -66,7 +54,8 @@ data class CloudSyncUiState(
     val lastSyncedAtMs: Long = 0L,
     val lastResultSuccess: Boolean? = null,
     val lastResultSummary: String = "",
-    val knownDevices: List<SyncManifestDevice> = emptyList()
+    val knownDevices: List<SyncManifestDevice> = emptyList(),
+    val rollbackSnapshots: List<SyncRollbackEntry> = emptyList()
 ) {
     companion object {
         const val DEFAULT_REMOTE_DIR = "ChisaKeySync"
@@ -129,7 +118,12 @@ object CloudSyncManager {
         val appCtx = context.applicationContext
         val meta = metaPrefs(appCtx)
         val creds = SyncCredentialStore.create(appCtx)
-        val state = readUiStateFromPrefs(appCtx, meta, creds, status = _uiState.value.status)
+        val snapshots = SyncRollbackStore.listSnapshots(rollbackDir(appCtx))
+        val state = readUiStateFromPrefs(
+            appCtx, meta, creds,
+            status = _uiState.value.status,
+            rollbackSnapshots = snapshots
+        )
         _uiState.value = state
         return state
     }
@@ -333,6 +327,7 @@ object CloudSyncManager {
 
             var baselineGeneralUpdatedAt = 0L
             var baselineLayoutUpdatedAt = 0L
+            var latestMergeOutcome: SyncMergeOutcome? = null
 
             val result = SyncCoordinator.syncOnce(
                 transport = transport,
@@ -348,13 +343,26 @@ object CloudSyncManager {
                         database = database,
                         meta = meta,
                         merged = merged,
+                        outcome = latestMergeOutcome,
                         scope = cur.scope,
                         prevGeneralUpdatedAt = baselineGeneralUpdatedAt,
                         prevLayoutUpdatedAt = baselineLayoutUpdatedAt
                     )
                 },
                 config = syncConfig,
-                nowMs = nowMs
+                nowMs = nowMs,
+                onBeforeApply = { localBeforeSync, mergeOutcome ->
+                    latestMergeOutcome = mergeOutcome
+                    if (SyncRollbackStore.hasSubstantialChanges(mergeOutcome)) {
+                        SyncRollbackStore.saveSnapshot(
+                            dir = rollbackDir(appCtx),
+                            localState = localBeforeSync,
+                            reason = SyncRollbackStore.REASON_BEFORE_SYNC,
+                            changeSummary = SyncRollbackStore.formatChangeSummary(mergeOutcome),
+                            nowMs = nowMs
+                        )
+                    }
+                }
             )
 
             val updatedDevices = if (result.success) {
@@ -368,9 +376,106 @@ object CloudSyncManager {
             result
         } finally {
             if (_uiState.value.status == CloudSyncStatus.SYNCING) {
-                _uiState.value = readUiStateFromPrefs(appCtx, meta, creds, status = CloudSyncStatus.IDLE)
+                _uiState.value = readUiStateFromPrefs(
+                    appCtx, meta, creds,
+                    status = CloudSyncStatus.IDLE,
+                    rollbackSnapshots = SyncRollbackStore.listSnapshots(rollbackDir(appCtx))
+                )
             }
             syncMutex.unlock()
+        }
+    }
+
+    /**
+     * One-click local rollback to a previously saved snapshot.
+     * Guards concurrency with [syncMutex], backs up current local state before restoring,
+     * refreshes timestamps & clears tombstones for restored entries so the next cloud sync
+     * does not immediately overwrite the rollback, and refreshes in-memory lexicon caches.
+     */
+    suspend fun rollbackToSnapshot(
+        context: Context,
+        database: AppDatabase,
+        snapshotId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!syncMutex.tryLock()) {
+            return@withContext Result.failure(IllegalStateException("云同步或回滚正在进行中，请稍候"))
+        }
+        val appCtx = context.applicationContext
+        val meta = metaPrefs(appCtx)
+        val creds = SyncCredentialStore.create(appCtx)
+        val dir = rollbackDir(appCtx)
+        try {
+            _uiState.value = readUiStateFromPrefs(appCtx, meta, creds, status = CloudSyncStatus.SYNCING)
+            val nowMs = System.currentTimeMillis()
+            val target = SyncRollbackStore.loadSnapshot(dir, snapshotId)
+                ?: return@withContext Result.failure(IllegalStateException("未找到该本地快照或快照文件已损坏"))
+
+            val currentLocal = buildLocalSyncState(appCtx, database, meta, nowMs)
+            SyncRollbackStore.saveSnapshot(
+                dir = dir,
+                localState = currentLocal,
+                reason = SyncRollbackStore.REASON_BEFORE_ROLLBACK,
+                changeSummary = "恢复历史版本前自动保留当前状态",
+                nowMs = nowMs
+            )
+
+            val restored = SyncRollbackStore.prepareStateForRollback(
+                target = target,
+                currentState = currentLocal,
+                nowMs = nowMs
+            )
+            val fullScope = SyncScopeSelection(true, true, true, true, true)
+            SyncLocalStorageBridge.writeWordsAndSymbols(appCtx, database, restored, fullScope, exactRollbackReplace = true)
+            if (restored.generalSettings.isNotEmpty()) {
+                applyAndPersistSettingsHash(
+                    meta, KEY_GENERAL_HASH, KEY_GENERAL_UPDATED_AT,
+                    restored.generalSettings, restored.generalSettingsUpdatedAt,
+                    SyncLocalStorageBridge::exportSanitizedGeneralSettings
+                )
+            }
+            if (restored.layoutSettings.isNotEmpty()) {
+                applyAndPersistSettingsHash(
+                    meta, KEY_LAYOUT_HASH, KEY_LAYOUT_UPDATED_AT,
+                    restored.layoutSettings, restored.layoutSettingsUpdatedAt,
+                    SyncLocalStorageBridge::exportSanitizedLayoutSettings
+                )
+            }
+            persistTombstones(meta, restored.deletedWords, restored.deletedSymbols)
+            SyncLocalStorageBridge.refreshLexiconCaches(database)
+
+            val summary = "已恢复本地快照（恢复前已自动备份当前状态，可点击「立即同步」同步至其他设备）"
+            meta.edit().putBoolean(KEY_LAST_RESULT_OK, true).putString(KEY_LAST_RESULT_SUMMARY, summary).apply()
+            _uiState.value = readUiStateFromPrefs(appCtx, meta, creds, CloudSyncStatus.IDLE, SyncRollbackStore.listSnapshots(dir))
+            Result.success(Unit)
+        } catch (e: Exception) {
+            val msg = "恢复本地快照失败：${e.message ?: e.javaClass.simpleName}"
+            meta.edit().putBoolean(KEY_LAST_RESULT_OK, false).putString(KEY_LAST_RESULT_SUMMARY, msg).apply()
+            _uiState.value = readUiStateFromPrefs(appCtx, meta, creds, CloudSyncStatus.IDLE, SyncRollbackStore.listSnapshots(dir))
+            Result.failure(e)
+        } finally {
+            if (_uiState.value.status == CloudSyncStatus.SYNCING) {
+                _uiState.value = readUiStateFromPrefs(appCtx, meta, creds, CloudSyncStatus.IDLE, SyncRollbackStore.listSnapshots(dir))
+            }
+            syncMutex.unlock()
+        }
+    }
+
+    suspend fun deleteRollbackSnapshot(
+        context: Context,
+        snapshotId: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            val appCtx = context.applicationContext
+            val dir = rollbackDir(appCtx)
+            val deleted = SyncRollbackStore.deleteSnapshot(dir, snapshotId)
+            val meta = metaPrefs(appCtx)
+            val creds = SyncCredentialStore.create(appCtx)
+            _uiState.value = readUiStateFromPrefs(
+                appCtx, meta, creds,
+                status = _uiState.value.status,
+                rollbackSnapshots = SyncRollbackStore.listSnapshots(dir)
+            )
+            deleted
         }
     }
 
@@ -422,60 +527,26 @@ object CloudSyncManager {
         nowMs: Long
     ): SyncLocalState {
         AppPrefs.init(appCtx)
-        CustomLexiconStore.init(appCtx)
-
-        val allWords = database.userWordDao().getAllWords()
-        val fallbackWordTs = meta.getLong(KEY_LAST_SYNCED_AT, 0L).takeIf { it > 0L } ?: 1L
-        val customWords = allWords.filter { it.isCustom }.map { e ->
-            SyncCustomWord(e.code, e.word, e.weight, e.lastUsedAt.takeIf { it > 0L } ?: fallbackWordTs)
-        }
-        val learnedWords = allWords.filter { !it.isCustom }.map { e ->
-            LearnedWordRecord(e.code, e.word, e.weight, e.useCount, e.lastUsedAt)
-        }
-        val userBigrams = database.userBigramDao().getRecentBigrams().map {
-            UserBigramRecord(it.prevWord, it.nextWord, it.useCount, it.lastUsedAt)
-        }
-        val symbolUsage = database.symbolUsageDao().getAllUsage().map {
-            SymbolUsageRecord(it.symbol, it.useCount, it.lastUsedAt)
-        }
-
-        val symFallbackTs = fallbackWordTs
-        val customKaomojis = CustomLexiconStore.customKaomojis.value.map { SyncCustomSymbol.fromRecord(it, symFallbackTs) }
-        val customEmojis = CustomLexiconStore.customEmojis.value.map { SyncCustomSymbol.fromRecord(it, symFallbackTs) }
-        val customSymbols = CustomLexiconStore.customSymbols.value.map { SyncCustomSymbol.fromRecord(it, symFallbackTs) }
-        val customVGroups = CustomLexiconStore.customVGroups.value.map { SyncCustomVGroup.fromRecord(it, symFallbackTs) }
-
+        val fallbackTs = meta.getLong(KEY_LAST_SYNCED_AT, 0L).takeIf { it > 0L } ?: 1L
         val settings = AppPrefs.settings.value
-        val generalMap = exportSanitizedGeneralSettings(settings)
-        val layoutMap = exportSanitizedLayoutSettings(settings)
-
+        val generalMap = SyncLocalStorageBridge.exportSanitizedGeneralSettings(settings)
+        val layoutMap = SyncLocalStorageBridge.exportSanitizedLayoutSettings(settings)
         val generalUpdatedAt = resolveSettingsTimestamp(meta, KEY_GENERAL_HASH, KEY_GENERAL_UPDATED_AT, generalMap, nowMs)
         val layoutUpdatedAt = resolveSettingsTimestamp(meta, KEY_LAYOUT_HASH, KEY_LAYOUT_UPDATED_AT, layoutMap, nowMs)
         val (deletedWords, deletedSymbols) = synchronized(tombstoneLock) {
             SyncMergeEngine.pruneExpiredTombstones(decodeTombstonesJson(meta.getString(KEY_DELETED_WORDS, null)), nowMs) to
                 SyncMergeEngine.pruneExpiredTombstones(decodeTombstonesJson(meta.getString(KEY_DELETED_SYMBOLS, null)), nowMs)
         }
-
-        return SyncLocalState(
-            customWords = customWords,
-            learnedWords = learnedWords,
-            userBigrams = userBigrams,
-            symbolUsage = symbolUsage,
-            customNextWordRules = settings.customNextWordRules,
-            customPersonNames = settings.customPersonNames,
-            customKaomojis = customKaomojis,
-            hiddenKaomojis = CustomLexiconStore.hiddenKaomojis.value,
-            customEmojis = customEmojis,
-            hiddenEmojis = CustomLexiconStore.hiddenEmojis.value,
-            customSymbols = customSymbols,
-            hiddenSymbols = CustomLexiconStore.hiddenSymbols.value,
-            customVGroups = customVGroups,
-            generalSettings = generalMap,
-            generalSettingsUpdatedAt = generalUpdatedAt,
-            layoutSettings = layoutMap,
-            layoutSettingsUpdatedAt = layoutUpdatedAt,
+        return SyncLocalStorageBridge.readLocalState(
+            appCtx = appCtx,
+            database = database,
+            fallbackTs = fallbackTs,
+            generalUpdatedAt = generalUpdatedAt,
+            layoutUpdatedAt = layoutUpdatedAt,
             deletedWords = deletedWords,
-            deletedSymbols = deletedSymbols
+            deletedSymbols = deletedSymbols,
+            generalMap = generalMap,
+            layoutMap = layoutMap
         )
     }
 
@@ -484,144 +555,76 @@ object CloudSyncManager {
         database: AppDatabase,
         meta: SharedPreferences,
         merged: SyncLocalState,
+        outcome: SyncMergeOutcome?,
         scope: SyncScopeSelection,
         prevGeneralUpdatedAt: Long,
         prevLayoutUpdatedAt: Long
     ) {
-        AppPrefs.init(appCtx)
-        CustomLexiconStore.init(appCtx)
-        val wordDao = database.userWordDao()
+        SyncLocalStorageBridge.writeWordsAndSymbols(
+            appCtx = appCtx,
+            database = database,
+            state = merged,
+            scope = scope,
+            exactRollbackReplace = false
+        )
 
-        if (scope.includeCustomWords) {
-            val existingCustom = wordDao.getAllWords().filter { it.isCustom }
-            val existingByKey = existingCustom.associateBy { SyncKeys.wordKey(it.code, it.word) }
-            val mergedKeys = merged.customWords.map { it.key() }.toHashSet()
-            for ((k, old) in existingByKey) {
-                if (k !in mergedKeys) {
-                    wordDao.deleteById(old.id)
-                }
-            }
-            if (merged.customWords.isNotEmpty()) {
-                val upserts = merged.customWords.map { w ->
-                    val prev = existingByKey[w.key()]
-                    UserWordEntity(
-                        id = prev?.id ?: 0L,
-                        code = w.code,
-                        word = w.word,
-                        weight = w.weight,
-                        useCount = prev?.useCount ?: 0,
-                        lastUsedAt = maxOf(prev?.lastUsedAt ?: 0L, w.updatedAt),
-                        isCustom = true
-                    )
-                }
-                wordDao.upsertAll(upserts)
+        if (scope.includeGeneralSettings && merged.generalSettings.isNotEmpty()) {
+            val remoteApplied = outcome?.generalSettingsApplied ?: (merged.generalSettingsUpdatedAt > prevGeneralUpdatedAt)
+            if (remoteApplied) {
+                applyAndPersistSettingsHash(
+                    meta, KEY_GENERAL_HASH, KEY_GENERAL_UPDATED_AT,
+                    merged.generalSettings, merged.generalSettingsUpdatedAt,
+                    SyncLocalStorageBridge::exportSanitizedGeneralSettings
+                )
+            } else if (merged.generalSettingsUpdatedAt > prevGeneralUpdatedAt) {
+                meta.edit().putLong(KEY_GENERAL_UPDATED_AT, merged.generalSettingsUpdatedAt).apply()
             }
         }
 
-        if (scope.includeLearningHabits) {
-            val existingLearned = wordDao.getAllWords().filter { !it.isCustom }
-            val existingByKey = existingLearned.associateBy { SyncKeys.wordKey(it.code, it.word) }
-            val mergedKeys = merged.learnedWords.map { SyncKeys.wordKey(it.code, it.word) }.toHashSet()
-            for ((k, old) in existingByKey) {
-                if (k !in mergedKeys) {
-                    wordDao.deleteById(old.id)
-                }
-            }
-            for (lw in merged.learnedWords) {
-                val existing = wordDao.findExact(lw.code, lw.word)
-                if (existing != null && existing.isCustom) continue
-                wordDao.upsert(UserWordEntity(existing?.id ?: 0L, lw.code, lw.word, lw.weight, lw.useCount, lw.lastUsedAt, isCustom = false))
-            }
-            val bigramDao = database.userBigramDao()
-            for (b in merged.userBigrams) {
-                val existing = bigramDao.findExact(b.prevWord, b.nextWord)
-                bigramDao.upsert(UserBigramEntity(existing?.id ?: 0L, b.prevWord, b.nextWord, b.useCount, b.lastUsedAt))
-            }
-            if (merged.userBigrams.isNotEmpty()) bigramDao.trimToLimit()
-            val symDao = database.symbolUsageDao()
-            for (u in merged.symbolUsage) {
-                symDao.upsert(SymbolUsageEntity(u.symbol, u.useCount, u.lastUsedAt))
-            }
-            merged.customNextWordRules.forEach { (trigger, cands) -> AppPrefs.upsertCustomNextWordRule(trigger, cands) }
-            merged.customPersonNames.forEach { AppPrefs.addCustomPersonName(it) }
-        }
-
-        if (scope.includeSymbolsAndKaomoji) {
-            CustomLexiconStore.restoreAll(
-                customKaomojis = merged.customKaomojis.map { it.toCustomSymbolRecord() },
-                hiddenKaomojis = merged.hiddenKaomojis,
-                customSymbols = merged.customSymbols.map { it.toCustomSymbolRecord() },
-                hiddenSymbols = merged.hiddenSymbols,
-                customEmojis = merged.customEmojis.map { it.toCustomSymbolRecord() },
-                hiddenEmojis = merged.hiddenEmojis
-            )
-            val targetPrefixes = merged.customVGroups.map { it.prefix }.toHashSet()
-            for (oldGroup in CustomLexiconStore.customVGroups.value) {
-                if (oldGroup.prefix !in targetPrefixes) {
-                    CustomLexiconStore.deleteVGroup(oldGroup.prefix)
-                }
-            }
-            if (merged.customVGroups.isNotEmpty()) {
-                CustomLexiconStore.restoreCustomVGroups(merged.customVGroups.map { it.toCustomVGroupRecord() })
+        if (scope.includeSameFormFactorLayout && merged.layoutSettings.isNotEmpty()) {
+            val remoteApplied = outcome?.layoutApplied ?: (merged.layoutSettingsUpdatedAt > prevLayoutUpdatedAt)
+            if (remoteApplied) {
+                applyAndPersistSettingsHash(
+                    meta, KEY_LAYOUT_HASH, KEY_LAYOUT_UPDATED_AT,
+                    merged.layoutSettings, merged.layoutSettingsUpdatedAt,
+                    SyncLocalStorageBridge::exportSanitizedLayoutSettings
+                )
+            } else if (merged.layoutSettingsUpdatedAt > prevLayoutUpdatedAt) {
+                meta.edit().putLong(KEY_LAYOUT_UPDATED_AT, merged.layoutSettingsUpdatedAt).apply()
             }
         }
 
-        if (scope.includeGeneralSettings && merged.generalSettingsUpdatedAt > prevGeneralUpdatedAt && merged.generalSettings.isNotEmpty()) {
-            applySanitizedSettingsMap(merged.generalSettings)
-            meta.edit()
-                .putString(KEY_GENERAL_HASH, sha256Hex(SyncPayloadCodec.toJsonString(merged.generalSettings)))
-                .putLong(KEY_GENERAL_UPDATED_AT, merged.generalSettingsUpdatedAt)
-                .apply()
-        }
+        persistTombstones(meta, merged.deletedWords, merged.deletedSymbols)
+        SyncLocalStorageBridge.refreshLexiconCaches(database)
+    }
 
-        if (scope.includeSameFormFactorLayout && merged.layoutSettingsUpdatedAt > prevLayoutUpdatedAt && merged.layoutSettings.isNotEmpty()) {
-            applySanitizedSettingsMap(merged.layoutSettings)
-            meta.edit()
-                .putString(KEY_LAYOUT_HASH, sha256Hex(SyncPayloadCodec.toJsonString(merged.layoutSettings)))
-                .putLong(KEY_LAYOUT_UPDATED_AT, merged.layoutSettingsUpdatedAt)
-                .apply()
-        }
+    private fun applyAndPersistSettingsHash(
+        meta: SharedPreferences,
+        hashKey: String,
+        tsKey: String,
+        settingsMap: Map<String, Any?>,
+        updatedAt: Long,
+        exportAfterApply: (com.padkeyext.data.prefs.PadKeySettings) -> Map<String, Any?>
+    ) {
+        SyncLocalStorageBridge.applySanitizedSettingsMap(settingsMap)
+        // Re-export applied settings before hashing so minor-version new defaults won't look like local edits.
+        val postApplied = exportAfterApply(AppPrefs.settings.value)
+        meta.edit()
+            .putString(hashKey, sha256Hex(SyncPayloadCodec.toJsonString(postApplied)))
+            .putLong(tsKey, updatedAt)
+            .apply()
+    }
 
+    private fun persistTombstones(
+        meta: SharedPreferences,
+        deletedWords: Map<String, Long>,
+        deletedSymbols: Map<String, Long>
+    ) {
         synchronized(tombstoneLock) {
             meta.edit()
-                .putString(KEY_DELETED_WORDS, encodeTombstonesJson(merged.deletedWords))
-                .putString(KEY_DELETED_SYMBOLS, encodeTombstonesJson(merged.deletedSymbols))
+                .putString(KEY_DELETED_WORDS, encodeTombstonesJson(deletedWords))
+                .putString(KEY_DELETED_SYMBOLS, encodeTombstonesJson(deletedSymbols))
                 .apply()
-        }
-
-        // Immediately refresh in-memory lexicon & bigram caches so synced words work without restarting IME.
-        val refreshedWords = wordDao.getAllWords()
-        PinyinEngine.updateUserWords(refreshedWords)
-        EnglishEngine.updateUserWords(refreshedWords)
-        PinyinBigramIndex.loadUserBigrams(database.userBigramDao().getRecentBigrams())
-        PinyinLexiconEpoch.bump()
-    }
-
-    private fun exportSanitizedGeneralSettings(settings: com.padkeyext.data.prefs.PadKeySettings): Map<String, Any?> {
-        val sel = BackupExportSelection(
-            includeAppearance = true, includeSoftLayout = false, includeShortcuts = true,
-            includeInputPrefs = true, includeHardwarePrefs = false, includeCustomWords = false,
-            includeKaomojiAndSymbols = true, includeLearningHabits = false
-        )
-        return SyncSettingsSanitizer.sanitizeGeneralSettings(SimpleJson.parseObject(AppPrefs.exportSettingsJson(settings, sel).toString()).orEmpty())
-    }
-
-    private fun exportSanitizedLayoutSettings(settings: com.padkeyext.data.prefs.PadKeySettings): Map<String, Any?> {
-        val sel = BackupExportSelection(
-            includeAppearance = false, includeSoftLayout = true, includeShortcuts = false,
-            includeInputPrefs = false, includeHardwarePrefs = true, includeCustomWords = false,
-            includeKaomojiAndSymbols = false, includeLearningHabits = false
-        )
-        return SyncSettingsSanitizer.sanitizeLayoutSettings(SimpleJson.parseObject(AppPrefs.exportSettingsJson(settings, sel).toString()).orEmpty())
-    }
-
-    private fun applySanitizedSettingsMap(settingsMap: Map<String, Any?>) {
-        val prevTouchOffsets = AppPrefs.settings.value.keyTouchOffsetJson
-        val jsonObj = JSONObject(SyncPayloadCodec.toJsonString(settingsMap))
-        AppPrefs.importSettingsJson(jsonObj)
-        // Double guardrail: keyTouchOffsetJson is strictly device-specific and never overwritten by cloud sync.
-        if (AppPrefs.settings.value.keyTouchOffsetJson != prevTouchOffsets) {
-            AppPrefs.setKeyTouchOffsetJsonSilent(prevTouchOffsets)
         }
     }
 
@@ -636,12 +639,11 @@ object CloudSyncManager {
         val currentHash = sha256Hex(SyncPayloadCodec.toJsonString(map))
         val prevHash = meta.getString(hashKey, null)
         val prevTs = meta.getLong(tsKey, 0L)
-        return if (prevHash == currentHash && prevTs > 0L) {
-            prevTs
-        } else {
-            meta.edit().putString(hashKey, currentHash).putLong(tsKey, nowMs).apply()
-            nowMs
+        val resolved = computeSettingsTimestamp(prevHash, prevTs, currentHash, nowMs)
+        if (prevHash != currentHash || prevTs != resolved) {
+            meta.edit().putString(hashKey, currentHash).putLong(tsKey, resolved).apply()
         }
+        return resolved
     }
 
     private fun persistSyncOutcome(
@@ -662,14 +664,19 @@ object CloudSyncManager {
             editor.putString(KEY_KNOWN_DEVICES, encodeKnownDevicesJson(knownDevices))
         }
         editor.apply()
-        _uiState.value = readUiStateFromPrefs(appCtx, meta, creds, status = CloudSyncStatus.IDLE)
+        _uiState.value = readUiStateFromPrefs(
+            appCtx, meta, creds,
+            status = CloudSyncStatus.IDLE,
+            rollbackSnapshots = SyncRollbackStore.listSnapshots(rollbackDir(appCtx))
+        )
     }
 
     private fun readUiStateFromPrefs(
         appCtx: Context,
         meta: SharedPreferences,
         creds: SyncCredentialStore,
-        status: CloudSyncStatus
+        status: CloudSyncStatus,
+        rollbackSnapshots: List<SyncRollbackEntry> = _uiState.value.rollbackSnapshots
     ): CloudSyncUiState {
         val (deviceId, deviceName) = ensureDeviceIdentity(meta)
         val formFactor = detectFormFactor(appCtx.resources.configuration.smallestScreenWidthDp)
@@ -704,7 +711,8 @@ object CloudSyncManager {
             lastSyncedAtMs = meta.getLong(KEY_LAST_SYNCED_AT, 0L),
             lastResultSuccess = if (hasLastResult) meta.getBoolean(KEY_LAST_RESULT_OK, false) else null,
             lastResultSummary = meta.getString(KEY_LAST_RESULT_SUMMARY, "").orEmpty(),
-            knownDevices = decodeKnownDevicesJson(meta.getString(KEY_KNOWN_DEVICES, null))
+            knownDevices = decodeKnownDevicesJson(meta.getString(KEY_KNOWN_DEVICES, null)),
+            rollbackSnapshots = rollbackSnapshots
         )
     }
 
@@ -730,6 +738,9 @@ object CloudSyncManager {
     private fun metaPrefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_META_NAME, Context.MODE_PRIVATE)
 
+    private fun rollbackDir(context: Context): File =
+        File(context.applicationContext.filesDir, SyncRollbackStore.ROLLBACK_DIR_NAME)
+
     private fun isWifiValidated(context: Context): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
         val active = cm.activeNetwork ?: return false
@@ -746,6 +757,18 @@ object CloudSyncManager {
     }
 
     // ---- Pure-Kotlin Testable Helpers (JVM Unit Tests) ----
+
+    internal fun computeSettingsTimestamp(
+        prevHash: String?,
+        prevTs: Long,
+        currentHash: String,
+        nowMs: Long
+    ): Long = when {
+        prevHash == null && prevTs == 0L -> 1L
+        prevHash == null -> prevTs
+        prevHash == currentHash -> if (prevTs > 0L) prevTs else 1L
+        else -> nowMs
+    }
 
     internal fun detectFormFactor(smallestScreenWidthDp: Int): SyncDeviceFormFactor =
         if (smallestScreenWidthDp >= TABLET_MIN_SW_DP) SyncDeviceFormFactor.TABLET else SyncDeviceFormFactor.PHONE

@@ -16,7 +16,8 @@ object SyncCoordinator {
         localStateProvider: suspend () -> SyncLocalState,
         localStateApplier: suspend (SyncLocalState) -> Unit,
         config: SyncConfig,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        onBeforeApply: (suspend (localBeforeSync: SyncLocalState, mergeOutcome: SyncMergeOutcome) -> Unit)? = null
     ): SyncRunResult {
         val startNanos = System.nanoTime()
         fun elapsedMs(): Long = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(0L)
@@ -146,13 +147,66 @@ object SyncCoordinator {
         }
 
         // Deterministic merge & apply to local storage
-        val mergeOutcome = SyncMergeEngine.merge(
+        val rawMergeOutcome = SyncMergeEngine.merge(
             local = localState,
             remotes = remoteSnapshots,
             remoteLayout = remoteLayout,
             config = config,
             nowMs = nowMs
         )
+        // If this device is seeding initial settings to an empty cloud (no remote settings snapshot exists),
+        // promote initial baseline timestamps (<= 1L) to nowMs so subsequent new devices (initial 1L) pull them.
+        val hasRemoteGeneral = remoteSnapshots.any {
+            it.generalSettings.isNotEmpty() && it.generalSettingsUpdatedAt > 0L
+        }
+        val hasRemoteLayout = remoteLayout != null &&
+            remoteLayout.layoutSettings.isNotEmpty() &&
+            remoteLayout.updatedAt > 0L
+        val promotedGeneralTs = if (
+            config.scope.includeGeneralSettings &&
+            !hasRemoteGeneral &&
+            rawMergeOutcome.mergedState.generalSettings.isNotEmpty() &&
+            rawMergeOutcome.mergedState.generalSettingsUpdatedAt <= 1L
+        ) {
+            nowMs
+        } else {
+            rawMergeOutcome.mergedState.generalSettingsUpdatedAt
+        }
+        val promotedLayoutTs = if (
+            config.scope.includeSameFormFactorLayout &&
+            !layoutReadFailed &&
+            !hasRemoteLayout &&
+            rawMergeOutcome.mergedState.layoutSettings.isNotEmpty() &&
+            rawMergeOutcome.mergedState.layoutSettingsUpdatedAt <= 1L
+        ) {
+            nowMs
+        } else {
+            rawMergeOutcome.mergedState.layoutSettingsUpdatedAt
+        }
+        val mergeOutcome = if (
+            promotedGeneralTs != rawMergeOutcome.mergedState.generalSettingsUpdatedAt ||
+            promotedLayoutTs != rawMergeOutcome.mergedState.layoutSettingsUpdatedAt
+        ) {
+            rawMergeOutcome.copy(
+                mergedState = rawMergeOutcome.mergedState.copy(
+                    generalSettingsUpdatedAt = promotedGeneralTs,
+                    layoutSettingsUpdatedAt = promotedLayoutTs
+                )
+            )
+        } else {
+            rawMergeOutcome
+        }
+        runCatching { onBeforeApply?.invoke(localState, mergeOutcome) }.onFailure { err ->
+            return SyncRunResult(
+                success = false,
+                remoteSnapshotsMerged = remoteSnapshots.size,
+                skippedCorruptFiles = skippedCorruptFiles.toList(),
+                durationMs = elapsedMs(),
+                syncedAtMs = nowMs,
+                errorMessage = "同步前本地快照留档失败：${err.message ?: err.javaClass.simpleName}",
+                errorCode = SyncErrorCode.TRANSPORT_ERROR
+            )
+        }
         runCatching { localStateApplier(mergeOutcome.mergedState) }.onFailure { err ->
             return SyncRunResult(
                 success = false,

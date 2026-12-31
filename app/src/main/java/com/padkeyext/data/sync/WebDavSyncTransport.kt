@@ -446,7 +446,7 @@ class WebDavSyncTransport(
             val isJianguoyun = host.lowercase(Locale.ROOT).contains("jianguoyun.com")
             return when (code) {
                 401, 403 -> if (isJianguoyun) {
-                    "认证失败（HTTP $code）：坚果云需使用网页端『安全选项 → 第三方应用管理』生成的应用密码，不能填账号登录密码"
+                    "认证失败（HTTP $code）：请在坚果云客户端（手机或电脑 App）登录后进入『设置 → 第三方应用管理』生成应用密码，填入 ChisaKey 即可（生成并填完后无需常驻坚果云客户端，甚至可卸载），请勿填账号登录密码"
                 } else {
                     "认证或权限失败（HTTP $code）：请检查 WebDAV 用户名、密码与目录读写权限"
                 }
