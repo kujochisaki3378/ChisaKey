@@ -178,15 +178,25 @@ object ExtensionDictManager {
         )
     )
 
-    private const val MAX_ACTIVE_WORDS = 600_000
+    private const val MAX_ACTIVE_WORDS = ExtensionDictCkedCodec.DEFAULT_MAX_ACTIVE_WORDS
     private const val MAX_DOWNLOAD_TEXT_BYTES = 24 * 1024 * 1024
+    private const val CACHE_DIR_NAME = "ext_dict_cache"
     private val reloadLock = Any()
 
     @Volatile
     private var appDir: File? = null
 
     @Volatile
+    private var cacheDir: File? = null
+
+    @Volatile
     private var initialized = false
+
+    @Volatile
+    private var mappedExtDict: ExtensionDictCkedCodec.MappedExtDict? = null
+
+    @Volatile
+    private var activeCacheFileName: String? = null
 
     @Volatile
     private var activeWordsByCode: Map<String, List<Pair<String, Int>>> = emptyMap()
@@ -202,8 +212,11 @@ object ExtensionDictManager {
 
     fun init(context: Context) {
         synchronized(reloadLock) {
-            val dir = File(context.applicationContext.filesDir, "ext_dicts").apply { mkdirs() }
+            val appCtx = context.applicationContext
+            val dir = File(appCtx.filesDir, "ext_dicts").apply { mkdirs() }
+            val cDir = File(appCtx.noBackupFilesDir, CACHE_DIR_NAME).apply { mkdirs() }
             appDir = dir
+            cacheDir = cDir
             if (initialized) return
             initialized = true
             reloadEnabledPacksFromDisk()
@@ -211,14 +224,19 @@ object ExtensionDictManager {
     }
 
     fun lookup(cleanCode: String): List<Pair<String, Int>> {
+        val mapped = mappedExtDict
+        if (mapped != null) return mapped.lookup(cleanCode)
         val map = activeWordsByCode
         if (map.isEmpty()) return emptyList()
         return map[cleanCode] ?: emptyList()
     }
 
     fun lookupAbbr(abbr: String): List<Pair<String, Int>> {
+        if (abbr.length !in 2..8) return emptyList()
+        val mapped = mappedExtDict
+        if (mapped != null) return mapped.lookupAbbr(abbr)
         val map = activeWordsByAbbr
-        if (map.isEmpty() || abbr.length !in 2..8) return emptyList()
+        if (map.isEmpty()) return emptyList()
         return map[abbr] ?: emptyList()
     }
 
@@ -226,81 +244,118 @@ object ExtensionDictManager {
         entries: Map<String, List<Pair<String, Int>>>,
         abbrEntries: Map<String, List<Pair<String, Int>>> = emptyMap()
     ) {
+        mappedExtDict = null
+        activeCacheFileName = null
         activeWordsByCode = entries
         activeWordsByAbbr = abbrEntries
         _totalActiveWords.value = entries.values.sumOf { it.size }
         PinyinLexiconEpoch.bump()
     }
 
+    internal fun initDirsForTest(dictDir: File, ckedCacheDir: File) = synchronized(reloadLock) {
+        appDir = dictDir.apply { mkdirs() }
+        cacheDir = ckedCacheDir.apply { mkdirs() }
+        initialized = true
+    }
+
+    internal fun resetForTest() = synchronized(reloadLock) {
+        appDir = null; cacheDir = null; initialized = false
+        mappedExtDict = null; activeCacheFileName = null
+        activeWordsByCode = emptyMap(); activeWordsByAbbr = emptyMap()
+        _packStatuses.value = emptyMap(); _totalActiveWords.value = 0
+    }
+
+    internal fun isUsingMappedDictForTest(): Boolean = mappedExtDict != null
+    internal fun activeCacheFileNameForTest(): String? = activeCacheFileName
+
     fun reloadEnabledPacksFromDisk() = synchronized(reloadLock) {
         val dir = appDir ?: return@synchronized
+        val cDir = cacheDir ?: File(dir, CACHE_DIR_NAME).apply { mkdirs(); cacheDir = this }
         val enabledIds = AppPrefs.settings.value.enabledExtDictPacks
-        val statusMap = LinkedHashMap<String, ExtDictPackStatus>()
-        val merged = HashMap<String, MutableList<Pair<String, Int>>>(16384)
-        val mergedAbbr = HashMap<String, MutableList<Pair<String, Int>>>(8192)
-        var totalWords = 0
 
-        fun ingestTsvFile(file: File, defaultWeight: Int): Int {
-            var count = 0
-            runCatching {
-                file.bufferedReader(Charsets.UTF_8).useLines { lines ->
-                    for (line in lines) {
-                        if (totalWords + count >= MAX_ACTIVE_WORDS) break
-                        val parts = line.split('\t')
-                        if (parts.size < 2) continue
-                        val code = parts[0]
-                        val word = parts[1]
-                        val weight = parts.getOrNull(2)?.toIntOrNull() ?: defaultWeight
-                        val abbr = parts.getOrNull(3).orEmpty()
-                        if (code.isNotEmpty() && word.isNotEmpty()) {
-                            val bucket = merged.getOrPut(code) { ArrayList(2) }
-                            if (bucket.none { it.first == word } && bucket.size < 24) {
-                                bucket.add(word to weight)
-                            }
-                            if (abbr.length in 2..8) {
-                                val aBucket = mergedAbbr.getOrPut(abbr) { ArrayList(4) }
-                                if (aBucket.none { it.first == word } && aBucket.size < 32) {
-                                    aBucket.add(word to weight)
-                                }
-                            }
-                            count++
-                        }
-                    }
-                }
-            }
-            return count
-        }
-
+        val activeSources = ArrayList<Pair<File, Int>>()
+        val activePackSourceIndices = HashMap<String, Int>()
+        val packFiles = LinkedHashMap<String, Pair<File, Boolean>>(catalog.size)
         for (spec in catalog) {
             val file = File(dir, "${spec.id}.tsv")
-            val exists = file.exists() && file.length() > 0L
-            val isEnabled = exists && spec.id in enabledIds
-            var count = 0
-            if (exists) {
-                if (isEnabled && totalWords < MAX_ACTIVE_WORDS) {
-                    count = ingestTsvFile(file, defaultWeight = 400)
-                    totalWords += count
-                } else {
-                    count = countLinesFast(file)
-                }
+            val isEnabled = file.isFile && file.length() > 0L && spec.id in enabledIds
+            packFiles[spec.id] = file to isEnabled
+            if (isEnabled) {
+                activePackSourceIndices[spec.id] = activeSources.size
+                activeSources.add(file to 400)
             }
-            statusMap[spec.id] = ExtDictPackStatus(downloaded = exists, enabled = isEnabled, wordCount = count)
         }
-
-        // Also load any custom imported local .dict.yaml / .scel packs saved as `local_custom.tsv`
         val customFile = File(dir, "local_custom.tsv")
-        if (customFile.exists() && customFile.length() > 0L && totalWords < MAX_ACTIVE_WORDS) {
-            totalWords += ingestTsvFile(customFile, defaultWeight = 600)
+        if (customFile.isFile && customFile.length() > 0L) activeSources.add(customFile to 600)
+
+        val countCache = ExtensionDictCkedCodec.loadPackCountCache(cDir)
+        var countCacheDirty = false
+        fun finishStatuses(perFileCounts: List<Int>?): LinkedHashMap<String, ExtDictPackStatus> {
+            val statusMap = LinkedHashMap<String, ExtDictPackStatus>(packFiles.size)
+            for ((packId, pair) in packFiles) {
+                val (file, isEnabled) = pair
+                val exists = file.isFile && file.length() > 0L
+                val count = if (!exists) 0 else ExtensionDictCkedCodec.resolvePackWordCount(
+                    file, activePackSourceIndices[packId]?.let { perFileCounts?.getOrNull(it) },
+                    countCache
+                ) { countCacheDirty = true }
+                statusMap[packId] = ExtDictPackStatus(downloaded = exists, enabled = isEnabled, wordCount = count)
+            }
+            if (countCacheDirty) ExtensionDictCkedCodec.savePackCountCache(cDir, countCache)
+            return statusMap
         }
 
-        // Sort buckets by weight DESC
-        merged.values.forEach { if (it.size > 1) it.sortByDescending { p -> p.second } }
-        mergedAbbr.values.forEach { if (it.size > 1) it.sortByDescending { p -> p.second } }
+        if (activeSources.isEmpty()) {
+            mappedExtDict = null; activeCacheFileName = null
+            activeWordsByCode = emptyMap(); activeWordsByAbbr = emptyMap()
+            ExtensionDictCkedCodec.cleanupStaleCacheFiles(cDir, activeFileName = null)
+            _packStatuses.value = finishStatuses(null)
+            _totalActiveWords.value = 0
+            PinyinLexiconEpoch.bump()
+            return@synchronized
+        }
 
-        activeWordsByCode = merged
-        activeWordsByAbbr = mergedAbbr
-        _packStatuses.value = statusMap
-        _totalActiveWords.value = totalWords
+        val fingerprint = ExtensionDictCkedCodec.computeFingerprint(enabledIds, activeSources)
+        var mapped: ExtensionDictCkedCodec.MappedExtDict? = null
+        var mountedFile: File? = null
+        var compiledPerFileCounts: List<Int>? = null
+
+        // Fast cold start: directly mmap an existing valid versioned `.cked` matching fingerprint
+        for (cand in ExtensionDictCkedCodec.findMatchingCacheFiles(cDir, fingerprint)) {
+            val opened = ExtensionDictCkedCodec.openMapped(cand, expectedFingerprint = fingerprint)
+            if (opened != null) { mapped = opened; mountedFile = cand; break }
+        }
+        // Cache miss: compile into a brand-new versioned `.cked` file (never overwrite an active mmap)
+        if (mapped == null) {
+            val targetFile = ExtensionDictCkedCodec.allocateVersionedCacheFile(cDir, fingerprint)
+            val compileRes = runCatching {
+                ExtensionDictCkedCodec.compileToFile(activeSources, fingerprint, targetFile, MAX_ACTIVE_WORDS)
+            }.getOrNull()
+            if (compileRes != null) {
+                compiledPerFileCounts = compileRes.perFileCounts
+                val opened = ExtensionDictCkedCodec.openMapped(targetFile, expectedFingerprint = fingerprint)
+                if (opened != null) { mapped = opened; mountedFile = targetFile }
+            }
+        }
+
+        if (mapped != null && mountedFile != null) {
+            mappedExtDict = mapped
+            activeCacheFileName = mountedFile.name
+            activeWordsByCode = emptyMap()
+            activeWordsByAbbr = emptyMap()
+            ExtensionDictCkedCodec.cleanupStaleCacheFiles(cDir, activeFileName = mountedFile.name)
+            _packStatuses.value = finishStatuses(compiledPerFileCounts)
+            _totalActiveWords.value = mapped.totalActiveWords
+            PinyinLexiconEpoch.bump()
+            return@synchronized
+        }
+
+        // Fallback if CKED cache compilation/mapping failed due to extreme I/O error
+        val ingested = ExtensionDictCkedCodec.ingestTsvSources(activeSources, MAX_ACTIVE_WORDS)
+        mappedExtDict = null; activeCacheFileName = null
+        activeWordsByCode = ingested.codeMap; activeWordsByAbbr = ingested.abbrMap
+        _packStatuses.value = finishStatuses(ingested.perFileCounts)
+        _totalActiveWords.value = ingested.totalWords
         PinyinLexiconEpoch.bump()
     }
 
@@ -347,6 +402,9 @@ object ExtensionDictManager {
                 val dir = appDir ?: File(context.applicationContext.filesDir, "ext_dicts").apply {
                     mkdirs()
                     appDir = this
+                }
+                if (cacheDir == null) {
+                    cacheDir = File(context.applicationContext.noBackupFilesDir, CACHE_DIR_NAME).apply { mkdirs() }
                 }
                 val urls = ArrayList<String>(spec.rawUrls)
                 if (spec.githubReleaseApiUrl != null && spec.releaseAssetName != null) {
@@ -438,6 +496,9 @@ object ExtensionDictManager {
         val dir = appDir ?: File(context.applicationContext.filesDir, "ext_dicts").apply {
             mkdirs()
             appDir = this
+        }
+        if (cacheDir == null) {
+            cacheDir = File(context.applicationContext.noBackupFilesDir, CACHE_DIR_NAME).apply { mkdirs() }
         }
         val outFile = File(dir, "local_custom.tsv")
         if (outFile.exists()) {
@@ -769,11 +830,7 @@ object ExtensionDictManager {
         }
     }
 
-    private fun countLinesFast(file: File): Int = runCatching {
-        var n = 0
-        file.bufferedReader(Charsets.UTF_8).useLines { lines -> lines.forEach { n++ } }
-        n
-    }.getOrDefault(0)
+    private fun countLinesFast(file: File): Int = ExtensionDictCkedCodec.countLinesZeroGc(file)
 }
 
 /**
