@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
+import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.util.zip.GZIPInputStream
@@ -34,17 +36,16 @@ data class CombinedRadicalQuery(
 )
 
 /**
- * In-memory index over the Rime radical_pinyin dictionary (~132K entries with tone-marked pinyin).
- * Supports:
- * - Fast exact / prefix / multi-token radical lookup (<5ms)
- * - Numeric shorthand (`2mu`, `3shui`, `sanmu`, `shuangmu`)
- * - Fuzzy component spelling following user fuzzy-pinyin settings (zh<->z, an<->ang, n<->l/f<->h)
- * - Combined `u<部件>v<读音>` lookup (e.g. `umuvlin` -> 林/淋/霖, `ushuimuvlin` -> 淋)
+ * Zero-GC `mmap` index (`CKRD v1`) with in-memory fallback over the Rime radical_pinyin dictionary
+ * (~132K entries with tone-marked pinyin).
+ * Supports exact / prefix / multi-token radical lookup (<5ms), numeric shorthand (`2mu`, `3shui`,
+ * `sanmu`, `shuangmu`), fuzzy component spelling, and combined `u<部件>v<读音>` lookup.
  */
 object RadicalDictIndex {
 
     private const val TAG = "PadKeyExtDict"
     private const val ASSET_NAME = "radical_pinyin.bin"
+    private const val CACHE_DIR_NAME = "radical_dict_cache"
 
     private val loadLock = Any()
 
@@ -52,22 +53,10 @@ object RadicalDictIndex {
     private var isLoaded = false
 
     @Volatile
-    private var records: List<RadicalRecord> = emptyList()
+    private var backend: RadicalLookupSource? = null
 
     @Volatile
-    private var exactMap: Map<String, List<RadicalRecord>> = emptyMap()
-
-    @Volatile
-    private var prefix2Map: Map<String, List<RadicalRecord>> = emptyMap()
-
-    @Volatile
-    private var partToRecords: Map<String, List<RadicalRecord>> = emptyMap()
-
-    @Volatile
-    private var charToPinyin: Map<String, String> = emptyMap()
-
-    @Volatile
-    private var plainPinyinMap: Map<String, List<RadicalRecord>> = emptyMap()
+    private var activeCacheFileName: String? = null
 
     /**
      * Optional injectable glyph renderability checker for unit tests.
@@ -106,36 +95,50 @@ object RadicalDictIndex {
             synchronized(loadLock) {
                 if (isLoaded) return@synchronized
                 val startMs = System.currentTimeMillis()
+                val cacheDir = File(context.noBackupFilesDir, CACHE_DIR_NAME)
+                val assetSize = resolveAssetSize(context, ASSET_NAME)
+                var loadedViaMmap = false
                 try {
-                    context.assets.open(ASSET_NAME).use { raw ->
-                        loadFromGzipStreamLocked(raw)
+                    val mapped = loadOrBuildCkrdCacheLocked(cacheDir, assetSize) {
+                        context.assets.open(ASSET_NAME)
                     }
+                    loadedViaMmap = true
                     val elapsed = System.currentTimeMillis() - startMs
                     Log.i(
                         TAG,
-                        "Loaded ${records.size} radical entries (${charToPinyin.size} chars, ${plainPinyinMap.size} plain pinyins) in ${elapsed}ms"
+                        "Loaded ${mapped.recordCount} radical entries (CKRD mmap: ${mapped.charToPinyinCount} chars, ${mapped.plainPinyinCount} plain pinyins) in ${elapsed}ms"
                     )
                 } catch (e: Exception) {
-                    Log.e(TAG, "Failed to load $ASSET_NAME", e)
+                    Log.w(TAG, "CKRD mmap load/build failed, falling back to stream load", e)
+                }
+                if (!loadedViaMmap) {
+                    val fallbackStartMs = System.currentTimeMillis()
+                    try {
+                        context.assets.open(ASSET_NAME).use { loadFromGzipStreamLocked(it) }
+                        val elapsed = System.currentTimeMillis() - fallbackStartMs
+                        val src = backend
+                        Log.i(
+                            TAG,
+                            "Loaded ${src?.recordCount ?: 0} radical entries (stream fallback: ${src?.charToPinyinCount ?: 0} chars, ${src?.plainPinyinCount ?: 0} plain pinyins) in ${elapsed}ms"
+                        )
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed to load $ASSET_NAME", e)
+                    }
                 }
             }
         }
     }
 
     /**
-     * Releases all in-memory radical-pinyin index collections so GC can reclaim heap under memory
-     * pressure. Subsequent calls to [ensureLoaded] transparently reload the dictionary.
+     * Releases mmap and in-memory radical-pinyin index references so GC can reclaim resources
+     * under memory pressure. Subsequent [ensureLoaded] calls transparently re-mmap the cache.
      */
     fun release() {
         synchronized(loadLock) {
-            if (!isLoaded && _loadedCount.value == 0) return
+            if (!isLoaded && _loadedCount.value == 0 && backend == null) return
             isLoaded = false
-            records = emptyList()
-            exactMap = emptyMap()
-            prefix2Map = emptyMap()
-            partToRecords = emptyMap()
-            charToPinyin = emptyMap()
-            plainPinyinMap = emptyMap()
+            backend = null
+            activeCacheFileName = null
             synchronized(glyphPaintLock) { glyphLru.clear() }
             _loadedCount.value = 0
             Log.i(TAG, "Released radical dictionary index")
@@ -144,16 +147,75 @@ object RadicalDictIndex {
 
     /** Pure-JVM loader for unit tests (loads gzipped radical_pinyin.bin stream directly). */
     internal fun loadFromGzipStreamForTest(inputStream: InputStream) {
-        synchronized(loadLock) {
-            loadFromGzipStreamLocked(inputStream)
-        }
+        synchronized(loadLock) { loadFromGzipStreamLocked(inputStream) }
     }
 
     /** Pure-JVM loader for unit tests using raw TSV lines. */
     internal fun loadFromLinesForTest(lines: Sequence<String>) {
-        synchronized(loadLock) {
-            buildIndexFromLines(lines)
+        synchronized(loadLock) { buildIndexFromLines(lines) }
+    }
+
+    internal fun loadFromMappedForTest(
+        mapped: RadicalDictCkrdCodec.MappedRadicalDict,
+        cacheFileName: String? = null
+    ) {
+        synchronized(loadLock) { mountMappedLocked(mapped, cacheFileName) }
+    }
+
+    internal fun loadOrBuildCkrdCacheForTest(
+        cacheDir: File,
+        expectedSourceSize: Int = 0,
+        openGzipStream: () -> InputStream
+    ): Int = synchronized(loadLock) {
+        loadOrBuildCkrdCacheLocked(cacheDir, expectedSourceSize, openGzipStream).recordCount
+    }
+
+    internal fun isUsingMappedDictForTest(): Boolean = backend is RadicalDictCkrdCodec.MappedRadicalDict
+
+    internal fun activeCacheFileNameForTest(): String? = activeCacheFileName
+
+    private fun loadOrBuildCkrdCacheLocked(
+        cacheDir: File,
+        expectedSourceSize: Int,
+        openGzipStream: () -> InputStream
+    ): RadicalDictCkrdCodec.MappedRadicalDict {
+        for (cand in RadicalDictCkrdCodec.findMatchingCacheFiles(cacheDir, expectedSourceSize)) {
+            val existing = RadicalDictCkrdCodec.openMapped(cand, expectedSourceSize)
+            if (existing != null) {
+                mountMappedLocked(existing, cand.name)
+                RadicalDictCkrdCodec.cleanupStaleCacheFiles(cacheDir, cand.name)
+                return existing
+            }
         }
+
+        val targetFile = RadicalDictCkrdCodec.allocateVersionedCacheFile(cacheDir, expectedSourceSize)
+        openGzipStream().use { raw ->
+            RadicalDictCkrdCodec.compileFromGzipStream(raw, expectedSourceSize, targetFile)
+        }
+        val mapped = RadicalDictCkrdCodec.openMapped(targetFile, expectedSourceSize)
+            ?: throw IOException("Failed to mmap freshly compiled CKRD cache: ${targetFile.absolutePath}")
+        mountMappedLocked(mapped, targetFile.name)
+        RadicalDictCkrdCodec.cleanupStaleCacheFiles(cacheDir, targetFile.name)
+        return mapped
+    }
+
+    private fun mountMappedLocked(
+        mapped: RadicalDictCkrdCodec.MappedRadicalDict,
+        cacheFileName: String?
+    ) {
+        backend = mapped
+        activeCacheFileName = cacheFileName
+        _loadedCount.value = mapped.recordCount
+        isLoaded = true
+    }
+
+    private fun resolveAssetSize(context: Context, assetName: String): Int = try {
+        context.assets.openFd(assetName).use { afd ->
+            val len = afd.declaredLength
+            if (len in 1L..Int.MAX_VALUE.toLong()) len.toInt() else 0
+        }
+    } catch (_: Exception) {
+        0
     }
 
     private fun loadFromGzipStreamLocked(raw: InputStream) {
@@ -165,110 +227,21 @@ object RadicalDictIndex {
     }
 
     private fun buildIndexFromLines(lines: Sequence<String>) {
-        val loadedRecords = ArrayList<RadicalRecord>(135_000)
-        val exact = HashMap<String, MutableList<RadicalRecord>>(65_536)
-        val prefix2 = HashMap<String, MutableList<RadicalRecord>>(1024)
-        val byPart = HashMap<String, MutableList<RadicalRecord>>(512)
-        val pinyinLookup = HashMap<String, String>(32_768)
-        val byPlainPinyin = HashMap<String, MutableList<RadicalRecord>>(512)
-        val plainCache = HashMap<String, List<String>>(32_768)
-        val seenParts = HashSet<String>(16)
-
-        for (line in lines) {
-            val cols = line.split('\t')
-            if (cols.size >= 2) {
-                val ch = cols[0]
-                val code = cols[1]
-                val weight = cols.getOrNull(2)?.toIntOrNull() ?: 1
-                val pinyin = cols.getOrNull(3).orEmpty()
-                if (pinyin.isNotEmpty() && !pinyinLookup.containsKey(ch)) {
-                    pinyinLookup[ch] = pinyin
-                }
-                val parts = code.split('\'').filter { it.isNotEmpty() }
-                val compact = parts.joinToString("")
-                if (compact.isNotEmpty()) {
-                    val display = parts.joinToString("·")
-                    val rec = RadicalRecord(
-                        char = ch,
-                        displayCode = display,
-                        compactCode = compact,
-                        parts = parts,
-                        weight = weight,
-                        pinyin = pinyin
-                    )
-                    loadedRecords.add(rec)
-                    exact.getOrPut(compact) { ArrayList(4) }.add(rec)
-                    if (compact.length >= 2) {
-                        prefix2.getOrPut(compact.substring(0, 2)) { ArrayList(64) }.add(rec)
-                    }
-                    when (parts.size) {
-                        1 -> byPart.getOrPut(parts[0]) { ArrayList(32) }.add(rec)
-                        2 -> {
-                            byPart.getOrPut(parts[0]) { ArrayList(32) }.add(rec)
-                            if (parts[1] != parts[0]) {
-                                byPart.getOrPut(parts[1]) { ArrayList(32) }.add(rec)
-                            }
-                        }
-                        else -> {
-                            seenParts.clear()
-                            for (p in parts) {
-                                if (seenParts.add(p)) {
-                                    byPart.getOrPut(p) { ArrayList(32) }.add(rec)
-                                }
-                            }
-                        }
-                    }
-                    if (pinyin.isNotEmpty()) {
-                        val plainList = plainCache.getOrPut(pinyin) { extractPlainPinyins(pinyin) }
-                        for (py in plainList) {
-                            byPlainPinyin.getOrPut(py) { ArrayList(32) }.add(rec)
-                        }
-                    }
-                }
-            }
-        }
-
-        records = loadedRecords
-        exactMap = exact
-        prefix2Map = prefix2
-        partToRecords = byPart
-        charToPinyin = pinyinLookup
-        plainPinyinMap = byPlainPinyin
-        _loadedCount.value = loadedRecords.size
+        val built = InMemoryRadicalDict.buildFromLines(lines)
+        backend = built
+        activeCacheFileName = null
+        _loadedCount.value = built.recordCount
         isLoaded = true
     }
 
-    fun lookupPinyin(ch: String): String = charToPinyin[ch].orEmpty()
+    fun lookupPinyin(ch: String): String = backend?.lookupPinyin(ch).orEmpty()
 
     /**
      * Converts tone-marked pinyin strings like `"lín/lìn"` or `"lǜ/lù"` into distinct plain ASCII
      * pinyin syllables (`["lin"]`, `["lv", "lu"]`).
      */
-    internal fun extractPlainPinyins(tonePinyin: String): List<String> {
-        if (tonePinyin.isEmpty()) return emptyList()
-        val out = LinkedHashSet<String>(2)
-        val sb = StringBuilder(8)
-        for (raw in tonePinyin.split('/', ',', ' ', ';')) {
-            sb.setLength(0)
-            for (c in raw.lowercase()) {
-                when (c) {
-                    'ā', 'á', 'ǎ', 'à' -> sb.append('a')
-                    'ē', 'é', 'ě', 'è', 'ê' -> sb.append('e')
-                    'ī', 'í', 'ǐ', 'ì' -> sb.append('i')
-                    'ō', 'ó', 'ǒ', 'ò' -> sb.append('o')
-                    'ū', 'ú', 'ǔ', 'ù' -> sb.append('u')
-                    'ǖ', 'ǘ', 'ǚ', 'ǜ', 'ü' -> sb.append('v')
-                    'ń', 'ň', 'ǹ' -> sb.append('n')
-                    'ḿ' -> sb.append('m')
-                    in 'a'..'z' -> sb.append(c)
-                }
-            }
-            if (sb.isNotEmpty()) {
-                out.add(sb.toString())
-            }
-        }
-        return out.toList()
-    }
+    internal fun extractPlainPinyins(tonePinyin: String): List<String> =
+        RadicalDictCkrdCodec.extractPlainPinyins(tonePinyin)
 
     /**
      * Parses `u<部件>v<读音>` syntax from the query string (already stripped of leading `u`).
@@ -534,6 +507,7 @@ object RadicalDictIndex {
         glyphChecker: ((String) -> Boolean)? = null
     ): List<SymbolEntry> {
         if (!isLoaded) return emptyList()
+        val src = backend ?: return emptyList()
         val trimmed = query.trim().lowercase()
         if (trimmed.isEmpty()) return emptyList()
 
@@ -542,6 +516,7 @@ object RadicalDictIndex {
         if (combined != null) {
             if (combined.pinyinPart.isNotEmpty()) {
                 return searchCombined(
+                    src = src,
                     radicalPart = combined.radicalPart,
                     pinyinPart = combined.pinyinPart,
                     usageMap = usageMap,
@@ -551,13 +526,14 @@ object RadicalDictIndex {
                     glyphCheckerOverride = glyphChecker
                 )
             }
-            return searchRadicalOnly(combined.radicalPart, usageMap, now, maxResults, settings, glyphChecker)
+            return searchRadicalOnly(src, combined.radicalPart, usageMap, now, maxResults, settings, glyphChecker)
         }
 
-        return searchRadicalOnly(trimmed, usageMap, now, maxResults, settings, glyphChecker)
+        return searchRadicalOnly(src, trimmed, usageMap, now, maxResults, settings, glyphChecker)
     }
 
     private fun searchRadicalOnly(
+        src: RadicalLookupSource,
         trimmed: String,
         usageMap: Map<String, SymbolUsageEntity>,
         now: Long,
@@ -584,7 +560,7 @@ object RadicalDictIndex {
             }
         }
 
-        // Phase 1: Exact compact hits (O(1))
+        // Phase 1: Exact compact hits
         val compactVariants = LinkedHashMap<String, Double>(tokenVariants.size + 2)
         fun addCompact(code: String, pen: Double) {
             if (code.isEmpty()) return
@@ -594,29 +570,35 @@ object RadicalDictIndex {
         addCompact(noSpaces, 0.0)
         for ((toks, pen) in tokenVariants) addCompact(toks.joinToString(""), pen)
         for ((variant, pen) in compactVariants) {
-            exactMap[variant]?.forEach { consider(it, 1000.0 + pen) }
+            src.forEachExact(variant) { consider(it, 1000.0 + pen) }
         }
 
         // Phase 2: Inverted-index multi-part subsequence & unordered lookup (skip-first-part capable)
-        val partIndex = partToRecords
         for ((toks, pen) in tokenVariants) {
             if (pen < -40.0 && bestByChar.size >= maxResults / 2) continue
             if (toks.size >= 2) {
-                var smallestBucket: List<RadicalRecord>? = null
+                var smallestPart: String? = null
+                var smallestSize = Int.MAX_VALUE
                 var allPartsIndexed = true
                 for (t in toks) {
-                    val b = partIndex[t]
-                    if (b == null) {
+                    val sz = src.partCount(t)
+                    if (sz == 0) {
                         allPartsIndexed = false
                         break
                     }
-                    if (smallestBucket == null || b.size < smallestBucket.size) smallestBucket = b
+                    if (sz < smallestSize) {
+                        smallestSize = sz
+                        smallestPart = t
+                    }
                 }
-                if (allPartsIndexed && smallestBucket != null) {
+                if (allPartsIndexed && smallestPart != null) {
                     val isNonFuzzy = pen >= -40.0
-                    var scanned = 0
-                    for (rec in smallestBucket) {
-                        if (rec.parts.size < toks.size) continue
+                    src.forEachPartAllTokens(
+                        part = smallestPart,
+                        tokens = toks,
+                        maxScan = if (isNonFuzzy) 0 else 2500,
+                        shouldStop = { bestByChar.size >= maxResults * 2 }
+                    ) { rec ->
                         val extra = (rec.parts.size - toks.size).coerceAtMost(10)
                         when {
                             rec.parts.size == toks.size && rec.parts == toks -> consider(rec, 1000.0 + pen)
@@ -628,41 +610,47 @@ object RadicalDictIndex {
                                 consider(rec, 720.0 - extra * 3.0 + pen)
                             }
                         }
-                        if (!isNonFuzzy && ++scanned >= 2500 && bestByChar.size >= maxResults * 2) break
                     }
                 } else if (pen >= -40.0) {
                     // Partial last syllable (e.g. `linh` -> `["lin", "h"]`)
-                    var prefixSmallest: List<RadicalRecord>? = null
+                    var prefixSmallestPart: String? = null
+                    var prefixSmallestSize = Int.MAX_VALUE
                     var prefixOk = true
                     for (i in 0 until toks.lastIndex) {
-                        val b = partIndex[toks[i]]
-                        if (b == null) {
+                        val sz = src.partCount(toks[i])
+                        if (sz == 0) {
                             prefixOk = false
                             break
                         }
-                        if (prefixSmallest == null || b.size < prefixSmallest.size) prefixSmallest = b
+                        if (sz < prefixSmallestSize) {
+                            prefixSmallestSize = sz
+                            prefixSmallestPart = toks[i]
+                        }
                     }
-                    if (prefixOk && prefixSmallest != null) {
-                        var scanned = 0
-                        for (rec in prefixSmallest) {
-                            if (rec.parts.size >= toks.size && matchesTokensInOrder(rec.parts, toks)) {
-                                val extra = (rec.parts.size - toks.size).coerceAtMost(10)
-                                val base = if (rec.parts[0].startsWith(toks[0])) 760.0 - extra * 5.0 else 700.0 - extra * 5.0
-                                consider(rec, base + pen)
-                            }
-                            if (++scanned >= 3000 && bestByChar.size >= maxResults * 2) break
+                    if (prefixOk && prefixSmallestPart != null) {
+                        src.forEachPartTokensInOrder(
+                            part = prefixSmallestPart,
+                            tokens = toks,
+                            maxScan = 3000,
+                            shouldStop = { bestByChar.size >= maxResults * 2 }
+                        ) { rec ->
+                            val extra = (rec.parts.size - toks.size).coerceAtMost(10)
+                            val base = if (rec.parts[0].startsWith(toks[0])) 760.0 - extra * 5.0 else 700.0 - extra * 5.0
+                            consider(rec, base + pen)
                         }
                     }
                 }
             } else if (toks.size == 1 && pen >= -40.0 && toks[0].length >= 2) {
-                val bucket = partIndex[toks[0]]
-                if (bucket != null && bestByChar.size < maxResults * 2) {
-                    var scanned = 0
-                    for (rec in bucket) {
+                val singlePart = toks[0]
+                if (src.partCount(singlePart) > 0 && bestByChar.size < maxResults * 2) {
+                    src.forEachPartSingle(
+                        part = singlePart,
+                        maxScan = 2000,
+                        shouldStop = { bestByChar.size >= maxResults * 2 }
+                    ) { rec ->
                         val extra = (rec.parts.size - 1).coerceAtMost(8)
-                        val base = if (rec.parts[0] == toks[0]) 780.0 - extra * 8.0 else 640.0 - extra * 6.0
+                        val base = if (rec.parts[0] == singlePart) 780.0 - extra * 8.0 else 640.0 - extra * 6.0
                         consider(rec, base + pen)
-                        if (++scanned >= 2000 && bestByChar.size >= maxResults * 2) break
                     }
                 }
             }
@@ -675,23 +663,20 @@ object RadicalDictIndex {
                 if (variant.length < 2 || (fPen < -40.0 && bestByChar.size >= maxResults / 2)) continue
                 val p2 = variant.substring(0, 2)
                 if (!scannedBuckets.add("$p2|$variant")) continue
-                val bucket = prefix2Map[p2] ?: continue
-                var scanned = 0
-                for (rec in bucket) {
-                    if (rec.compactCode.startsWith(variant)) {
-                        val exactnessPenalty = (rec.compactCode.length - variant.length).coerceAtMost(20)
-                        consider(rec, 680.0 + fPen - exactnessPenalty * 4.0)
-                    }
-                    if (++scanned >= 4000 && bestByChar.size >= maxResults * 2) break
+                src.forEachPrefix2(
+                    prefix2 = p2,
+                    variant = variant,
+                    maxScan = 4000,
+                    shouldStop = { bestByChar.size >= maxResults * 2 }
+                ) { rec ->
+                    val exactnessPenalty = (rec.compactCode.length - variant.length).coerceAtMost(20)
+                    consider(rec, 680.0 + fPen - exactnessPenalty * 4.0)
                 }
             }
         } else {
             for ((sv, fPen) in expandRadicalSyllable(noSpaces, settings)) {
-                for (rec in records) {
-                    if (rec.compactCode.startsWith(sv)) {
-                        consider(rec, 620.0 + fPen)
-                        if (bestByChar.size >= maxResults * 2) break
-                    }
+                src.forEachAllStartingWith(sv, { bestByChar.size >= maxResults * 2 }) {
+                    consider(it, 620.0 + fPen)
                 }
             }
         }
@@ -701,11 +686,12 @@ object RadicalDictIndex {
 
     /**
      * Combined `u<部件>v<读音>` search:
-     * Uses `plainPinyinMap` (~410 syllable buckets) to narrow candidate records by pronunciation first
+     * Uses `plainPinyin` (~410 syllable buckets) to narrow candidate records by pronunciation first
      * (supporting exact, prefix, and fuzzy pronunciation), then filters & ranks by radical component
      * matching (exact full code, ordered multi-parts, unordered multi-parts, single part, or prefix).
      */
     private fun searchCombined(
+        src: RadicalLookupSource,
         radicalPart: String,
         pinyinPart: String,
         usageMap: Map<String, SymbolUsageEntity>,
@@ -757,35 +743,35 @@ object RadicalDictIndex {
             return best
         }
 
-        fun evaluateBucket(bucket: List<RadicalRecord>, pyScore: Double) {
-            for (rec in bucket) {
-                val radScore = scoreRadicalMatch(rec)
-                if (radScore <= Double.NEGATIVE_INFINITY) continue
-                val usage = usageMap[rec.char]
-                val frecency = if (usage != null) {
-                    SymbolRepository.frecencyScore(usage.useCount, usage.lastUsedAt, now)
-                } else 0.0
-                val total = pyScore + radScore + frecency * 60.0 + ln(rec.weight.toDouble() + 1.0) * 14.0 + rareExtPenalty(rec)
-                val existing = bestByChar[rec.char]
-                if (existing == null || total > existing.second) {
-                    bestByChar[rec.char] = rec to total
-                }
+        fun evaluateRecord(rec: RadicalRecord, pyScore: Double) {
+            val radScore = scoreRadicalMatch(rec)
+            if (radScore <= Double.NEGATIVE_INFINITY) return
+            val usage = usageMap[rec.char]
+            val frecency = if (usage != null) {
+                SymbolRepository.frecencyScore(usage.useCount, usage.lastUsedAt, now)
+            } else 0.0
+            val total = pyScore + radScore + frecency * 60.0 + ln(rec.weight.toDouble() + 1.0) * 14.0 + rareExtPenalty(rec)
+            val existing = bestByChar[rec.char]
+            if (existing == null || total > existing.second) {
+                bestByChar[rec.char] = rec to total
             }
         }
 
         val visitedPinyins = HashSet<String>(16)
         for ((py, pyPen) in pyQueries) {
             if (visitedPinyins.add(py)) {
-                plainPinyinMap[py]?.let { bucket -> evaluateBucket(bucket, 520.0 + pyPen) }
+                val score = 520.0 + pyPen
+                src.forEachPlainPinyin(py) { evaluateRecord(it, score) }
             }
         }
 
         for ((py, pyPen) in pyQueries) {
             if (pyPen < -250.0 && bestByChar.size >= maxResults) continue
-            for ((key, bucket) in plainPinyinMap) {
-                if (key.length > py.length && key.startsWith(py) && visitedPinyins.add(key)) {
+            for (key in src.plainPinyinKeysWithPrefix(py)) {
+                if (key.length > py.length && visitedPinyins.add(key)) {
                     val lenPen = (key.length - py.length).coerceAtMost(6) * 18.0
-                    evaluateBucket(bucket, 340.0 + pyPen - lenPen)
+                    val score = 340.0 + pyPen - lenPen
+                    src.forEachPlainPinyin(key) { evaluateRecord(it, score) }
                 }
             }
         }
@@ -871,7 +857,7 @@ object RadicalDictIndex {
         return true
     }
 
-    private fun matchesTokensInOrder(parts: List<String>, tokens: List<String>): Boolean {
+    internal fun matchesTokensInOrder(parts: List<String>, tokens: List<String>): Boolean {
         if (tokens.size > parts.size) return false
         var pIdx = 0
         for (token in tokens) {

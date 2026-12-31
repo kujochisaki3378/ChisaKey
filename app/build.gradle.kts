@@ -25,6 +25,7 @@ android {
         versionCode = 23
         versionName = "1.8.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        resourceConfigurations += listOf("zh", "zh-rCN", "zh-rTW", "zh-rHK", "en", "ja")
     }
 
     signingConfigs {
