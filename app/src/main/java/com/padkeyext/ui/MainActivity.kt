@@ -105,7 +105,7 @@ internal enum class SettingsNav(
     APPEARANCE("appearance", R.drawable.chisa_nav_appearance, "外观与主题", "主题 · 日夜配对 · 配色 · 工具栏"),
     HARDWARE("hardware", R.drawable.chisa_nav_hardware, "外接键盘", "候选大小 · 软键盘策略 · 热键 · 屏蔽"),
     CLIPBOARD("clipboard", R.drawable.chisa_nav_clipboard, "剪贴板与排版", "粘贴胶囊 · 隐私清理 · 智能标点 · 空格排版"),
-    LEXICON("lexicon", R.drawable.chisa_nav_lexicon, "词库与备份", "扩展词库 · 自定义词条 · 学习词 · 整机备份");
+    LEXICON("lexicon", R.drawable.chisa_nav_lexicon, "词库与备份", "云同步 · 扩展词库 · 自定义词条 · 学习词 · 备份");
 
     companion object {
         val primaryEntries: List<SettingsNav> = entries.filter { it.showInPrimaryNav }
@@ -218,6 +218,8 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             com.padkeyext.data.prefs.GithubMirrorRouter.init(context)
+            com.padkeyext.data.sync.CloudSyncManager.init(context)
+            com.padkeyext.data.sync.CloudSyncManager.triggerAutoSyncIfDue(context, database)
             PinyinDictIndex.ensureLoaded(context)
             ExtensionDictManager.init(context)
             com.padkeyext.data.pinyin.ExternalGramManager.init(context)

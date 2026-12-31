@@ -132,11 +132,11 @@ val SETTINGS_SEARCH_INDEX: List<SettingsQuickSearchEntry> = listOf(
     SettingsQuickSearchEntry("外接键盘快捷键、热键、浮条与字母长按", "实体 物理 蓝牙 快捷键 热键 alt+v alt+s 浮条 角落 长按 映射 kuaijiejian", "hardware", sectionKey = SettingsSectionKeys.HARDWARE_LETTER_LONG_PRESS),
     SettingsQuickSearchEntry("应用屏蔽 / 直通列表（Moonlight 串流 / Termux 终端 / 密码管理器）", "屏蔽 直通 moonlight termux parsec steam 串流 终端 密码 包名 pingbi zhitong", "hardware", sectionKey = SettingsSectionKeys.HARDWARE_PASSTHROUGH_APPS),
     // ── 词库与备份 ──
+    SettingsQuickSearchEntry("多端云同步（WebDAV / 坚果云 / Nextcloud / 端到端加密 / 手机平板同步）", "云同步 同步 webdav 坚果云 nextcloud 网盘 多端 手机 平板 加密 口令 yuntongbu tongbu jianguoyun", "lexicon"),
     SettingsQuickSearchEntry("扩展专业词库（白霜 / 万象 / 萌娘 / 搜狗直导）与 Tier-3 权重归一化", "专业词库 ext dict 扩展 词库 tier-3 归一化 权重 白霜 万象 萌娘 搜狗 ciku", "lexicon"),
     SettingsQuickSearchEntry("本地导入词库（.scel / .yaml）& 高阶语言模型（Rime .gram 外挂下载/导入）", "本地 导入 词库 scel yaml 清空 语言模型 语法模型 gram 万象 外挂 yuyanmoxing moxing bendi daoru", "lexicon"),
     SettingsQuickSearchEntry("自定义词条与自动学习词条 & 选择性配置导出与备份恢复", "词条 自定义 学习 导出 导入 备份 恢复 选择性 cikao beifen", "lexicon")
 )
-
 val SETTINGS_SUGGESTED_QUERIES: List<String> = listOf(
     "双拼", "模糊音", "震动", "主题预设", "分体", "符号微触控", "标点", "Tier-3"
 )

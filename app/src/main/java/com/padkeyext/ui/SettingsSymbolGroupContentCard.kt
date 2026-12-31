@@ -309,7 +309,7 @@ internal fun SettingsSymbolGroupContentCard(
                 }
                 if (originalBody != null && originalBody != cleanBody) {
                     val origBuiltIn = SymbolAssetsIndex.kaomojiEntries.any { it.symbol == originalBody }
-                    CustomLexiconStore.removeOrHideKaomoji(originalBody, origBuiltIn)
+                    CustomLexiconStore.removeOrHideKaomoji(originalBody, origBuiltIn); if (!origBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.KAOMOJI, originalBody)
                 }
                 CustomLexiconStore.upsertCustomKaomoji(
                     CustomSymbolRecord(cleanBody, name.trim().ifEmpty { cleanBody.lineSequence().firstOrNull().orEmpty() }, trigs, subGroup.trim())
@@ -322,7 +322,7 @@ internal fun SettingsSymbolGroupContentCard(
                 }
                 if (originalBody != null && originalBody != cleanBody) {
                     val origBuiltIn = SymbolAssetsIndex.emojiEntries.any { it.symbol == originalBody }
-                    CustomLexiconStore.removeOrHideEmoji(originalBody, origBuiltIn)
+                    CustomLexiconStore.removeOrHideEmoji(originalBody, origBuiltIn); if (!origBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.EMOJI, originalBody)
                 }
                 CustomLexiconStore.upsertCustomEmoji(
                     CustomSymbolRecord(cleanBody, name.trim().ifEmpty { cleanBody }, trigs, subGroup.trim())
@@ -335,7 +335,7 @@ internal fun SettingsSymbolGroupContentCard(
                 }
                 if (originalBody != null && originalBody != cleanBody) {
                     val origBuiltIn = SymbolRepository.allSymbols.any { it.symbol == originalBody }
-                    CustomLexiconStore.removeOrHideSymbol(originalBody, origBuiltIn)
+                    CustomLexiconStore.removeOrHideSymbol(originalBody, origBuiltIn); if (!origBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.SYMBOL, originalBody)
                 }
                 CustomLexiconStore.upsertCustomSymbol(
                     CustomSymbolRecord(cleanBody, name.trim().ifEmpty { cleanBody }, trigs, subGroup.trim())
@@ -759,9 +759,9 @@ internal fun SettingsSymbolGroupContentCard(
                                     }) { Text("改") }
                                     TextButton(onClick = {
                                         when (effectiveGroupKey) {
-                                            kaomojiKey -> CustomLexiconStore.removeOrHideKaomoji(row.body, row.isBuiltIn)
-                                            emojiKey -> CustomLexiconStore.removeOrHideEmoji(row.body, row.isBuiltIn)
-                                            mathKey -> CustomLexiconStore.removeOrHideSymbol(row.body, row.isBuiltIn)
+                                            kaomojiKey -> { CustomLexiconStore.removeOrHideKaomoji(row.body, row.isBuiltIn); if (!row.isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.KAOMOJI, row.body) }
+                                            emojiKey -> { CustomLexiconStore.removeOrHideEmoji(row.body, row.isBuiltIn); if (!row.isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.EMOJI, row.body) }
+                                            mathKey -> { CustomLexiconStore.removeOrHideSymbol(row.body, row.isBuiltIn); if (!row.isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.SYMBOL, row.body) }
                                             else -> activeCustomGroup?.let {
                                                 CustomLexiconStore.removeVGroupItem(it.prefix, row.body)
                                             }
@@ -884,7 +884,7 @@ internal fun SettingsSymbolGroupContentCard(
             confirmButton = {
                 Button(onClick = {
                     val deletedPrefix = activeCustomGroup.prefix
-                    CustomLexiconStore.deleteVGroup(deletedPrefix)
+                    CustomLexiconStore.deleteVGroup(deletedPrefix); com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.VGROUP, deletedPrefix)
                     showDeleteGroupConfirm = false
                     feedback = "已删除分组 v$deletedPrefix"
                     onGroupDeleted(SymbolGroupKey.custom(deletedPrefix))

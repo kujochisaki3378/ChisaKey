@@ -700,6 +700,7 @@ class PadKeyImeService : InputMethodService() {
             inlineLexicon.syncFloatingImeBar()
         }
         super.onFinishInputView(finishingInput)
+        com.padkeyext.data.sync.CloudSyncManager.triggerAutoSyncIfDue(applicationContext, database)
     }
 
     override fun onFinishInput() {

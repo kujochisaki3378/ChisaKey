@@ -679,17 +679,22 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
         if (isKaomoji) {
             val isBuiltIn = SymbolAssetsIndex.kaomojiEntries.any { it.symbol == entry.symbol }
             CustomLexiconStore.removeOrHideKaomoji(entry.symbol, isBuiltIn)
+            if (!isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.KAOMOJI, entry.symbol)
         } else if (isEmoji) {
             val isBuiltIn = SymbolAssetsIndex.emojiEntries.any { it.symbol == entry.symbol }
             CustomLexiconStore.removeOrHideEmoji(entry.symbol, isBuiltIn)
+            if (!isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.EMOJI, entry.symbol)
         } else if (!removedFromVGroup) {
             val isBuiltIn = SymbolRepository.allSymbols.any { it.symbol == entry.symbol }
             CustomLexiconStore.removeOrHideSymbol(entry.symbol, isBuiltIn = isBuiltIn)
+            if (!isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.SYMBOL, entry.symbol)
             if (entry.category == SymbolRepository.CAT_CUSTOM) {
                 val isBuiltInKm = SymbolAssetsIndex.kaomojiEntries.any { it.symbol == entry.symbol }
                 CustomLexiconStore.removeOrHideKaomoji(entry.symbol, isBuiltIn = isBuiltInKm)
+                if (!isBuiltInKm) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.KAOMOJI, entry.symbol)
                 val isBuiltInEm = SymbolAssetsIndex.emojiEntries.any { it.symbol == entry.symbol }
                 CustomLexiconStore.removeOrHideEmoji(entry.symbol, isBuiltIn = isBuiltInEm)
+                if (!isBuiltInEm) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.EMOJI, entry.symbol)
             }
         }
         val ov = _uiState.value.overlayState
@@ -743,9 +748,9 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
         val origCat = draft.originalCategory ?: draft.category
         if (origSym != null && (origSym != cleanBody || origCat != draft.category)) {
             when (origCat) {
-                InlineLexiconCategory.KAOMOJI -> CustomLexiconStore.removeOrHideKaomoji(origSym, draft.isBuiltIn)
-                InlineLexiconCategory.EMOJI -> CustomLexiconStore.removeOrHideEmoji(origSym, draft.isBuiltIn)
-                InlineLexiconCategory.SYMBOL -> CustomLexiconStore.removeOrHideSymbol(origSym, draft.isBuiltIn)
+                InlineLexiconCategory.KAOMOJI -> { CustomLexiconStore.removeOrHideKaomoji(origSym, draft.isBuiltIn); if (!draft.isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.KAOMOJI, origSym) }
+                InlineLexiconCategory.EMOJI -> { CustomLexiconStore.removeOrHideEmoji(origSym, draft.isBuiltIn); if (!draft.isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.EMOJI, origSym) }
+                InlineLexiconCategory.SYMBOL -> { CustomLexiconStore.removeOrHideSymbol(origSym, draft.isBuiltIn); if (!draft.isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.SYMBOL, origSym) }
                 InlineLexiconCategory.PHRASE -> Unit
             }
         }
@@ -775,12 +780,14 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
                     return
                 }
                 serviceScope.launch(Dispatchers.IO) {
+                    val nowMs = System.currentTimeMillis()
                     val entities = codes.map { code ->
                         UserWordEntity(
                             code = code,
                             word = cleanBody,
                             weight = 120_000,
                             useCount = 1,
+                            lastUsedAt = nowMs,
                             isCustom = true
                         )
                     }
@@ -800,6 +807,7 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
         val canonical = resolveCanonicalPinyinCode(raw, state, isFullComposing = true)
             .ifEmpty { raw.lowercase().replace("'", "") }
         PinyinEngine.forgetLearnedWordAsync(canonical, cand.commitText, serviceScope, database)
+        com.padkeyext.data.sync.CloudSyncManager.recordDeletedWord(this, canonical, cand.commitText)
         serviceScope.launch(Dispatchers.IO) {
             database.userWordDao().deleteExact(canonical, cand.commitText)
             val allWords = database.userWordDao().getAllWords()

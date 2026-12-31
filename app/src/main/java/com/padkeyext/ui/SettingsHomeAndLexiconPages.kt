@@ -461,6 +461,9 @@ internal fun SettingsLexiconAndBackupPage(
         }
     }
 
+    // -1. Multi-device WebDAV Cloud Sync Card (BYOS, optional AES-256-GCM E2EE)
+    SettingsCloudSyncCard(database = database)
+
     // 0. On-Demand Specialty Domain Dictionary Packs Store (keeps base APK <10 MB!)
     SettingsExtDictPacksCard()
 

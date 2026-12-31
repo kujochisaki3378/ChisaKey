@@ -559,7 +559,7 @@ fun SettingsLexiconSection(
                                             database.userWordDao().deleteById(oldId)
                                         }
                                         database.userWordDao().upsert(
-                                            UserWordEntity(code = cleanCode, word = rawVal, weight = 80_000, isCustom = true)
+                                            UserWordEntity(code = cleanCode, word = rawVal, weight = 80_000, lastUsedAt = System.currentTimeMillis(), isCustom = true)
                                         )
                                         withContext(Dispatchers.Main) {
                                             feedback = "已保存词条：$cleanCode → $rawVal"
@@ -640,7 +640,7 @@ fun SettingsLexiconSection(
                                         )
                                     },
                                     onDelete = {
-                                        scope.launch(Dispatchers.IO) { database.userWordDao().deleteById(item.id) }
+                                        scope.launch(Dispatchers.IO) { database.userWordDao().deleteById(item.id); com.padkeyext.data.sync.CloudSyncManager.recordDeletedWord(context, item.code, item.word) }
                                         feedback = "已删除词条：${item.word}"
                                     }
                                 )
@@ -669,7 +669,7 @@ fun SettingsLexiconSection(
                                         )
                                     },
                                     onDelete = {
-                                        scope.launch(Dispatchers.IO) { database.userWordDao().deleteById(item.id) }
+                                        scope.launch(Dispatchers.IO) { database.userWordDao().deleteById(item.id); com.padkeyext.data.sync.CloudSyncManager.recordDeletedWord(context, item.code, item.word) }
                                         feedback = "已忘词删除：${item.word}"
                                     }
                                 )
@@ -705,7 +705,7 @@ fun SettingsLexiconSection(
                                         )
                                     },
                                     onDelete = {
-                                        CustomLexiconStore.removeOrHideKaomoji(entry.symbol, isBuiltIn)
+                                        CustomLexiconStore.removeOrHideKaomoji(entry.symbol, isBuiltIn); if (!isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.KAOMOJI, entry.symbol)
                                         feedback = if (isBuiltIn) "已隐藏内置颜文字：${entry.symbol}" else "已删除自定义颜文字：${entry.symbol}"
                                     }
                                 )
@@ -746,7 +746,7 @@ fun SettingsLexiconSection(
                                         )
                                     },
                                     onDelete = {
-                                        CustomLexiconStore.removeOrHideEmoji(entry.symbol, isBuiltIn)
+                                        CustomLexiconStore.removeOrHideEmoji(entry.symbol, isBuiltIn); if (!isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.EMOJI, entry.symbol)
                                         feedback = if (isBuiltIn) "已隐藏内置 Emoji：${entry.symbol}" else "已删除自定义 Emoji：${entry.symbol}"
                                     }
                                 )
@@ -798,7 +798,7 @@ fun SettingsLexiconSection(
                                         )
                                     },
                                     onDelete = {
-                                        CustomLexiconStore.removeOrHideSymbol(row.sym, isBuiltIn)
+                                        CustomLexiconStore.removeOrHideSymbol(row.sym, isBuiltIn); if (!isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.SYMBOL, row.sym)
                                         feedback = "已移除符号：${row.sym}"
                                     }
                                 )
@@ -889,7 +889,7 @@ fun SettingsLexiconSection(
                                         database.userWordDao().deleteById(oldId)
                                     }
                                     database.userWordDao().upsert(
-                                        UserWordEntity(code = cleanCode, word = rawVal, weight = 80_000, isCustom = true)
+                                        UserWordEntity(code = cleanCode, word = rawVal, weight = 80_000, lastUsedAt = System.currentTimeMillis(), isCustom = true)
                                     )
                                     withContext(Dispatchers.Main) {
                                         feedback = "已保存词条：$cleanCode → ${rawVal.lineSequence().firstOrNull().orEmpty()}"
@@ -899,7 +899,7 @@ fun SettingsLexiconSection(
                             LexiconTab.KAOMOJI -> {
                                 val trigs = rawCode.split(',', '，', ';', '；').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
                                 if (activeModal.originalSymbol != null && activeModal.originalSymbol != rawVal) {
-                                    CustomLexiconStore.removeOrHideKaomoji(activeModal.originalSymbol, activeModal.isBuiltIn)
+                                    CustomLexiconStore.removeOrHideKaomoji(activeModal.originalSymbol, activeModal.isBuiltIn); if (!activeModal.isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.KAOMOJI, activeModal.originalSymbol)
                                 }
                                 CustomLexiconStore.upsertCustomKaomoji(
                                     CustomSymbolRecord(rawVal, activeModal.name.trim().ifEmpty { rawVal.lineSequence().firstOrNull().orEmpty() }, trigs)
@@ -909,7 +909,7 @@ fun SettingsLexiconSection(
                             LexiconTab.EMOJI -> {
                                 val trigs = rawCode.split(',', '，', ';', '；').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
                                 if (activeModal.originalSymbol != null && activeModal.originalSymbol != rawVal) {
-                                    CustomLexiconStore.removeOrHideEmoji(activeModal.originalSymbol, activeModal.isBuiltIn)
+                                    CustomLexiconStore.removeOrHideEmoji(activeModal.originalSymbol, activeModal.isBuiltIn); if (!activeModal.isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.EMOJI, activeModal.originalSymbol)
                                 }
                                 CustomLexiconStore.upsertCustomEmoji(
                                     CustomSymbolRecord(rawVal, activeModal.name.trim().ifEmpty { rawVal }, trigs)
@@ -919,7 +919,7 @@ fun SettingsLexiconSection(
                             LexiconTab.SYMBOLS -> {
                                 val trigs = rawCode.split(',', '，', ';', '；').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
                                 if (activeModal.originalSymbol != null && activeModal.originalSymbol != rawVal) {
-                                    CustomLexiconStore.removeOrHideSymbol(activeModal.originalSymbol, activeModal.isBuiltIn)
+                                    CustomLexiconStore.removeOrHideSymbol(activeModal.originalSymbol, activeModal.isBuiltIn); if (!activeModal.isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.SYMBOL, activeModal.originalSymbol)
                                 }
                                 CustomLexiconStore.upsertCustomSymbol(
                                     CustomSymbolRecord(rawVal, activeModal.name.trim().ifEmpty { rawVal }, trigs)
