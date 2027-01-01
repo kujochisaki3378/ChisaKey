@@ -100,6 +100,7 @@ data class CategorySummary(
 data class BenchmarkReport(
     val tag: String,
     val profile: String,
+    val contextMode: String = "context_aware",
     val gitCommit: String,
     val timestamp: String = OffsetDateTime.now().toString(),
     val dataset: String,
@@ -169,6 +170,7 @@ object BenchmarkJson {
         append("  \"benchmark\": \"").append(BenchmarkReport.FORMAT_VERSION).append("\",\n")
         append("  \"tag\": ").append(str(report.tag)).append(",\n")
         append("  \"profile\": ").append(str(report.profile)).append(",\n")
+        append("  \"context_mode\": ").append(str(report.contextMode)).append(",\n")
         append("  \"git_commit\": ").append(str(report.gitCommit)).append(",\n")
         append("  \"timestamp\": ").append(str(report.timestamp)).append(",\n")
         append("  \"dataset\": ").append(str(report.dataset)).append(",\n")

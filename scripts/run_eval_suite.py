@@ -3,20 +3,21 @@
 One-click end-to-end evaluation & regression pipeline for ChisaKey.
 
 Example:
-    py scripts/run_eval_suite.py --tag v1.8.1 --with-apk app/build/outputs/apk/release/app-release.apk
+    py scripts/run_eval_suite.py --tag v1.8.2 --with-apk app/build/outputs/apk/release/app-release.apk
     py scripts/run_eval_suite.py --tag dev_check --quick
 
-Stages:
-  1. Offline binary asset & optional APK mmap/size gate (`scripts/verify_assets.py`)
-  2. Full JVM unit tests & architecture guardrails (`gradlew :app:testDebugUnitTest`, optional `:app:lintDebug`)
-  3. ChisaKey benchmark runs (`b0_regress`, `zh_pinyin_v01`, `blind_v1`)
-  4. Local librime 1.18.0 competitor alignment (cached by default; auto-runs missing competitors
-     or all competitors when `--refresh-competitors` is passed):
-       - `rime_ice`           (雾凇纯词库)
-       - `rime_ice_gram`      (雾凇 + 万象语法模型)
-       - `rime_wanxiang_gram` (万象 + 语法模型)
-       - `cyime_rime_gram`    (CyIME 重校雾凇词频 + 万象语法模型，标准 librime 对照)
-  5. Markdown summary report + regression gate verdict (`benchmark/results/eval_report_<tag>.md`)
+Fairness & Reporting Contract (Batch 2A / P1-1 + P1-2):
+  1. Primary cross-engine leaderboard (`Clean Pinyin`) strictly compares engines
+     under IDENTICAL switches:
+       - `context_mode == "stateless"` (`CHISA_BENCH_IGNORE_CONTEXT=1`)
+       - fuzzy & typo correction OFF (`--profile strict` for ChisaKey; stock Rime)
+       - evaluated strictly on Clean Pinyin buckets (excluding `b5_fuzzy` & `b5_typo`)
+  2. Robustness sub-table separately reports `b5_fuzzy` & `b5_typo` (stateless),
+     showing ChisaKey (`default` fuzzy+typo ON vs `strict` OFF) alongside Rime with
+     switch states explicitly disclosed.
+  3. Context-Aware report is emitted in its own isolated section comparing ChisaKey
+     `stateless` vs `context_aware` on cases with non-empty `context` — NEVER mixed
+     into the primary cross-engine table against stateless Rime.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import math
 import os
 import subprocess
 import sys
@@ -38,12 +40,13 @@ RESULTS_DIR = ROOT / "benchmark" / "results"
 COMPETITORS_DIR = ROOT / "benchmark" / "competitors"
 
 DEFAULT_JAVA_HOME = r"C:\Program Files\Java\jdk-21.0.12"
-DEFAULT_BASELINE = RESULTS_DIR / "chisa_v173_p25_blind.json"
+
+ROBUSTNESS_CATEGORIES = frozenset({"b5_fuzzy", "b5_typo"})
 
 DATASETS = (
     ("b0", "b0_regress.jsonl", "回归红线 (20)"),
     ("zh_v01", "zh_pinyin_v01.jsonl", "日常基准 (64)"),
-    ("blind_v1", "blind_v1.jsonl", "大规模盲测 (2,764)"),
+    ("blind_v2", "blind_v2.jsonl", "零泄漏盲测 v2 (2,764)"),
 )
 
 
@@ -68,7 +71,7 @@ COMPETITORS: tuple[CompetitorSpec, ...] = (
         user_dir=COMPETITORS_DIR / "cyime_rime_user",
         log_dir=COMPETITORS_DIR / "cyime_rime_log",
         result_prefix="cyime_rime_gram",
-        note="CyIME 聊天重校雾凇词频 + wanxiang-lts-zh-hans.gram（标准 librime 1.18.0，不含 Android 端 t9_sentence.onnx）",
+        note="CyIME 重校雾凇词频 + wanxiang-lts-zh-hans.gram（librime 1.18.0，无上下文、无模糊音/纠错）",
     ),
     CompetitorSpec(
         id="rime_wanxiang_gram",
@@ -78,6 +81,7 @@ COMPETITORS: tuple[CompetitorSpec, ...] = (
         user_dir=COMPETITORS_DIR / "rime_wanxiang_user",
         log_dir=COMPETITORS_DIR / "rime_wanxiang_log",
         result_prefix="rime_wanxiang_gram",
+        note="万象 Rime + wanxiang-lts-zh-hans.gram（librime 1.18.0，无上下文、无模糊音/纠错）",
     ),
     CompetitorSpec(
         id="rime_ice_gram",
@@ -87,6 +91,7 @@ COMPETITORS: tuple[CompetitorSpec, ...] = (
         user_dir=COMPETITORS_DIR / "rime_ice_gram_user",
         log_dir=COMPETITORS_DIR / "rime_ice_gram_log",
         result_prefix="rime_ice_gram",
+        note="雾凇 Rime + wanxiang-lts-zh-hans.gram（librime 1.18.0，无上下文、无模糊音/纠错）",
     ),
     CompetitorSpec(
         id="rime_ice",
@@ -96,6 +101,7 @@ COMPETITORS: tuple[CompetitorSpec, ...] = (
         user_dir=COMPETITORS_DIR / "rime_ice_user",
         log_dir=COMPETITORS_DIR / "rime_ice_log",
         result_prefix="rime_ice",
+        note="雾凇 Rime 纯词库（librime 1.18.0，无上下文、无模糊音/纠错）",
     ),
 )
 
@@ -162,9 +168,7 @@ def resolve_android_sdk(env: dict[str, str], repo_root: Path) -> tuple[str, str]
         val = (env.get(var_name) or "").strip()
         if val:
             if not Path(val).is_dir():
-                raise RuntimeError(
-                    f"Android SDK directory from {var_name} does not exist: {val}"
-                )
+                raise RuntimeError(f"Android SDK directory from {var_name} does not exist: {val}")
             return val, var_name
     local_sdk = read_local_properties_sdk_dir(repo_root)
     if local_sdk:
@@ -235,6 +239,74 @@ def load_json(path: Path) -> dict | None:
         return None
 
 
+def load_dataset_context_ids(path: Path) -> set[str]:
+    ids: set[str] = set()
+    if not path.is_file():
+        return ids
+    for raw in path.read_text(encoding="utf-8-sig").splitlines():
+        s = raw.strip()
+        if not s or s.startswith("#"):
+            continue
+        obj = json.loads(s)
+        if (obj.get("context") or "").strip():
+            ids.add(str(obj["id"]))
+    return ids
+
+
+def percentile(sorted_values: list[float], p: float) -> float:
+    if not sorted_values:
+        return 0.0
+    if len(sorted_values) == 1:
+        return sorted_values[0]
+    clamped = max(0.0, min(100.0, p))
+    rank = max(1, math.ceil(clamped / 100.0 * len(sorted_values)))
+    return sorted_values[min(rank - 1, len(sorted_values) - 1)]
+
+
+def aggregate_cases(cases: list[dict]) -> dict:
+    total = len(cases)
+    if total == 0:
+        return {
+            "total": 0,
+            "top1_hits": 0,
+            "top3_hits": 0,
+            "top1_accuracy": 0.0,
+            "top3_hit_rate": 0.0,
+            "mrr": 0.0,
+            "cer": 0.0,
+            "avg_ms": 0.0,
+            "p50_ms": 0.0,
+            "p95_ms": 0.0,
+        }
+    top1_hits = sum(1 for c in cases if int(c.get("matched_rank", 0)) == 1)
+    top3_hits = sum(1 for c in cases if 1 <= int(c.get("matched_rank", 0)) <= 3)
+    mrr = sum((1.0 / int(c["matched_rank"])) if int(c.get("matched_rank", 0)) > 0 else 0.0 for c in cases) / total
+    sum_dist = sum(int(c.get("edit_distance", 0)) for c in cases)
+    sum_len = sum(int(c.get("target_length", 0)) for c in cases)
+    cer = (sum_dist / sum_len) if sum_len > 0 else 0.0
+    lats = sorted(float(c.get("latency_ms", 0.0)) for c in cases)
+    return {
+        "total": total,
+        "top1_hits": top1_hits,
+        "top3_hits": top3_hits,
+        "top1_accuracy": top1_hits / total,
+        "top3_hit_rate": top3_hits / total,
+        "mrr": mrr,
+        "cer": cer,
+        "avg_ms": sum(lats) / total,
+        "p50_ms": percentile(lats, 50.0),
+        "p95_ms": percentile(lats, 95.0),
+    }
+
+
+def filter_clean_cases(report: dict) -> list[dict]:
+    return [c for c in (report.get("cases") or []) if c.get("category") not in ROBUSTNESS_CATEGORIES]
+
+
+def filter_category_cases(report: dict, category: str) -> list[dict]:
+    return [c for c in (report.get("cases") or []) if c.get("category") == category]
+
+
 def fmt_pct(v: float | None) -> str:
     return "-" if v is None else f"{v * 100:.2f}%"
 
@@ -257,13 +329,14 @@ def fmt_delta_pp(after: float | None, before: float | None) -> str:
 def main() -> int:
     configure_stdio()
     parser = argparse.ArgumentParser(description="ChisaKey one-click automated evaluation & regression pipeline")
-    parser.add_argument("--tag", default="latest", help="Snapshot tag, e.g. v1.8.1")
+    parser.add_argument("--tag", default="latest", help="Snapshot tag, e.g. v1.8.2")
     parser.add_argument("--quick", action="store_true", help="Skip full unit test suite & zh_v01 for fast iteration")
     parser.add_argument("--with-lint", action="store_true", help="Also run :app:lintDebug")
     parser.add_argument("--with-apk", type=Path, default=None, help="Optional APK path to verify via verify_assets.py")
     parser.add_argument("--refresh-competitors", action="store_true", help="Force re-run all local librime competitors")
-    parser.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE, help="Baseline blind_v1 JSON for regression check")
-    parser.add_argument("--max-top1-drop", type=float, default=0.003, help="Max allowed blind_v1 Top-1 drop vs baseline")
+    parser.add_argument("--skip-context-report", action="store_true", help="Skip the separate Context-Aware run")
+    parser.add_argument("--baseline", type=Path, default=None, help="Optional blind_v2 strict-stateless baseline JSON")
+    parser.add_argument("--max-top1-drop", type=float, default=0.003, help="Max allowed Clean Pinyin Top-1 drop vs baseline")
     parser.add_argument("--min-b0-top1", type=float, default=0.95, help="Minimum required Top-1 on b0_regress")
     args = parser.parse_args()
 
@@ -279,7 +352,7 @@ def main() -> int:
     gate_failures: list[str] = []
     stage_timings: list[tuple[str, bool, float]] = []
 
-    # ── Stage 1: Asset & APK verification ──
+    # ── Stage 1: Asset & APK verification + blind_v2 label audit ──
     asset_cmd = [py_exe, str(SCRIPTS / "verify_assets.py")]
     if args.with_apk is not None:
         asset_cmd.extend(["--apk", str(args.with_apk)])
@@ -287,6 +360,12 @@ def main() -> int:
     stage_timings.append(("Asset verification", ok, dt))
     if not ok:
         gate_failures.append("verify_assets.py failed")
+
+    audit_cmd = [py_exe, str(SCRIPTS / "audit_benchmark_labels.py"), str(DATASETS_DIR / "blind_v2.jsonl")]
+    ok, dt, _ = run_step("Stage 1b · blind_v2 标签质检", audit_cmd, env)
+    stage_timings.append(("blind_v2 label audit", ok, dt))
+    if not ok:
+        gate_failures.append("audit_benchmark_labels.py failed on blind_v2.jsonl")
 
     # ── Stage 2: Full JVM unit tests (+ optional lint) ──
     if not args.quick:
@@ -300,35 +379,55 @@ def main() -> int:
             gate_failures.append("Gradle unit tests/lint failed")
 
     # ── Stage 3: ChisaKey benchmarks ──
+    # Primary cross-engine comparison runs strictly stateless + strict (fuzzy/typo OFF) to match Rime.
     chisa_reports: dict[str, dict] = {}
-    active_datasets = [d for d in DATASETS if (not args.quick or d[0] != "zh_v01")]
-    for ds_key, ds_file, ds_label in active_datasets:
-        out_json = RESULTS_DIR / f"chisa_{args.tag}_{ds_key}.json"
+    chisa_runs: list[tuple[str, str, str, str, str]] = [
+        ("b0", "b0_regress.jsonl", "default", "stateless", "回归红线 (20 · stateless)"),
+        ("blind_v2_strict_stateless", "blind_v2.jsonl", "strict", "stateless", "blind_v2 主表 (strict · stateless)"),
+        ("blind_v2_default_stateless", "blind_v2.jsonl", "default", "stateless", "blind_v2 鲁棒性 (default · stateless)"),
+    ]
+    if not args.quick:
+        chisa_runs.append(("zh_v01", "zh_pinyin_v01.jsonl", "default", "stateless", "日常基准 (64 · stateless)"))
+    if not args.skip_context_report:
+        chisa_runs.append(
+            ("blind_v2_strict_context_aware", "blind_v2.jsonl", "strict", "context_aware", "blind_v2 上下文专项 (strict · context_aware)")
+        )
+
+    for run_key, ds_file, profile, ctx_mode, label in chisa_runs:
+        out_json = RESULTS_DIR / f"chisa_{args.tag}_{run_key}.json"
         cmd = [
             py_exe,
             str(SCRIPTS / "bench.py"),
             "run",
             "--dataset",
             str(DATASETS_DIR / ds_file),
+            "--profile",
+            profile,
+            "--context-mode",
+            ctx_mode,
             "--tag",
-            f"chisa_{args.tag}_{ds_key}",
+            f"chisa_{args.tag}_{run_key}",
             "--out",
             str(out_json),
         ]
-        ok, dt, _ = run_step(f"Stage 3 · ChisaKey 跑分 [{ds_label}]", cmd, env)
-        stage_timings.append((f"ChisaKey {ds_key}", ok, dt))
+        ok, dt, _ = run_step(f"Stage 3 · ChisaKey 跑分 [{label}]", cmd, env)
+        stage_timings.append((f"ChisaKey {run_key}", ok, dt))
         if not ok:
-            gate_failures.append(f"ChisaKey benchmark {ds_key} failed")
+            gate_failures.append(f"ChisaKey benchmark {run_key} failed")
         else:
             data = load_json(out_json)
             if data is not None:
-                chisa_reports[ds_key] = data
+                chisa_reports[run_key] = data
 
-    # ── Stage 4: Local librime competitors (cached unless missing or --refresh-competitors) ──
+    # ── Stage 4: Local librime competitors (stateless, cached unless missing or --refresh-competitors) ──
     rime_dll = COMPETITORS_DIR / "librime" / "dist" / "lib" / "rime.dll"
+    comp_datasets = [("b0", "b0_regress.jsonl", "回归红线 (20)"), ("blind_v2", "blind_v2.jsonl", "零泄漏盲测 v2 (2,764)")]
+    if not args.quick:
+        comp_datasets.append(("zh_v01", "zh_pinyin_v01.jsonl", "日常基准 (64)"))
+
     comp_reports: dict[str, dict[str, dict]] = {c.id: {} for c in COMPETITORS}
     for comp in COMPETITORS:
-        for ds_key, ds_file, ds_label in active_datasets:
+        for ds_key, ds_file, ds_label in comp_datasets:
             out_json = RESULTS_DIR / f"{comp.result_prefix}_{ds_key}.json"
             need_run = args.refresh_competitors or not out_json.is_file()
             if need_run:
@@ -365,27 +464,33 @@ def main() -> int:
             if loaded is not None:
                 comp_reports[comp.id][ds_key] = loaded
 
-    # ── Stage 5: Regression gates & Markdown report ──
+    # ── Stage 5: Regression gates & Fair Split Markdown Report ──
     b0 = chisa_reports.get("b0")
     if b0 is not None:
         b0_top1 = b0["metrics"]["top1_accuracy"]
         if b0_top1 + 1e-9 < args.min_b0_top1:
             gate_failures.append(f"b0_regress Top-1 {b0_top1:.4f} < {args.min_b0_top1:.4f}")
 
-    blind = chisa_reports.get("blind_v1")
+    chisa_strict = chisa_reports.get("blind_v2_strict_stateless")
+    chisa_default = chisa_reports.get("blind_v2_default_stateless")
+    chisa_ctx = chisa_reports.get("blind_v2_strict_context_aware")
+
+    # Sanity check: enforce stateless invariant for primary cross-engine table
+    if chisa_strict is not None and chisa_strict.get("context_mode") != "stateless":
+        gate_failures.append(f"Primary report context_mode={chisa_strict.get('context_mode')!r} != 'stateless'")
+
     baseline = load_json(args.baseline) if args.baseline else None
     improved_cases: list[tuple[str, str, str, int, int, str, str]] = []
     regressed_cases: list[tuple[str, str, str, int, int, str, str]] = []
-    if blind is not None and baseline is not None:
-        base_top1 = baseline["metrics"]["top1_accuracy"]
-        cur_top1 = blind["metrics"]["top1_accuracy"]
-        if base_top1 - cur_top1 > args.max_top1_drop + 1e-9:
+    if chisa_strict is not None and baseline is not None:
+        base_clean = aggregate_cases(filter_clean_cases(baseline))
+        cur_clean = aggregate_cases(filter_clean_cases(chisa_strict))
+        if base_clean["top1_accuracy"] - cur_clean["top1_accuracy"] > args.max_top1_drop + 1e-9:
             gate_failures.append(
-                f"blind_v1 Top-1 dropped {(base_top1 - cur_top1) * 100:.2f} pp "
-                f"({base_top1:.4f} -> {cur_top1:.4f}, max allowed {args.max_top1_drop * 100:.2f} pp)"
+                f"blind_v2 Clean Pinyin Top-1 dropped {(base_clean['top1_accuracy'] - cur_clean['top1_accuracy']) * 100:.2f} pp"
             )
-        base_map = {c["id"]: c for c in baseline.get("cases", [])}
-        for c in blind.get("cases", []):
+        base_map = {c["id"]: c for c in filter_clean_cases(baseline)}
+        for c in filter_clean_cases(chisa_strict):
             prev = base_map.get(c["id"])
             if not prev:
                 continue
@@ -401,46 +506,51 @@ def main() -> int:
     now_str = datetime.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %z")
     verdict = "PASSED" if not gate_failures else "FAILED"
 
-    # Build Markdown report
     md: list[str] = [
-        f"# ChisaKey 自动化评测报告（`{args.tag}`）",
+        f"# ChisaKey 公平自动化评测报告（`{args.tag}` · `blind_v2`）",
         "",
         f"- **运行时间**：{now_str}（总耗时 `{total_elapsed:.1f}s`）",
         f"- **门禁结论**：`{verdict}`" + (f"（失败项：{'; '.join(gate_failures)}）" if gate_failures else "（全部通过）"),
+        "- **评测对齐口径**：主表严格限定 `context_mode=stateless`（无上下文）、关闭模糊音与按键纠错（ChisaKey `strict` vs Rime 默认），仅统计 Clean Pinyin 子集；模糊音/纠错与上下文能力分表独立披露。",
         "",
     ]
 
-    # Leaderboard on blind_v1
-    if blind is not None:
-        md.append("## 1. `blind_v1`（2,764 句大规模盲测）横向排名")
+    # ── Section 1: Primary Table (Clean Pinyin, stateless, fuzzy=OFF, typo=OFF) ──
+    clean_rows: list[tuple[float, str, dict]] = []
+    if chisa_strict is not None:
+        clean_cases = filter_clean_cases(chisa_strict)
+        clean_count = len(clean_cases)
+        md.append(f"## 1. 主表：Clean Pinyin 公平横向对比（`blind_v2` Clean 子集，{clean_count} 条）")
         md.append("")
-        md.append("| 引擎 / 方案 | Top-1 | Top-3 | MRR | CER（越低越好） | P50 | P95 |")
-        md.append("|---|---:|---:|---:|---:|---:|---:|")
-        rows: list[tuple[float, str, dict]] = [(blind["metrics"]["top1_accuracy"], f"**ChisaKey (`{args.tag}`)**", blind["metrics"])]
+        md.append("> 条件完全对齐：`context_mode = stateless`（`CHISA_BENCH_IGNORE_CONTEXT=1`），模糊音 = 关，按键纠错 = 关；不含 `b5_fuzzy` / `b5_typo`。")
+        md.append("")
+        md.append("| 引擎 / 方案 | 上下文 | 模糊/纠错 | Clean Top-1 | Clean Top-3 | MRR | CER（越低越好） | P50 | P95 |")
+        md.append("|---|---|---|---:|---:|---:|---:|---:|---:|")
+
+        chisa_clean_m = aggregate_cases(clean_cases)
+        clean_rows.append((chisa_clean_m["top1_accuracy"], f"**ChisaKey (`{args.tag}` · `strict`)**", chisa_clean_m))
         for comp in COMPETITORS:
-            rep = comp_reports.get(comp.id, {}).get("blind_v1")
-            if rep is not None:
-                rows.append((rep["metrics"]["top1_accuracy"], comp.display_name, rep["metrics"]))
-        rows.sort(key=lambda x: x[0], reverse=True)
-        for _, label, m in rows:
+            rep = comp_reports.get(comp.id, {}).get("blind_v2")
+            if rep is not None and rep.get("context_mode", "stateless") == "stateless":
+                cm = aggregate_cases(filter_clean_cases(rep))
+                clean_rows.append((cm["top1_accuracy"], comp.display_name, cm))
+        clean_rows.sort(key=lambda x: x[0], reverse=True)
+        for _, label, m in clean_rows:
             md.append(
-                f"| {label} | {fmt_pct(m['top1_accuracy'])} | {fmt_pct(m['top3_hit_rate'])} | "
+                f"| {label} | `stateless` | `off` | {fmt_pct(m['top1_accuracy'])} | {fmt_pct(m['top3_hit_rate'])} | "
                 f"{fmt_num(m['mrr'])} | {fmt_pct(m['cer'])} | {fmt_ms(m['p50_ms'])} | {fmt_ms(m['p95_ms'])} |"
             )
         md.append("")
-        for comp in COMPETITORS:
-            if comp.note and comp_reports.get(comp.id, {}).get("blind_v1") is not None:
-                md.append(f"> 注：**{comp.display_name}**：{comp.note}")
-        md.append("")
 
-        # Per-category table (ChisaKey vs CyIME-Rime vs Wanxiang+gram vs Ice+gram)
-        md.append("## 2. `blind_v1` 13 个子分类 Top-1 横向明细")
+        # Clean Pinyin per-category breakdown (11 categories)
+        md.append("### 1.1 Clean Pinyin 子分类 Top-1 明细（11 个子桶，`stateless`）")
         md.append("")
         cols = [
-            ("chisa", f"ChisaKey (`{args.tag}`)", blind),
-            ("cyime_rime_gram", "CyIME-Rime+gram", comp_reports.get("cyime_rime_gram", {}).get("blind_v1")),
-            ("rime_wanxiang_gram", "万象+gram", comp_reports.get("rime_wanxiang_gram", {}).get("blind_v1")),
-            ("rime_ice_gram", "雾凇+gram", comp_reports.get("rime_ice_gram", {}).get("blind_v1")),
+            ("chisa_strict", f"ChisaKey (`strict`)", chisa_strict),
+            ("cyime_rime_gram", "CyIME-Rime+gram", comp_reports.get("cyime_rime_gram", {}).get("blind_v2")),
+            ("rime_wanxiang_gram", "万象+gram", comp_reports.get("rime_wanxiang_gram", {}).get("blind_v2")),
+            ("rime_ice_gram", "雾凇+gram", comp_reports.get("rime_ice_gram", {}).get("blind_v2")),
+            ("rime_ice", "雾凇（无gram）", comp_reports.get("rime_ice", {}).get("blind_v2")),
         ]
         active_cols = [(k, lbl, rep) for k, lbl, rep in cols if rep is not None]
         md.append("| 分类 | 样本数 | " + " | ".join(lbl for _, lbl, _ in active_cols) + " |")
@@ -449,65 +559,107 @@ def main() -> int:
             k: {c["category"]: c for c in rep.get("categories", [])}
             for k, _, rep in active_cols
         }
-        for c in blind.get("categories", []):
+        for c in chisa_strict.get("categories", []):
             cname = c["category"]
+            if cname in ROBUSTNESS_CATEGORIES:
+                continue
             cells = []
             for k, _, _ in active_cols:
                 item = cat_lookup[k].get(cname)
-                if item and item["total"] > 0:
-                    cells.append(fmt_pct(item["top1_hits"] / item["total"]))
-                else:
-                    cells.append("-")
+                cells.append(fmt_pct(item["top1_hits"] / item["total"]) if item and item["total"] > 0 else "-")
             md.append(f"| `{cname}` | {c['total']} | " + " | ".join(cells) + " |")
         md.append("")
 
-    # Dataset summary for b0_regress & zh_v01
-    md.append("## 3. 其他基准集汇总（`b0_regress` / `zh_pinyin_v01`）")
+    # ── Section 2: Robustness Sub-table (b5_fuzzy & b5_typo) ──
+    if chisa_default is not None or chisa_strict is not None:
+        md.append("## 2. Robustness 子表：模糊音（`b5_fuzzy`）与键位纠错（`b5_typo`）")
+        md.append("")
+        md.append("> 单独列出容错子集（`stateless`），不混入 Clean Pinyin 主表；明确标注各方案模糊音与键位纠错开关状态。")
+        md.append("")
+        md.append("| 引擎 / 配置 | 模糊音/纠错开关 | `b5_fuzzy` Top-1 (150) | `b5_fuzzy` Top-3 | `b5_typo` Top-1 (150) | `b5_typo` Top-3 | `b5_clean_guard` Top-1 (150) |")
+        md.append("|---|---|---:|---:|---:|---:|---:|")
+
+        rob_entries: list[tuple[str, str, dict | None]] = [
+            (f"**ChisaKey (`{args.tag}` · `default`)**", "模糊音开 + 纠错开", chisa_default),
+            (f"ChisaKey (`{args.tag}` · `strict`)", "模糊音关 + 纠错关", chisa_strict),
+        ]
+        for comp in COMPETITORS:
+            rob_entries.append((comp.display_name, "默认（无模糊音/无纠错）", comp_reports.get(comp.id, {}).get("blind_v2")))
+
+        for lbl, sw_note, rep in rob_entries:
+            if rep is None:
+                continue
+            m_fuz = aggregate_cases(filter_category_cases(rep, "b5_fuzzy"))
+            m_typ = aggregate_cases(filter_category_cases(rep, "b5_typo"))
+            m_grd = aggregate_cases(filter_category_cases(rep, "b5_clean_guard"))
+            md.append(
+                f"| {lbl} | {sw_note} | {fmt_pct(m_fuz['top1_accuracy'])} | {fmt_pct(m_fuz['top3_hit_rate'])} | "
+                f"{fmt_pct(m_typ['top1_accuracy'])} | {fmt_pct(m_typ['top3_hit_rate'])} | {fmt_pct(m_grd['top1_accuracy'])} |"
+            )
+        md.append("")
+
+    # ── Section 3: Separate Context-Aware Report (ChisaKey self-comparison only) ──
+    if chisa_strict is not None and chisa_ctx is not None:
+        ctx_ids = load_dataset_context_ids(DATASETS_DIR / "blind_v2.jsonl")
+        md.append("## 3. Context-Aware 独立报表：ChisaKey 上下文能力评估")
+        md.append("")
+        md.append("> 仅评估 ChisaKey 自身开启 vs 关闭 `context` 的收益，**不与无上下文的 Rime 放在同一主表对比**。")
+        md.append("")
+        md.append("| 评估切片 | `stateless` Top-1 | `context_aware` Top-1 | Top-1 增益 | `stateless` CER | `context_aware` CER |")
+        md.append("|---|---:|---:|---:|---:|---:|")
+
+        s_clean_all = aggregate_cases(filter_clean_cases(chisa_strict))
+        c_clean_all = aggregate_cases(filter_clean_cases(chisa_ctx))
+        s_ctx_only = aggregate_cases([c for c in filter_clean_cases(chisa_strict) if c["id"] in ctx_ids])
+        c_ctx_only = aggregate_cases([c for c in filter_clean_cases(chisa_ctx) if c["id"] in ctx_ids])
+
+        for slice_label, ms, mc in (
+            (f"含上下文 Clean 子集（{s_ctx_only['total']} 条）", s_ctx_only, c_ctx_only),
+            (f"全部 Clean 子集（{s_clean_all['total']} 条）", s_clean_all, c_clean_all),
+        ):
+            md.append(
+                f"| {slice_label} | {fmt_pct(ms['top1_accuracy'])} | {fmt_pct(mc['top1_accuracy'])} | "
+                f"{fmt_delta_pp(mc['top1_accuracy'], ms['top1_accuracy'])} | {fmt_pct(ms['cer'])} | {fmt_pct(mc['cer'])} |"
+            )
+        md.append("")
+
+    # ── Section 4: Other datasets (b0_regress / zh_v01) ──
+    md.append("## 4. 其他基准集汇总（`b0_regress` / `zh_pinyin_v01`）")
     md.append("")
-    md.append("| 数据集 | 引擎 | Top-1 | Top-3 | MRR | CER | P50 |")
-    md.append("|---|---|---:|---:|---:|---:|---:|")
-    for ds_key, _, ds_label in active_datasets:
-        if ds_key == "blind_v1":
-            continue
+    md.append("| 数据集 | 引擎 | 上下文 | Top-1 | Top-3 | MRR | CER | P50 |")
+    md.append("|---|---|---|---:|---:|---:|---:|---:|")
+    for ds_key, ds_label in (("b0", "回归红线 (20)"), ("zh_v01", "日常基准 (64)")):
         rep = chisa_reports.get(ds_key)
         if rep is not None:
             m = rep["metrics"]
             md.append(
-                f"| {ds_label} | **ChisaKey (`{args.tag}`)** | {fmt_pct(m['top1_accuracy'])} | "
-                f"{fmt_pct(m['top3_hit_rate'])} | {fmt_num(m['mrr'])} | {fmt_pct(m['cer'])} | {fmt_ms(m['p50_ms'])} |"
+                f"| {ds_label} | **ChisaKey (`{args.tag}`)** | `{rep.get('context_mode', 'stateless')}` | "
+                f"{fmt_pct(m['top1_accuracy'])} | {fmt_pct(m['top3_hit_rate'])} | {fmt_num(m['mrr'])} | "
+                f"{fmt_pct(m['cer'])} | {fmt_ms(m['p50_ms'])} |"
             )
         for comp in COMPETITORS:
             crep = comp_reports.get(comp.id, {}).get(ds_key)
             if crep is not None:
                 m = crep["metrics"]
                 md.append(
-                    f"| {ds_label} | {comp.display_name} | {fmt_pct(m['top1_accuracy'])} | "
-                    f"{fmt_pct(m['top3_hit_rate'])} | {fmt_num(m['mrr'])} | {fmt_pct(m['cer'])} | {fmt_ms(m['p50_ms'])} |"
+                    f"| {ds_label} | {comp.display_name} | `{crep.get('context_mode', 'stateless')}` | "
+                    f"{fmt_pct(m['top1_accuracy'])} | {fmt_pct(m['top3_hit_rate'])} | {fmt_num(m['mrr'])} | "
+                    f"{fmt_pct(m['cer'])} | {fmt_ms(m['p50_ms'])} |"
                 )
     md.append("")
 
-    # Baseline delta section
-    if blind is not None and baseline is not None:
-        bm, cm = baseline["metrics"], blind["metrics"]
-        md.append(f"## 4. 对比基线（`{baseline.get('tag', args.baseline.name)}`）")
+    if chisa_strict is not None and baseline is not None:
+        bm = aggregate_cases(filter_clean_cases(baseline))
+        cm = aggregate_cases(filter_clean_cases(chisa_strict))
+        md.append(f"## 5. 对比基线（`{baseline.get('tag', args.baseline.name)}`）")
         md.append("")
         md.append(
-            f"- **Top-1**：`{fmt_pct(bm['top1_accuracy'])}` → `{fmt_pct(cm['top1_accuracy'])}` ({fmt_delta_pp(cm['top1_accuracy'], bm['top1_accuracy'])})"
+            f"- **Clean Top-1**：`{fmt_pct(bm['top1_accuracy'])}` → `{fmt_pct(cm['top1_accuracy'])}` ({fmt_delta_pp(cm['top1_accuracy'], bm['top1_accuracy'])})"
         )
         md.append(
-            f"- **Top-3**：`{fmt_pct(bm['top3_hit_rate'])}` → `{fmt_pct(cm['top3_hit_rate'])}` ({fmt_delta_pp(cm['top3_hit_rate'], bm['top3_hit_rate'])})"
+            f"- **Clean CER**：`{fmt_pct(bm['cer'])}` → `{fmt_pct(cm['cer'])}` ({fmt_delta_pp(cm['cer'], bm['cer'])})"
         )
-        md.append(
-            f"- **CER**：`{fmt_pct(bm['cer'])}` → `{fmt_pct(cm['cer'])}` ({fmt_delta_pp(cm['cer'], bm['cer'])})"
-        )
-        md.append(
-            f"- **Top-1 变化句数**：+{len(improved_cases)} 改善 / -{len(regressed_cases)} 回退"
-        )
-        if regressed_cases:
-            md.append("")
-            md.append("Top-1 回退样例（前 10 条）：")
-            for cid, inp, exp, r0, r1, t0, t1 in regressed_cases[:10]:
-                md.append(f"- `{cid}` `{inp}` 期望 `{exp}`：rank `{r0}→{r1}`（`{t0}` → `{t1}`）")
+        md.append(f"- **Top-1 变化句数**：+{len(improved_cases)} 改善 / -{len(regressed_cases)} 回退")
         md.append("")
 
     report_path = RESULTS_DIR / f"eval_report_{args.tag}.md"
@@ -516,12 +668,12 @@ def main() -> int:
     print("\n" + "=" * 72)
     print(f"EVALUATION SUITE {verdict} ({total_elapsed:.1f}s)")
     print(f"Markdown report: {report_path}")
-    if blind is not None:
-        print("\nblind_v1 (2,764 cases) leaderboard:")
-        for _, label, m in rows:
+    if clean_rows:
+        print("\nblind_v2 Clean Pinyin leaderboard (stateless, fuzzy=OFF, typo=OFF):")
+        for _, label, m in clean_rows:
             plain = label.replace("**", "")
             print(
-                f"  {plain:24s} Top1={m['top1_accuracy']*100:6.2f}%  "
+                f"  {plain:28s} Top1={m['top1_accuracy']*100:6.2f}%  "
                 f"Top3={m['top3_hit_rate']*100:6.2f}%  MRR={m['mrr']:.4f}  "
                 f"CER={m['cer']*100:5.2f}%  P50={m['p50_ms']:5.2f}ms  P95={m['p95_ms']:5.2f}ms"
             )

@@ -69,8 +69,10 @@ GRADLE_DIST_NAME = "gradle-8.9"
 GRADLE_USER_HOME_REL = Path(".guh") / "gradle-home"
 
 PROFILES = ("default", "strict", "fuzzy_all", "with_ext_sim")
+CONTEXT_MODES = ("stateless", "context_aware")
 LAYOUTS = ("qwerty26", "t9", "compact14", "compact18")
 SCHEMES = ("off", "xiaohe", "ziranma", "mspy", "sogou")
+ROBUSTNESS_CATEGORIES = frozenset({"b5_fuzzy", "b5_typo"})
 
 # Metrics shown by ``compare``; the second element is the improvement
 # direction ("higher" is better / "lower" is better).
@@ -618,11 +620,12 @@ def gradle_command(offline):
 def print_run_metrics(report):
     metrics = report.get("metrics") or {}
     summary = (
-        "tag={tag} profile={profile} case_count={count} "
+        "tag={tag} profile={profile} context_mode={context_mode} case_count={count} "
         "top1={top1} top3={top3} mrr={mrr} cer={cer} p50={p50} p95={p95}"
     ).format(
         tag=report_field(report, "tag"),
         profile=report_field(report, "profile"),
+        context_mode=report_field(report, "context_mode"),
         count=report_field(report, "case_count"),
         top1=fmt_metric_value("top1_accuracy", metric_value(metrics, "top1_accuracy")),
         top3=fmt_metric_value("top3_hit_rate", metric_value(metrics, "top3_hit_rate")),
@@ -711,6 +714,7 @@ def cmd_run(args):
     offline = bool(env.get("GRADLE_RO_DEP_CACHE"))
     commit = git_short_commit()
 
+    context_mode = getattr(args, "context_mode", "stateless") or "stateless"
     env.update(
         {
             "CHISA_BENCH_RUN": "1",
@@ -718,6 +722,7 @@ def cmd_run(args):
             "CHISA_BENCH_OUTPUT": str(output),
             "CHISA_BENCH_TAG": args.tag,
             "CHISA_BENCH_PROFILE": args.profile,
+            "CHISA_BENCH_IGNORE_CONTEXT": "1" if context_mode == "stateless" else "0",
             "CHISA_BENCH_GIT_COMMIT": commit,
         }
     )
@@ -734,6 +739,7 @@ def cmd_run(args):
     print("  repo      : " + str(REPO_ROOT))
     print("  tag       : " + args.tag)
     print("  profile   : " + args.profile)
+    print("  context   : " + context_mode + (" (CHISA_BENCH_IGNORE_CONTEXT=1)" if context_mode == "stateless" else " (CHISA_BENCH_IGNORE_CONTEXT=0)"))
     print("  dataset   : " + str(dataset))
     print("  output    : " + str(output))
     print("  git commit: " + commit)
@@ -1008,6 +1014,7 @@ def write_compare_markdown(path_obj, before_path, after_path, before_report, aft
                 _md_cell(path_value),
                 _md_cell(report_field(report, "tag")),
                 _md_cell(report_field(report, "profile")),
+                _md_cell(report_field(report, "context_mode")),
                 _md_cell(report_field(report, "git_commit")),
                 _md_cell(report_field(report, "timestamp")),
                 _md_cell(report_field(report, "case_count")),
@@ -1015,7 +1022,7 @@ def write_compare_markdown(path_obj, before_path, after_path, before_report, aft
         )
     lines.extend(
         _md_table(
-            ["Run", "File", "Tag", "Profile", "Commit", "Timestamp", "Cases"],
+            ["Run", "File", "Tag", "Profile", "Context", "Commit", "Timestamp", "Cases"],
             meta_rows,
         )
     )
@@ -1149,21 +1156,30 @@ def cmd_compare(args):
 
     print("ChisaKey Benchmark 0.1 - compare")
     print("  before: " + str(before_path))
-    print("          tag=%s profile=%s commit=%s timestamp=%s cases=%s" % (
+    print("          tag=%s profile=%s context=%s commit=%s timestamp=%s cases=%s" % (
         report_field(before_report, "tag"),
         report_field(before_report, "profile"),
+        report_field(before_report, "context_mode"),
         report_field(before_report, "git_commit"),
         report_field(before_report, "timestamp"),
         report_field(before_report, "case_count"),
     ))
     print("  after : " + str(after_path))
-    print("          tag=%s profile=%s commit=%s timestamp=%s cases=%s" % (
+    print("          tag=%s profile=%s context=%s commit=%s timestamp=%s cases=%s" % (
         report_field(after_report, "tag"),
         report_field(after_report, "profile"),
+        report_field(after_report, "context_mode"),
         report_field(after_report, "git_commit"),
         report_field(after_report, "timestamp"),
         report_field(after_report, "case_count"),
     ))
+    before_ctx = report_field(before_report, "context_mode", "unknown")
+    after_ctx = report_field(after_report, "context_mode", "unknown")
+    if before_ctx != after_ctx:
+        print(
+            "  WARNING: context_mode mismatch (%s vs %s) — do not mix stateless and context_aware in one primary table!"
+            % (before_ctx, after_ctx)
+        )
     print()
     if changes["only_before"] or changes["only_after"]:
         print(
@@ -1274,6 +1290,7 @@ def cmd_summary(args):
     print("  benchmark   : " + report_field(report, "benchmark"))
     print("  tag         : " + report_field(report, "tag"))
     print("  profile     : " + report_field(report, "profile"))
+    print("  context_mode: " + report_field(report, "context_mode"))
     print("  git_commit  : " + report_field(report, "git_commit"))
     print("  timestamp   : " + report_field(report, "timestamp"))
     print("  dataset     : " + report_field(report, "dataset"))
@@ -1401,6 +1418,13 @@ def build_parser():
         choices=list(PROFILES),
         default="default",
         help="settings profile passed to the runner (default: default)",
+    )
+    run_parser.add_argument(
+        "--context-mode",
+        choices=list(CONTEXT_MODES),
+        default="stateless",
+        help="stateless sets CHISA_BENCH_IGNORE_CONTEXT=1 (default for fair cross-engine comparison); "
+             "context_aware evaluates with case context",
     )
     run_parser.add_argument(
         "--dataset",

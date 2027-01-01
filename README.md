@@ -25,7 +25,7 @@
 
 | 模块 | 核心能力 |
 | :--- | :--- |
-| **混合 `mmap` 离线引擎** | **59.2 万条**万象 `full50` 词库（无损 `CKPD v4`）+ **1,038 万条 `CKBF v1`（Binary Fuse 16）离线搭配语言模型** + `1.73 MB` 量化 Bigram + Lattice DAG 统一概率标尺解码；盲测 Top-1 **`62.55%`**（P50 `2.15 ms`）；内置 **OpenCC 离线繁简转换**（`s2t_dict.bin`）、**剪贴板瞬时借词**，支持**按需挂载 `60 MB` / `130 MB` 外挂模型与 Rime `.gram`**，并支持 9/14/18 键紧凑布局解码。 |
+| **混合 `mmap` 离线引擎** | **59.2 万条**万象 `full50` 词库（无损 `CKPD v4`）+ **1,038 万条 `CKBF v1`（Binary Fuse 16）离线搭配语言模型** + `1.73 MB` 量化 Bigram + Lattice DAG 统一概率标尺解码；零泄漏盲测 `blind_v2`（Clean Pinyin 2,464 条，无上下文、关闭模糊音/纠错）Top-1 **`58.81%`** / Top-3 **`72.04%`**（P50 `1.52 ms`）；内置 **OpenCC 离线繁简转换**（`s2t_dict.bin`）、**剪贴板瞬时借词**，支持**按需挂载 `60 MB` / `130 MB` 外挂模型与 Rime `.gram`**，并支持 9/14/18 键紧凑布局解码。 |
 | **双拼、英文与日语输入** | 内置**小鹤 / 自然码 / 微软 / 搜狗**四大双拼方案，支持**显示拼音 / 显示键位**自由切换与逐音节光标定位；英文内置离线 **Bigram 下一词预测**（`english_bigram.bin`），支持句首自动大写、上滑常用符号（`'`）、`@` 邮箱后缀联想与显式 V 模式；9 对模糊音精细开关；日语 28 万词典按需编译为 `CKJD v1` 本地 `mmap` 缓存。 |
 | **平板分体与手机单手触控** | **竖屏 / 横屏 10+ 项独立配置**（布局、分体、底部垫高条、顶部数字行、拼音顶行、候选微触控板、底行排布）与**竖屏单手模式**；中文长按字母弹出大写/符号拖动选择、按词段左滑批删与删完拼音自动停顿；统一符号组/V 模式 + 右侧拖拽手柄排序 + **Unicode 15.1 内置 1,661 枚 Emoji + 4 套按需扩展包（677 条）**。 |
 | **外接物理键盘生态** | 专为键盘一体壳打造的「智能按需切换」；**完整支持实体键盘空闲猜词与删后改选**（`1–9` 选词、`-/=` 翻页、`↑/↓` 切换、`Enter` 上屏）；实体候选条 `80%–150%` 缩放、光标跟随浮条、`Alt+V` / `Alt+S` / `Alt+Q` / `Ctrl+Shift+F` 快捷键、英文长按 `A–Z` 自定义符号、应用直通屏蔽。 |
@@ -98,19 +98,31 @@
 
 ### 离线拼音与解码质量
 - **统一概率标尺 + `CKBF v1`（Binary Fuse 16）搭配语言模型**：内置 **59.2 万条**万象 `full50` 词库（无损 `CKPD v4` 零 GC `mmap`）、**1,038 万条 `CKBF v1` 离线搭配模型**（`22.375 MB`，O(1) 三次查表零 GC 直读）与 `1.73 MB` 量化 Bigram；支持分步上屏预览（`PreEditBuffer`）、离线 OpenCC 简繁转换、温和人名软惩罚与机械拼词限流。
-- **可选外挂高阶语言模型（`60 MB` / `130 MB` / `.gram`）**：在「词库与备份 → 高阶语言模型」可免代理断点续传下载 **轻量增强版（`~60 MB`，2,776 万条）** 或 **全量满血版（`~130 MB`，6,023 万条，精度超越 `366 MB` 原版 `.gram` 与 2026 Fcitx5 `libime`）**，下载强制 SHA-256 校验，也支持直接导入原生 Rime `.gram` 文件，运行时零 GC 按页 `mmap` 挂载、随时可暂停或一键卸载回退。
-- **横向盲测对比（`blind_v1`，2,764 条无泄漏公开语料；另附 `clean1450` 纯句集）**：
+- **可选外挂高阶语言模型（`60 MB` / `130 MB` / `.gram`）**：在「词库与备份 → 高阶语言模型」可免代理断点续传下载 **轻量增强版（`~60 MB`，2,776 万条）** 或 **全量满血版（`~130 MB`，6,023 万条）**，下载强制 SHA-256 校验，也支持直接导入原生 Rime `.gram` 文件，运行时零 GC 按页 `mmap` 挂载、随时可暂停或一键卸载回退。
+- **公平横向盲测对比（`blind_v2`，零自家词库泄漏公开语料；全部脚本开源可复现）**：
 
-| 引擎 / 版本 | `blind_v1` Top-1 | `blind_v1` Top-3 | MRR | CER | P50 / P95 |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| ChisaKey `v1.7.2` | 55.28% | 67.80% | 0.6247 | 22.69% | 1.38 / 7.31 ms |
-| Rime 雾凇 `rime-ice` | 57.71% | 62.81% | 0.6072 | 20.97% | 1.09 / 2.23 ms |
-| Rime 雾凇 `ice + gram` | 60.75% | 65.85% | 0.6376 | 20.53% | 1.13 / 2.37 ms |
-| Rime 万象 `wx + gram`（满血 C++） | 61.32% | 66.64% | 0.6439 | 19.59% | 3.15 / 7.29 ms |
-| ChisaKey `v1.8.0`（`CKLM v2` 580 万） | 62.19% | 73.44% | 0.6870 | 18.79% | 2.39 / 6.25 ms |
-| **ChisaKey `v1.8.1+` 内置（`CKBF v1` 1,038 万）** | **62.55%** | **73.73%** | **0.6902** | **18.67%** | **2.15 / 6.18 ms** |
+  **主表 · Clean Pinyin（2,464 条，严格对齐条件：`context_mode=stateless` 无上下文、关闭模糊音与键位纠错，不含 `b5_fuzzy`/`b5_typo`）**
 
-> 另在 `clean1450` 语料上对比 2026 官方 Fcitx5 `libime`（`77.10%`）：ChisaKey 内置 `22.4 MB` 达 `76.00%`，外挂 **`60 MB` 达 `77.86%`**、外挂 **`130 MB` 达 `79.24%`**；紧凑布局中，18 键达 `72.07%`（外挂 `75.24%`）、14 键达 `60.00%`（外挂 `62.90%`）、九键达 `54.28%`（外挂 `55.66%`，Top-3 `73.79%`）、小鹤/自然码双拼达 `75.93%`（外挂 `79.10%`）。
+| 引擎 / 方案 | 上下文 | 模糊/纠错 | Clean Top-1 | Clean Top-3 | MRR | CER（越低越好） | P50 / P95 |
+| :--- | :---: | :---: | ---: | ---: | ---: | ---: | ---: |
+| 万象 Rime + gram（`366 MB` 原版 `.gram`） | `stateless` | 关 | 64.98% | 70.37% | 0.6817 | 15.06% | 3.30 / 8.17 ms |
+| 雾凇 Rime + gram（`366 MB` 原版 `.gram`） | `stateless` | 关 | 64.12% | 68.51% | 0.6688 | 16.02% | 1.20 / 2.30 ms |
+| CyIME-Rime + gram（`366 MB` 原版 `.gram`） | `stateless` | 关 | 63.03% | 68.14% | 0.6606 | 16.16% | 1.28 / 3.89 ms |
+| 雾凇 Rime（无 gram） | `stateless` | 关 | 60.31% | 64.73% | 0.6308 | 17.52% | 1.07 / 2.12 ms |
+| **ChisaKey 内置（`22.4 MB` `CKBF v1` · `strict`）** | `stateless` | 关 | **58.81%** | **72.04%** | **0.6603** | **17.39%** | **1.52 / 3.54 ms** |
+
+  **Robustness 子表 · 模糊音（`b5_fuzzy`, 150 条）与键位纠错（`b5_typo`, 150 条），均在 `stateless` 下独立报告**
+
+| 引擎 / 配置 | 模糊音与纠错开关 | `b5_fuzzy` Top-1 / Top-3 | `b5_typo` Top-1 / Top-3 | `b5_clean_guard` Top-1 |
+| :--- | :--- | ---: | ---: | ---: |
+| **ChisaKey 默认（`default`）** | 模糊音开 + 纠错开 | **50.00% / 78.00%** | **27.33% / 34.67%** | 72.67% |
+| ChisaKey 严格（`strict`） | 模糊音关 + 纠错关 | 0.00% / 0.00% | 7.33% / 9.33% | 72.67% |
+| 万象 Rime + gram | 默认（无模糊音/无纠错） | 0.00% / 0.00% | 12.00% / 18.67% | 80.67% |
+| 雾凇 Rime + gram | 默认（无模糊音/无纠错） | 0.00% / 0.00% | 18.00% / 22.67% | 82.00% |
+
+> 说明：
+> 1. **Context-Aware 独立评估**（不与无上下文 Rime 混排）：在 `blind_v2` 含上下文的 912 条 Clean 样本上，ChisaKey 开启上下文后 Top-1 从 `57.13%` 提升至 `58.33%`（`+1.21 pp`，CER `18.97% → 18.36%`）。
+> 2. 以上全部数据均可通过 `py scripts/run_eval_suite.py --tag fair_check` 端到端复现（`blind_v2.jsonl` 由公开语料生成、经 `scripts/audit_benchmark_labels.py` 核验 0 严重标签错误；外挂 `60 MB`/`130 MB` 模型与紧凑布局/Fcitx5 `libime` 对比待仓库补齐完整复现脚本后再另行披露）。
 
 - **上下文二元联想与中英混输**：支持双锚点跨虚词上下文预测与自定义下一词规则；中文模式下 `github` / `android` 等品牌词自动置前为 `GitHub` / `Android`。
 - **四大双拼 & 编码展示可选**：支持小鹤、自然码、微软、搜狗双拼；可在设置中选择候选栏**显示拼音**（如 `dao'ni'ming'ban`）或**显示键位**（如 `dc'ni'mk'bj`），且不干扰规范全拼词频学习。
@@ -235,14 +247,20 @@ py scripts/verify_assets.py
 仓库内置离线拼音评测套件（[scripts/bench.py](scripts/bench.py) + [benchmark/datasets/](benchmark/datasets/)），可在不启动 Android UI 的情况下输出 **Top-1 / Top-3 / MRR / CER / P50 / P95** 指标、自动错误归因与跨版本 diff：
 
 ```bash
-# 运行 20 条门禁回归集（B0）
-py scripts/bench.py run --dataset benchmark/datasets/b0_regress.jsonl --label b0_check
+# 质检盲测集标签质量（多音字与合法音节校验，要求 0 严重错误）
+py scripts/audit_benchmark_labels.py benchmark/datasets/blind_v2.jsonl
 
-# 运行 2,764 条公开语料无偏盲测集（覆盖日常聊天、书面语、纯首字母缩写、纠错、双拼等）
-py scripts/bench.py run --dataset benchmark/datasets/blind_v1.jsonl --label current
+# 运行 20 条门禁回归集（B0，默认无上下文 stateless）
+py scripts/bench.py run --dataset benchmark/datasets/b0_regress.jsonl --tag b0_check
+
+# 运行 2,764 条零泄漏公开语料盲测集 blind_v2（strict + stateless，与 Rime 开关对齐）
+py scripts/bench.py run --dataset benchmark/datasets/blind_v2.jsonl --profile strict --context-mode stateless --tag current
 
 # 对比两个版本的评测结果（按桶展示改善 / 退化）
-py scripts/bench.py diff benchmark/results/before.json benchmark/results/current.json
+py scripts/bench.py compare benchmark/results/before.json benchmark/results/current.json
+
+# 一键端到端公平评测（自动拆分为 Clean Pinyin 主表 / Robustness 子表 / Context-Aware 独立报表）
+py scripts/run_eval_suite.py --tag fair_check
 ```
 
 ---
@@ -259,7 +277,7 @@ py scripts/bench.py diff benchmark/results/before.json benchmark/results/current
 
 **ChisaKey** is an offline-first (`< 48.0 MB` APK, 12 bundled `.bin` assets totaling `45.29 MB`) Chinese / English / Japanese Input Method Editor built for **Android tablets (split touch + physical keyboard cases) and phones** (Android 8.0+, API 26–34).
 
-- **Tiered `mmap` Offline Engine (`CKPD v4` + `CKBF v1`)**: 592K Wanxiang `full50` lexicon, **10.38M-entry `CKBF v1` (Binary Fuse 16) collocation LM** (`22.375 MB`), and `1.73 MB` quantized Bigram read directly via zero-GC `openFd` `mmap`; Japanese (`CKJD v1`) and radical (`CKRD v1`) dictionaries compile on first use into local zero-GC `mmap` caches; offline OpenCC Simplified-to-Traditional conversion (`s2t_dict.bin`), English Bigram prediction, and in-memory clipboard transient lexicon recall. Reaches **62.55% Top-1 / 73.73% Top-3 / 18.67% CER** on `blind_v1` (2,764 cases) at **2.15 ms P50**, with optional `60 MB` / `130 MB` `CKBF v1` and native `.gram` external models.
+- **Tiered `mmap` Offline Engine (`CKPD v4` + `CKBF v1`)**: 592K Wanxiang `full50` lexicon, **10.38M-entry `CKBF v1` (Binary Fuse 16) collocation LM** (`22.375 MB`), and `1.73 MB` quantized Bigram read directly via zero-GC `openFd` `mmap`; Japanese (`CKJD v1`) and radical (`CKRD v1`) dictionaries compile on first use into local zero-GC `mmap` caches; offline OpenCC Simplified-to-Traditional conversion (`s2t_dict.bin`), English Bigram prediction, and in-memory clipboard transient lexicon recall. On the zero-leakage `blind_v2` Clean Pinyin split (2,464 cases, stateless, fuzzy/typo OFF parity), reaches **58.81% Top-1 / 72.04% Top-3 / 17.39% CER** at **1.52 ms P50**, plus **50.00% / 78.00%** (`b5_fuzzy`) and **27.33% / 34.67%** (`b5_typo`) Top-1/Top-3 on the separate Robustness split, with optional `60 MB` / `130 MB` `CKBF v1` and native `.gram` external models.
 - **Hardened Supply Chain & Privacy**: Zero ads, zero telemetry, and no Accessibility Service permission. Update manifests enforce **ECDSA P-256 (`SHA256withECDSA`)** signature verification and HTTPS domain allowlists; custom mirror prefixes reject plaintext `http://`; all downloadable models, symbol packs, and pinned-commit extension dictionaries enforce **SHA-256** integrity checks and streaming/parsing bounds. Optional BYOS WebDAV cloud sync supports **CKSY E2EE (PBKDF2-HMAC-SHA256 + AES-256-GCM)** and AndroidKeyStore credential protection (clipboard history is never synced).
 - **Four Shuangpin Schemes, Compact Layouts & Zero-Reach Ergonomics**: Xiaohe, Ziranma, Microsoft, and Sogou Shuangpin with Full Pinyin / Raw Key display toggle; upgraded 9/14/18-key compact decoder; independent portrait/landscape layouts, portrait one-handed mode, Candidate Micro-Trackpad, 2D Symbol Trackpad, `Shift + Backspace` cross-line select-delete, and preview-first clipboard.
 - **Smart On-Demand Physical Keyboard Workflow**: Automatically collapses the soft keyboard on the first physical keypress, resizable floating candidate bar (`80%–150%`), hardware idle prediction & post-delete correction, `Alt+V` / `Alt+S` / `Alt+Q` / `Ctrl+Shift+F` shortcuts, customizable `0.4s A–Z` symbols, and per-app passthrough list.

@@ -108,12 +108,21 @@ class ChisaBenchmarkRunnerTest {
         private fun envOr(name: String, default: String): String =
             System.getenv(name)?.trim()?.takeIf { it.isNotEmpty() } ?: default
 
+        internal fun isIgnoreContextEnv(raw: String?): Boolean {
+            val normalized = raw?.trim()?.lowercase(Locale.US) ?: return false
+            return normalized == "1" || normalized == "true"
+        }
+
+        internal fun resolveContextForCase(rawContext: String?, ignoreContext: Boolean): String =
+            if (ignoreContext) "" else rawContext.orEmpty()
+
         private fun settingsForProfile(profile: String): PadKeySettings = when (profile) {
             "default", "" -> PadKeySettings()
             "strict" -> PadKeySettings(
                 fuzzyRetroflex = false,
                 fuzzyNasal = false,
-                fuzzyInitialNLFR = false
+                fuzzyInitialNLFR = false,
+                enablePinyinTypoCorrection = false
             )
             "fuzzy_all" -> PadKeySettings(
                 fuzzyRetroflex = true,
@@ -405,6 +414,42 @@ class ChisaBenchmarkRunnerTest {
         assertFalse(BenchmarkErrorClassifier.isTypoCase(case.copy(errorType = "none")))
     }
 
+    @Test
+    fun testContextModeEnvAndSerialization() {
+        assertTrue(isIgnoreContextEnv("1"))
+        assertTrue(isIgnoreContextEnv("true"))
+        assertTrue(isIgnoreContextEnv(" TRUE "))
+        assertFalse(isIgnoreContextEnv("0"))
+        assertFalse(isIgnoreContextEnv("false"))
+        assertFalse(isIgnoreContextEnv(""))
+        assertFalse(isIgnoreContextEnv(null))
+
+        assertEquals("", resolveContextForCase("我想去", ignoreContext = true))
+        assertEquals("我想去", resolveContextForCase("我想去", ignoreContext = false))
+        assertEquals("", resolveContextForCase(null, ignoreContext = false))
+
+        val statelessReport = BenchmarkReport(
+            tag = "ctx_unit",
+            profile = "strict",
+            contextMode = "stateless",
+            gitCommit = "test",
+            dataset = "benchmark/datasets/blind_v2.jsonl",
+            caseCount = 0,
+            metrics = BenchmarkMetrics.aggregate(emptyList()),
+            categories = emptyList(),
+            errorCounts = BenchmarkMetrics.errorCounts(emptyList()),
+            cases = emptyList()
+        )
+        val parsedStateless = SimpleJson.parseObject(BenchmarkJson.toJson(statelessReport))
+        assertNotNull(parsedStateless)
+        assertEquals("stateless", parsedStateless!!["context_mode"])
+
+        val awareReport = statelessReport.copy(contextMode = "context_aware")
+        val parsedAware = SimpleJson.parseObject(BenchmarkJson.toJson(awareReport))
+        assertNotNull(parsedAware)
+        assertEquals("context_aware", parsedAware!!["context_mode"])
+    }
+
     // ------------------------------------------------------------ env-gated real benchmark
 
     @Test
@@ -424,6 +469,8 @@ class ChisaBenchmarkRunnerTest {
         val tag = envOr("CHISA_BENCH_TAG", "dev")
         val profile = envOr("CHISA_BENCH_PROFILE", "default")
         val gitCommit = envOr("CHISA_BENCH_GIT_COMMIT", "unknown")
+        val ignoreContext = isIgnoreContextEnv(System.getenv("CHISA_BENCH_IGNORE_CONTEXT"))
+        val contextMode = if (ignoreContext) "stateless" else "context_aware"
         val globalLayout = envOr("CHISA_BENCH_LAYOUT", "qwerty26")
         val globalScheme = envOr("CHISA_BENCH_SCHEME", "off")
         require(globalLayout in LAYOUT_IDS) { "Unsupported CHISA_BENCH_LAYOUT=$globalLayout" }
@@ -461,7 +508,7 @@ class ChisaBenchmarkRunnerTest {
         try {
             // Warm-up: 20 deterministic query runs before any measurement (plan §4).
             for (i in 0 until WARMUP_RUNS) {
-                queryCandidatesRaw(cases[i % cases.size], globalLayout, globalScheme, settings)
+                queryCandidatesRaw(cases[i % cases.size], globalLayout, globalScheme, settings, ignoreContext)
             }
 
             val results = ArrayList<CaseEvalResult>(cases.size)
@@ -472,7 +519,7 @@ class ChisaBenchmarkRunnerTest {
             var invCoreWordBehindSingleChar = 0
             for (case in cases) {
                 val startedAtNs = System.nanoTime()
-                val rawCandidates = queryCandidatesRaw(case, globalLayout, globalScheme, settings)
+                val rawCandidates = queryCandidatesRaw(case, globalLayout, globalScheme, settings, ignoreContext)
                 val latencyMs = (System.nanoTime() - startedAtNs) / 1_000_000.0
                 val candidates = rawCandidates.map { it.text }
                 val eval = evaluateCase(case, candidates, latencyMs, settings)
@@ -521,6 +568,7 @@ class ChisaBenchmarkRunnerTest {
             val report = BenchmarkReport(
                 tag = tag,
                 profile = profile,
+                contextMode = contextMode,
                 gitCommit = gitCommit,
                 timestamp = java.time.OffsetDateTime.now().toString(),
                 dataset = datasetSpec,
@@ -574,7 +622,8 @@ class ChisaBenchmarkRunnerTest {
         case: BenchmarkCase,
         globalLayout: String,
         globalScheme: String,
-        settings: PadKeySettings
+        settings: PadKeySettings,
+        ignoreContext: Boolean = false
     ): List<ImeCandidate> {
         val layoutId = case.layout ?: globalLayout
         val scheme = schemeForId(case.scheme ?: globalScheme)
@@ -588,7 +637,7 @@ class ChisaBenchmarkRunnerTest {
         } else {
             case.input
         }
-        val context = case.context
+        val context = resolveContextForCase(case.context, ignoreContext)
         return when (layoutForId(layoutId)) {
             ChineseKeyLayout.QWERTY_26 ->
                 PinyinEngine.queryAll(effectiveInput, emptyMap(), effectiveSettings, FIXED_NOW, context).candidates
@@ -729,7 +778,7 @@ class ChisaBenchmarkRunnerTest {
     private fun printSummary(report: BenchmarkReport, outputFile: File) {
         val m = report.metrics
         println("================================================================")
-        println("ChisaKey Benchmark 0.1  tag=${report.tag}  profile=${report.profile}  cases=${m.total}")
+        println("ChisaKey Benchmark 0.1  tag=${report.tag}  profile=${report.profile}  context=${report.contextMode}  cases=${m.total}")
         println(
             String.format(
                 Locale.US,

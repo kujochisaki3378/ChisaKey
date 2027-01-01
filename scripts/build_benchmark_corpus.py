@@ -1,17 +1,25 @@
 #!/usr/bin/env python3
-"""Reproducible B0-B7 blind Chinese IME benchmark corpus generator for ChisaKey.
+"""Reproducible zero-leakage blind Chinese IME benchmark corpus generator (blind_v2).
 
-Generates deterministic, unbiased JSONL datasets strictly following the 8-bucket
-specification (B0 frozen regression gate; B1-B6 unbiased public-corpus blind
-benchmark; B7 external extension-dict anti-pollution A/B uses the same B1-B6
-dataset with real Wanxiang extension dicts mounted at runtime).
+Generates deterministic, unbiased JSONL datasets strictly from public, independently
+annotated corpora in `benchmark/raw_sources/` — ZERO reads from any ChisaKey internal
+dictionary or assets, and ZERO third-party Python package dependencies (pure Python 3.12
+stdlib only).
 
-Raw sources (downloaded into `benchmark/raw_sources/`):
-  - metasequoiaime/chinese-ime-lm (`eval/sentences-ctx-v1/sampled.jsonl.gz`,
-    `eval/quanpin-words-v1.tsv`, `eval/sentences-v1.tsv`)
-  - thu-coai/KdConv (`data/film/test.json`, `data/travel/test.json`)
-  - Local `app/src/main/assets/pinyin_dict.bin` (read-only) for unambiguous
-    phrase-first pinyin synthesis on KdConv chat utterances & prefix mining.
+Public raw sources (`benchmark/raw_sources/`):
+  - metasequoiaime/chinese-ime-lm:
+      * `msime_sampled_ctx.jsonl.gz` (CrossWOZ / KdConv / RiSAWOZ colloquial dialogues
+        + Gov formal prose; natively annotated with per-character `readings` and `context`)
+      * `msime_sentences_v1.tsv` (natural daily full-pinyin sentences)
+      * `msime_quanpin_words_v1.tsv` (public quanpin word list for strict-prefix mining)
+
+All readings are audited and cleaned via `scripts/audit_benchmark_labels.py` to fix
+upstream auto-G2P polyphone errors (e.g. 多长时间 zhang->chang, 流行乐 le->yue,
+都会把 du->dou, 传统 zhuan->chuan, 加热和 huo->he, 带来了 liao->le, 我得/必须得 de->dei)
+and reject any illegal syllables before emitting `benchmark/datasets/blind_v2.jsonl`.
+
+Legacy note: `benchmark/datasets/blind_v1.jsonl` is preserved untouched as a legacy
+archive; `benchmark/datasets/b0_regress.jsonl` is preserved for CI regression gating.
 
 Usage:
   py scripts/build_benchmark_corpus.py [--scale 1.0] [--seed 42]
@@ -24,18 +32,21 @@ import gzip
 import json
 import random
 import re
-import struct
 import sys
 from collections import defaultdict
 from pathlib import Path
 
-import jieba
+from audit_benchmark_labels import (
+    VALID_PINYIN_SYLLABLES,
+    audit_case,
+    audit_cases,
+    clean_readings,
+    normalize_syllable,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RAW_DIR = REPO_ROOT / "benchmark" / "raw_sources"
 OUT_DIR = REPO_ROOT / "benchmark" / "datasets"
-DICT_BIN = REPO_ROOT / "app" / "src" / "main" / "assets" / "pinyin_dict.bin"
-SEG_KT = REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "padkeyext" / "data" / "pinyin" / "PinyinSegmenter.kt"
 
 QWERTY_NEIGHBORS = {
     "q": "wa", "w": "qeas", "e": "wrsd", "r": "etdf", "t": "ryfg",
@@ -52,129 +63,10 @@ AMBIGUOUS_PATTERNS = (
     "pingan", "yuan", "mian", "luan", "dian", "huan", "jiao",
 )
 
+CHAT_SOURCES = frozenset({"kdconv", "crosswoz", "risawoz"})
+FORMAL_SOURCES = frozenset({"gov"})
+
 CJK_RE = re.compile(r"^[\u4e00-\u9fff]+$")
-CLAUSE_SPLIT_RE = re.compile(r"[，。！？；：、,.!?;:\s（）()《》\"“”‘’]+")
-
-
-def load_valid_syllables() -> set[str]:
-    txt = SEG_KT.read_text(encoding="utf-8")
-    block = txt.split("internal val syllables")[1].split(")")[0]
-    return set(re.findall(r'"([a-z]+)"', block))
-
-
-def load_pinyin_dict_lookups():
-    """Reads pinyin_dict.bin (CKPD v3) read-only for phrase->pinyin and char->pinyins."""
-    buf = DICT_BIN.read_bytes()
-    (
-        _magic, ver, _total, fk_count, fk_off, ent_off, wp_off, cp_off,
-        _ak_count, _ak_off, _ap_off, _io_off, _ip_off, _c2p_cnt, _c2p_off,
-    ) = struct.unpack_from("<15I", buf, 0)
-    assert ver >= 3, f"Expected CKPD v3, got v{ver}"
-
-    def read_5bit_char(base: int, i: int) -> str:
-        bit_pos = i * 5
-        b_off = base + (bit_pos >> 3)
-        shift = bit_pos & 7
-        lo = buf[b_off]
-        if shift <= 3:
-            v = (lo >> shift) & 0x1F
-        else:
-            hi = buf[b_off + 1]
-            v = ((lo | (hi << 8)) >> shift) & 0x1F
-        return chr(ord("a") + v - 1)
-
-    def decode_code(off: int, length: int) -> str:
-        base = cp_off + off
-        return "".join(read_5bit_char(base, i) for i in range(length))
-
-    def read_word(w_off: int, w_len: int) -> str:
-        return buf[wp_off + w_off * 2 : wp_off + (w_off + w_len) * 2].decode("utf-16le")
-
-    def decode_wt(wf16: int) -> int:
-        return (wf16 & 0x7FF) << ((wf16 >> 11) & 0x1F)
-
-    phrase_to_syls: dict[str, tuple[int, list[str]]] = {}
-    char_readings: dict[str, list[tuple[int, str]]] = defaultdict(list)
-    full_top: dict[str, tuple[str, int]] = {}
-
-    for idx in range(fk_count):
-        base = fk_off + idx * 12
-        w0, e_start, e_cnt = struct.unpack_from("<3I", buf, base)
-        c_off, c_len = w0 & 0x3FFFFFF, (w0 >> 26) & 0x3F
-        code = decode_code(c_off, c_len)
-        for j in range(e_cnt):
-            packed = struct.unpack_from("<Q", buf, ent_off + (e_start + j) * 8)[0]
-            w_off = packed & 0x7FFFFF
-            w_len = (packed >> 23) & 0xF
-            wf16 = (packed >> 27) & 0xFFFF
-            syl_pack = (packed >> 43) & 0x1FFFFF
-            syl_cnt = syl_pack & 0x7
-            word = read_word(w_off, w_len)
-            wt = decode_wt(wf16)
-            if j == 0:
-                full_top[code] = (word, wt)
-            if w_len == 1 and syl_cnt == 1:
-                char_readings[word].append((wt, code))
-            elif w_len >= 2 and syl_cnt == w_len:
-                syls = []
-                pos = 0
-                ok = True
-                for k in range(syl_cnt):
-                    sl = (syl_pack >> (3 + k * 3)) & 0x7
-                    end = pos + sl
-                    if end > len(code) or sl == 0:
-                        ok = False
-                        break
-                    syls.append(code[pos:end])
-                    pos = end
-                if ok and pos == len(code):
-                    prev = phrase_to_syls.get(word)
-                    if prev is None or wt > prev[0]:
-                        phrase_to_syls[word] = (wt, syls)
-
-    # Sort each char's readings by weight desc
-    char_best: dict[str, tuple[str, bool]] = {}
-    for ch, rlist in char_readings.items():
-        rlist.sort(reverse=True)
-        # Mark unambiguous if single reading or top reading >= 8x second reading
-        unambig = (len(rlist) == 1) or (rlist[0][0] >= max(1, rlist[1][0]) * 8)
-        char_best[ch] = (rlist[0][1], unambig)
-
-    return phrase_to_syls, char_best, full_top
-
-
-def text_to_syllables_unambiguous(
-    text: str,
-    phrase_to_syls: dict[str, tuple[int, list[str]]],
-    char_best: dict[str, tuple[str, bool]],
-) -> list[str] | None:
-    """Converts CJK text to syllables using jieba + phrase-first lookup; rejects ambiguous single chars."""
-    if not CJK_RE.match(text):
-        return None
-    syls: list[str] = []
-    for tok in jieba.cut(text, HMM=False):
-        if tok in phrase_to_syls:
-            syls.extend(phrase_to_syls[tok][1])
-            continue
-        for ch in tok:
-            info = char_best.get(ch)
-            if info is None:
-                return None
-            py, unambig = info
-            if not unambig:
-                return None
-            syls.append(py)
-    return syls if len(syls) == len(text) else None
-
-
-def normalize_readings(readings: list[str]) -> list[str]:
-    out = []
-    for r in readings:
-        s = r.strip().lower().replace("ü", "v")
-        if s and s[0] in "jqxy" and "v" in s:
-            s = s.replace("v", "u")
-        out.append(s)
-    return out
 
 
 def make_pronoun_alts(expected: str, context: str) -> list[str]:
@@ -228,20 +120,17 @@ def inject_sogou_typo(py: str, rng: random.Random) -> tuple[str, str] | None:
         return None
     r = rng.random()
     if r < 0.47:
-        # Deletion (prefer i, g, e, u, h)
         preferred = [i for i, ch in enumerate(py) if i > 0 and ch in "igeuh"]
         idx = rng.choice(preferred) if preferred else rng.randrange(1, len(py))
         mut = py[:idx] + py[idx + 1 :]
         return (mut, "missing_letter") if mut != py else None
     elif r < 0.75:
-        # Insertion (duplicate or neighbor of g, i, a, o, h)
         idx = rng.randrange(1, len(py))
         ch = py[idx]
         ins = ch if rng.random() < 0.5 else rng.choice(QWERTY_NEIGHBORS.get(ch, ch))
         mut = py[:idx] + ins + py[idx:]
         return (mut, "extra_letter") if mut != py else None
     elif r < 0.93:
-        # Adjacent QWERTY substitution
         idx = rng.randrange(1, len(py))
         nbs = QWERTY_NEIGHBORS.get(py[idx], "")
         if not nbs:
@@ -249,7 +138,6 @@ def inject_sogou_typo(py: str, rng: random.Random) -> tuple[str, str] | None:
         mut = py[:idx] + rng.choice(nbs) + py[idx + 1 :]
         return (mut, "wrong_key") if mut != py else None
     else:
-        # Adjacent swap
         cands = [i for i in range(len(py) - 1) if py[i] != py[i + 1]]
         if not cands:
             return None
@@ -258,7 +146,7 @@ def inject_sogou_typo(py: str, rng: random.Random) -> tuple[str, str] | None:
         return (mut, "adjacent_swap") if mut != py else None
 
 
-def inject_single_fuzzy(syls: list[str], valid_syls: set[str], rng: random.Random) -> str | None:
+def inject_single_fuzzy(syls: list[str], valid_syls: frozenset[str], rng: random.Random) -> str | None:
     """Applies exactly 1 standard retroflex or nasal fuzzy swap to a syllable list."""
     options = []
     for i, s in enumerate(syls):
@@ -307,73 +195,171 @@ def has_fuzzy_surface(syls: list[str]) -> bool:
     return False
 
 
+def rebuild_mixed_input(orig_input: str, orig_readings: list[str], cleaned_readings: list[str]) -> str | None:
+    """Preserves the exact full-vs-initial mask of a `mixed` sample while applying cleaned readings."""
+    if orig_readings == cleaned_readings:
+        return orig_input
+    # Reconstruct mask by matching orig_readings against orig_input from left to right.
+    pos = 0
+    out: list[str] = []
+    for old_r, new_r in zip(orig_readings, cleaned_readings):
+        if orig_input.startswith(old_r, pos):
+            out.append(new_r)
+            pos += len(old_r)
+        elif len(old_r) >= 2 and old_r[:2] in ("zh", "ch", "sh") and orig_input.startswith(old_r[:2], pos):
+            out.append(new_r[:2] if new_r[:2] in ("zh", "ch", "sh") else new_r[0])
+            pos += 2
+        elif orig_input.startswith(old_r[0], pos):
+            out.append(new_r[0])
+            pos += 1
+        else:
+            return None
+    return "".join(out) if pos == len(orig_input) else None
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Build reproducible B0-B7 ChisaKey blind benchmark datasets.")
-    ap.add_argument("--scale", type=float, default=1.0, help="Size multiplier (1.0 -> ~2,600 cases, 4.0 -> ~10,000+ cases)")
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if reconf is not None:
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+    ap = argparse.ArgumentParser(description="Build reproducible zero-leakage blind_v2 ChisaKey benchmark datasets.")
+    ap.add_argument("--scale", type=float, default=1.0, help="Size multiplier (1.0 -> ~2,700 cases)")
     ap.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed")
+    ap.add_argument("--write-b0", action="store_true", help="Also regenerate b0_regress.jsonl (frozen by default)")
     args = ap.parse_args()
 
     rng = random.Random(args.seed)
     scale = max(0.2, args.scale)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    print("Loading pinyin_dict.bin & valid syllables...")
-    valid_syls = load_valid_syllables()
-    phrase_to_syls, char_best, full_top = load_pinyin_dict_lookups()
-    jieba.setLogLevel(jieba.logging.WARNING)
-
-    # ------------------------------------------------------------------ B0
+    # ------------------------------------------------------------------ B0 (frozen gate)
     b0_cases = build_b0_regress()
     b0_inputs = {c["input"] for c in b0_cases}
     b0_path = OUT_DIR / "b0_regress.jsonl"
-    with b0_path.open("w", encoding="utf-8") as f:
-        for c in b0_cases:
-            f.write(json.dumps(c, ensure_ascii=False) + "\n")
-    print(f"Wrote B0 frozen gate: {b0_path} ({len(b0_cases)} cases)")
+    if args.write_b0 or not b0_path.is_file():
+        with b0_path.open("w", encoding="utf-8") as f:
+            for c in b0_cases:
+                f.write(json.dumps(c, ensure_ascii=False) + "\n")
+        print(f"Wrote B0 frozen gate: {b0_path} ({len(b0_cases)} cases)")
+    else:
+        print(f"Preserved existing B0 frozen gate: {b0_path} ({len(b0_cases)} cases)")
 
-    # ------------------------------------------------- Load msime_sampled_ctx
-    msime_full_words = []
-    msime_full_clauses = []
-    msime_initials = []
-    msime_mixed = []
-    with gzip.open(RAW_DIR / "msime_sampled_ctx.jsonl.gz", "rt", encoding="utf-8") as f:
+    # ------------------------------------------------- Load & clean msime_sampled_ctx
+    chat_full_clauses: list[tuple[str, str, list[str], str, str]] = []
+    chat_full_words: list[tuple[str, str, list[str], str, str]] = []
+    formal_full_words: list[tuple[str, str, list[str], str, str]] = []
+    formal_full_clauses: list[tuple[str, str, list[str], str, str]] = []
+    all_full_records: list[tuple[str, str, list[str], str, str]] = []
+    msime_initials: list[tuple[str, str, list[str], str, str]] = []
+    chat_initials_words: list[tuple[str, str, list[str], str, str]] = []
+    chat_initials_long: list[tuple[str, str, list[str], str, str]] = []
+    msime_mixed: list[tuple[str, str, list[str], str, str]] = []
+
+    polyphone_fix_count = 0
+    rejected_invalid = 0
+
+    ctx_gz = RAW_DIR / "msime_sampled_ctx.jsonl.gz"
+    if not ctx_gz.is_file():
+        print(f"error: missing public raw source {ctx_gz}", file=sys.stderr)
+        return 2
+
+    with gzip.open(ctx_gz, "rt", encoding="utf-8") as f:
         for line in f:
             obj = json.loads(line)
-            gold = obj.get("gold", "").strip()
-            inp = obj.get("input", "").strip().lower()
-            if not gold or not inp or not CJK_RE.match(gold) or not inp.isalpha():
+            gold = (obj.get("gold") or "").strip()
+            raw_inp = (obj.get("input") or "").strip().lower()
+            raw_readings = [normalize_syllable(r) for r in (obj.get("readings") or [])]
+            if not gold or not raw_inp or not CJK_RE.match(gold) or not raw_inp.isalpha():
                 continue
-            if inp in b0_inputs:
+            if len(raw_readings) != len(gold):
+                rejected_invalid += 1
                 continue
-            readings = normalize_readings(obj.get("readings") or [])
+
+            cleaned, fixes = clean_readings(gold, raw_readings)
+            if any(s not in VALID_PINYIN_SYLLABLES for s in cleaned):
+                rejected_invalid += 1
+                continue
+            if fixes:
+                polyphone_fix_count += 1
+
             ctx = (obj.get("context") or "").strip()[-24:]
             st = obj.get("style", "")
             lv = obj.get("level", "")
-            rec = (inp, gold, readings, ctx, lv)
-            if st == "full":
-                if lv == "word" and 2 <= len(gold) <= 6:
-                    msime_full_words.append(rec)
-                elif lv == "clause" and 4 <= len(gold) <= 14:
-                    msime_full_clauses.append(rec)
-            elif st == "initials" and 2 <= len(gold) <= 4 and len(inp) == len(gold):
-                msime_initials.append(rec)
-            elif st == "mixed" and 2 <= len(gold) <= 5 and len(inp) >= len(gold) + 1:
-                msime_mixed.append(rec)
+            src = (obj.get("source") or "").strip().lower()
 
-    rng.shuffle(msime_full_words)
-    rng.shuffle(msime_full_clauses)
-    rng.shuffle(msime_initials)
-    rng.shuffle(msime_mixed)
+            if st == "full":
+                inp = "".join(cleaned)
+                if inp in b0_inputs or not inp.isalpha():
+                    continue
+                rec = (inp, gold, cleaned, ctx, src)
+                all_full_records.append(rec)
+                if src in CHAT_SOURCES:
+                    if lv == "clause" and 3 <= len(gold) <= 14:
+                        chat_full_clauses.append(rec)
+                    elif lv == "word" and 2 <= len(gold) <= 6:
+                        chat_full_words.append(rec)
+                elif src in FORMAL_SOURCES:
+                    if lv == "word" and 2 <= len(gold) <= 6:
+                        formal_full_words.append(rec)
+                    elif lv == "clause" and 4 <= len(gold) <= 14:
+                        formal_full_clauses.append(rec)
+            elif st == "initials":
+                inp = "".join(s[0] for s in cleaned)
+                if inp in b0_inputs or not inp.isalpha():
+                    continue
+                rec = (inp, gold, cleaned, ctx, src)
+                if 2 <= len(gold) <= 4 and len(inp) == len(gold):
+                    msime_initials.append(rec)
+                    if src in CHAT_SOURCES and lv == "word":
+                        chat_initials_words.append(rec)
+                elif src in CHAT_SOURCES and lv == "clause" and 5 <= len(gold) <= 8:
+                    chat_initials_long.append(rec)
+            elif st == "mixed":
+                inp = rebuild_mixed_input(raw_inp, raw_readings, cleaned)
+                if not inp or inp in b0_inputs or not inp.isalpha():
+                    continue
+                if 2 <= len(gold) <= 5 and len(inp) >= len(gold) + 1:
+                    msime_mixed.append((inp, gold, cleaned, ctx, src))
+
+    print(
+        f"Cleaned public corpus: polyphone_fixes={polyphone_fix_count}, "
+        f"rejected_invalid={rejected_invalid}, full_records={len(all_full_records)}"
+    )
+
+    for bucket in (
+        chat_full_clauses,
+        chat_full_words,
+        formal_full_words,
+        formal_full_clauses,
+        all_full_records,
+        msime_initials,
+        chat_initials_words,
+        chat_initials_long,
+        msime_mixed,
+    ):
+        rng.shuffle(bucket)
 
     blind: list[dict] = []
     seen_pairs: set[tuple[str, str, str]] = set()
+    used_full_golds: set[str] = set()
 
-    def add_case(cid: str, inp: str, exp: str, cat: str, etype: str = "none", ctx: str = "", alts: list[str] | None = None) -> bool:
+    def add_case(
+        cid: str,
+        inp: str,
+        exp: str,
+        cat: str,
+        etype: str = "none",
+        ctx: str = "",
+        alts: list[str] | None = None,
+    ) -> bool:
         key = (cat, inp, ctx)
         if not inp or not exp or key in seen_pairs:
             return False
-        seen_pairs.add(key)
-        blind.append({
+        candidate = {
             "id": cid,
             "input": inp,
             "expected": exp,
@@ -381,14 +367,18 @@ def main() -> int:
             "category": cat,
             "error_type": etype,
             "context": ctx,
-        })
+        }
+        # Strict gate: every emitted case MUST pass audit_benchmark_labels with 0 errors.
+        if audit_case(candidate):
+            return False
+        seen_pairs.add(key)
+        blind.append(candidate)
         return True
 
-    # --------------------------------------------------- B1_chat (KdConv + msime_sentences)
+    # --------------------------------------------------- B1_chat (public daily sentences + KdConv/CrossWOZ/RiSAWOZ)
     b1_target = int(round(600 * scale))
-    b1_pool: list[tuple[str, str, str]] = []  # (inp, gold, ctx)
+    b1_pool: list[tuple[str, str, str]] = []
 
-    # First include curated natural whole sentences from msime_sentences_v1.tsv
     sent_tsv = RAW_DIR / "msime_sentences_v1.tsv"
     if sent_tsv.exists():
         with sent_tsv.open("r", encoding="utf-8") as f:
@@ -401,87 +391,54 @@ def main() -> int:
                     if inp.isalpha() and CJK_RE.match(gold) and inp not in b0_inputs:
                         b1_pool.append((inp, gold, ""))
 
-    # Extract colloquial clauses from KdConv film + travel test splits
-    for kd_name in ("kdconv_film_test.json", "kdconv_travel_test.json"):
-        kd_path = RAW_DIR / kd_name
-        if not kd_path.exists():
-            continue
-        convs = json.loads(kd_path.read_text(encoding="utf-8"))
-        for conv in convs:
-            msgs = conv.get("messages") or []
-            prev_text = ""
-            for m in msgs:
-                msg = (m.get("message") or "").strip()
-                clauses = [c.strip() for c in CLAUSE_SPLIT_RE.split(msg) if 3 <= len(c.strip()) <= 12]
-                for idx_c, cl in enumerate(clauses):
-                    if not CJK_RE.match(cl):
-                        continue
-                    syls = text_to_syllables_unambiguous(cl, phrase_to_syls, char_best)
-                    if not syls:
-                        continue
-                    inp = "".join(syls)
-                    if inp in b0_inputs or not inp.isalpha():
-                        continue
-                    ctx = (prev_text[-16:] if idx_c == 0 else clauses[idx_c - 1][-12:])
-                    b1_pool.append((inp, cl, ctx))
-                prev_text = msg
+    for inp, gold, _r, ctx, _src in chat_full_clauses:
+        b1_pool.append((inp, gold, ctx))
 
     rng.shuffle(b1_pool)
     b1_cnt = 0
     for inp, gold, ctx in b1_pool:
         if b1_cnt >= b1_target:
             break
-        # Half without context, half with context (when available)
         use_ctx = ctx if (b1_cnt % 2 == 1 and ctx) else ""
         if add_case(f"b1_chat_{b1_cnt + 1:04d}", inp, gold, "b1_chat", "none", use_ctx):
+            used_full_golds.add(gold)
             b1_cnt += 1
 
-    # --------------------------------------------------- B2_formal (msime_sampled_ctx full)
+    # --------------------------------------------------- B2_formal (Gov formal words & clauses)
     b2_words_target = int(round(300 * scale))
     b2_clauses_target = int(round(300 * scale))
     b2_cnt = 0
-    for inp, gold, _r, ctx, _lv in msime_full_words:
+    for inp, gold, _r, ctx, _src in formal_full_words:
         if b2_cnt >= b2_words_target:
             break
-        use_ctx = ctx if (b2_cnt % 2 == 1) else ""
+        use_ctx = ctx if (b2_cnt % 2 == 1 and ctx) else ""
         if add_case(f"b2_formal_{b2_cnt + 1:04d}", inp, gold, "b2_formal", "none", use_ctx):
+            used_full_golds.add(gold)
             b2_cnt += 1
     b2_cl_cnt = 0
-    for inp, gold, _r, ctx, _lv in msime_full_clauses:
+    for inp, gold, _r, ctx, _src in formal_full_clauses:
         if b2_cl_cnt >= b2_clauses_target:
             break
-        use_ctx = ctx if (b2_cl_cnt % 2 == 1) else ""
+        use_ctx = ctx if (b2_cl_cnt % 2 == 1 and ctx) else ""
         if add_case(f"b2_formal_{b2_cnt + b2_cl_cnt + 1:04d}", inp, gold, "b2_formal", "none", use_ctx):
+            used_full_golds.add(gold)
             b2_cl_cnt += 1
 
-    # --------------------------------------------------- B3_ambiguous (mined from msime full + words)
+    # --------------------------------------------------- B3_ambiguous (purely public corpus, zero internal dict filter)
     b3_target = int(round(250 * scale))
-    b3_pool = []
-    for inp, gold, _r, ctx, _lv in msime_full_words + msime_full_clauses:
-        if any(pat in inp for pat in AMBIGUOUS_PATTERNS):
-            b3_pool.append((inp, gold, ctx))
-    # Also mine from msime_quanpin_words_v1.tsv for rich 2-4 char ambiguous words
-    with (RAW_DIR / "msime_quanpin_words_v1.tsv").open("r", encoding="utf-8") as f:
-        for line in f:
-            if line.startswith("#") or line.startswith("id\t") or not line.strip():
-                continue
-            parts = line.rstrip("\n").split("\t")
-            if len(parts) < 3:
-                continue
-            inp, gold = parts[1].strip().lower(), parts[2].strip()
-            if inp in b0_inputs or not inp.isalpha() or not CJK_RE.match(gold):
-                continue
-            if any(pat in inp for pat in AMBIGUOUS_PATTERNS):
-                # Only keep if main dict top-1 matches gold (avoids obscure homophone false-negatives in uncontextualized word list)
-                top = full_top.get(inp)
-                if top and top[0] == gold and top[1] >= 1500:
-                    b3_pool.append((inp, gold, ""))
+    b3_pool = [
+        (inp, gold, ctx)
+        for inp, gold, _r, ctx, _src in all_full_records
+        if gold not in used_full_golds and any(pat in inp for pat in AMBIGUOUS_PATTERNS)
+    ]
     rng.shuffle(b3_pool)
     b3_cnt = 0
     for inp, gold, ctx in b3_pool:
         if b3_cnt >= b3_target:
             break
-        if add_case(f"b3_ambig_{b3_cnt + 1:04d}", inp, gold, "b3_ambiguous", "none", ctx):
+        use_ctx = ctx if (b3_cnt % 2 == 1 and ctx) else ""
+        if add_case(f"b3_ambig_{b3_cnt + 1:04d}", inp, gold, "b3_ambiguous", "none", use_ctx):
+            used_full_golds.add(gold)
             b3_cnt += 1
 
     # --------------------------------------------------- B4_abbr_partial
@@ -493,135 +450,143 @@ def main() -> int:
     b4_trunc_exact_target = int(round(100 * scale))
 
     c_init = 0
-    for inp, gold, _r, ctx, _lv in msime_initials:
+    used_init_keys: set[tuple[str, str]] = set()
+    for inp, gold, _r, ctx, _src in msime_initials:
         if c_init >= b4_init_target:
             break
-        if add_case(f"b4_init_{c_init + 1:04d}", inp, gold, "b4_initials", "none", ctx):
+        use_ctx = ctx if (c_init % 2 == 1 and ctx) else ""
+        if add_case(f"b4_init_{c_init + 1:04d}", inp, gold, "b4_initials", "none", use_ctx):
+            used_init_keys.add((inp, gold))
             c_init += 1
 
-    # B4_fast_initials: everyday high-frequency 2-4 char colloquial words/phrases mined from KdConv + main dict top phrases
-    fast_init_pool: list[tuple[str, str, str]] = []
-    # Mine high-frequency 2-4 char words from KdConv utterances (natural daily speech!)
-    for inp, gold, ctx in b1_pool:
-        for tok in jieba.cut(gold, HMM=False):
-            if 2 <= len(tok) <= 4 and tok in phrase_to_syls:
-                wt, syls = phrase_to_syls[tok]
-                if wt >= 12000 and len(syls) == len(tok):
-                    abbr = "".join(s[0] for s in syls)
-                    if abbr not in b0_inputs and abbr.isalpha():
-                        fast_init_pool.append((abbr, tok, ctx))
-    rng.shuffle(fast_init_pool)
+    # B4_fast_initials: colloquial 2-4 char word initials from public dialogue splits (no internal dict freq filter)
     c_fast = 0
-    for abbr, tok, ctx in fast_init_pool:
+    for inp, gold, _r, ctx, _src in chat_initials_words:
         if c_fast >= b4_fast_init_target:
             break
+        if (inp, gold) in used_init_keys:
+            continue
         use_ctx = ctx if (c_fast % 2 == 1 and ctx) else ""
-        if add_case(f"b4_fast_{c_fast + 1:04d}", abbr, tok, "b4_fast_initials", "none", use_ctx):
+        if add_case(f"b4_fast_{c_fast + 1:04d}", inp, gold, "b4_fast_initials", "none", use_ctx):
+            used_init_keys.add((inp, gold))
             c_fast += 1
 
-    # B4_long_initials: 5-8 letter pure-initial fast phrases/clauses (tests long abbr & partial prefix selection)
-    long_init_pool: list[tuple[str, str, str]] = []
-    for inp, gold, ctx in b1_pool:
-        if 5 <= len(gold) <= 8:
-            syls = text_to_syllables_unambiguous(gold, phrase_to_syls, char_best)
-            if syls and len(syls) == len(gold):
-                abbr = "".join(s[0] for s in syls)
-                if abbr.isalpha():
-                    long_init_pool.append((abbr, gold, ctx))
-    rng.shuffle(long_init_pool)
+    # B4_long_initials: 5-8 char colloquial clause initials from public dialogue splits
     c_long = 0
-    for abbr, gold, ctx in long_init_pool:
+    for inp, gold, _r, ctx, _src in chat_initials_long:
         if c_long >= b4_long_init_target:
             break
         use_ctx = ctx if (c_long % 2 == 1 and ctx) else ""
-        if add_case(f"b4_long_{c_long + 1:04d}", abbr, gold, "b4_long_initials", "none", use_ctx):
+        if add_case(f"b4_long_{c_long + 1:04d}", inp, gold, "b4_long_initials", "none", use_ctx):
             c_long += 1
 
     c_mix = 0
-    for inp, gold, _r, ctx, _lv in msime_mixed:
+    for inp, gold, _r, ctx, _src in msime_mixed:
         if c_mix >= b4_mix_target:
             break
-        if add_case(f"b4_mix_{c_mix + 1:04d}", inp, gold, "b4_mixed", "none", ctx):
+        use_ctx = ctx if (c_mix % 2 == 1 and ctx) else ""
+        if add_case(f"b4_mix_{c_mix + 1:04d}", inp, gold, "b4_mixed", "none", use_ctx):
             c_mix += 1
 
-    # B4_trunc: dangling incomplete prefix (drop 1-2 trailing chars so last syllable is incomplete)
+    # B4_trunc: dangling incomplete prefix (drop trailing char so last syllable is incomplete)
     c_trunc = 0
-    for inp, gold, readings, ctx, _lv in msime_full_words:
+    trunc_src = [rec for rec in (chat_full_words + formal_full_words) if rec[1] not in used_full_golds]
+    rng.shuffle(trunc_src)
+    for inp, gold, readings, ctx, _src in trunc_src:
         if c_trunc >= b4_trunc_target:
             break
         if len(readings) == len(gold) and len(readings) in (2, 3) and len(readings[-1]) >= 3:
             cut_last = readings[-1][:-1]
-            if cut_last not in valid_syls:
+            if cut_last not in VALID_PINYIN_SYLLABLES:
                 trunc_inp = "".join(readings[:-1]) + cut_last
-                if add_case(f"b4_trunc_{c_trunc + 1:04d}", trunc_inp, gold, "b4_trunc", "none", ctx):
+                use_ctx = ctx if (c_trunc % 2 == 1 and ctx) else ""
+                if add_case(f"b4_trunc_{c_trunc + 1:04d}", trunc_inp, gold, "b4_trunc", "none", use_ctx):
+                    used_full_golds.add(gold)
                     c_trunc += 1
 
-    # B4_trunc_exact: valid full pinyin 2-char high-freq word that is a strict prefix of another full code
-    # (e.g. `zhonggu` -> 中古, `daxue` -> 大学 vs `daxuesheng`): verifies exact word stays Top-1!
-    all_full_codes = sorted(full_top.keys())
-    exact_prefix_pool = []
-    for i, code in enumerate(all_full_codes):
-        if i + 1 < len(all_full_codes) and all_full_codes[i + 1].startswith(code):
-            w, wt = full_top[code]
-            if len(w) == 2 and wt >= 10000 and code not in b0_inputs and CJK_RE.match(w):
-                exact_prefix_pool.append((code, w))
+    # B4_trunc_exact: mined purely from public `msime_quanpin_words_v1.tsv` (zero ChisaKey dict dependency!).
+    # Selects 2-char words whose quanpin is unambiguous in the public list AND is a strict prefix of another entry.
+    pub_words_by_code: dict[str, list[str]] = defaultdict(list)
+    words_tsv = RAW_DIR / "msime_quanpin_words_v1.tsv"
+    if words_tsv.is_file():
+        with words_tsv.open("r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("#") or line.startswith("id\t") or not line.strip():
+                    continue
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) < 3:
+                    continue
+                code, word = parts[1].strip().lower(), parts[2].strip()
+                if code.isalpha() and CJK_RE.match(word):
+                    pub_words_by_code[code].append(word)
+
+    all_pub_codes = sorted(pub_words_by_code.keys())
+    exact_prefix_pool: list[tuple[str, str]] = []
+    for i, code in enumerate(all_pub_codes[:-1]):
+        if all_pub_codes[i + 1].startswith(code):
+            words = pub_words_by_code[code]
+            if len(words) == 1 and len(words[0]) == 2 and code not in b0_inputs and words[0] not in used_full_golds:
+                exact_prefix_pool.append((code, words[0]))
     rng.shuffle(exact_prefix_pool)
     c_te = 0
-    for code, w in exact_prefix_pool:
+    for code, word in exact_prefix_pool:
         if c_te >= b4_trunc_exact_target:
             break
-        if add_case(f"b4_texact_{c_te + 1:04d}", code, w, "b4_trunc_exact", "none", ""):
+        if add_case(f"b4_texact_{c_te + 1:04d}", code, word, "b4_trunc_exact", "none", ""):
+            used_full_golds.add(word)
             c_te += 1
 
-    # --------------------------------------------------- B5_noisy_fuzzy + clean_guard
+    # --------------------------------------------------- B5_noisy_fuzzy + clean_guard (disjoint slice)
     b5_typo_target = int(round(150 * scale))
     b5_fuzzy_target = int(round(150 * scale))
     b5_guard_target = int(round(150 * scale))
 
-    # Reserve disjoint slices from msime_full_words + msime_full_clauses tail
-    b5_src = msime_full_words[b2_words_target:] + msime_full_clauses[b2_clauses_target:]
+    b5_src = [rec for rec in all_full_records if rec[1] not in used_full_golds and 2 <= len(rec[1]) <= 6]
     rng.shuffle(b5_src)
 
     c_typo = 0
     used_b5 = 0
-    for inp, gold, readings, ctx, _lv in b5_src:
+    for inp, gold, readings, ctx, _src in b5_src:
         used_b5 += 1
         if c_typo >= b5_typo_target:
             break
-        if len(gold) > 6:
-            continue
         res = inject_sogou_typo(inp, rng)
         if not res:
             continue
         mut, etype = res
-        if add_case(f"b5_typo_{c_typo + 1:04d}", mut, gold, "b5_typo", etype, ctx):
+        use_ctx = ctx if (c_typo % 2 == 1 and ctx) else ""
+        if add_case(f"b5_typo_{c_typo + 1:04d}", mut, gold, "b5_typo", etype, use_ctx):
+            used_full_golds.add(gold)
             c_typo += 1
 
     c_fuzzy = 0
-    for inp, gold, readings, ctx, _lv in b5_src[used_b5:]:
+    for inp, gold, readings, ctx, _src in b5_src[used_b5:]:
         used_b5 += 1
         if c_fuzzy >= b5_fuzzy_target:
             break
-        if not readings or len(readings) != len(gold) or len(gold) > 6:
+        if len(readings) != len(gold):
             continue
-        fuz = inject_single_fuzzy(readings, valid_syls, rng)
+        fuz = inject_single_fuzzy(readings, VALID_PINYIN_SYLLABLES, rng)
         if not fuz or fuz == inp:
             continue
-        if add_case(f"b5_fuzzy_{c_fuzzy + 1:04d}", fuz, gold, "b5_fuzzy", "fuzzy_pronunciation", ctx):
+        use_ctx = ctx if (c_fuzzy % 2 == 1 and ctx) else ""
+        if add_case(f"b5_fuzzy_{c_fuzzy + 1:04d}", fuz, gold, "b5_fuzzy", "fuzzy_pronunciation", use_ctx):
+            used_full_golds.add(gold)
             c_fuzzy += 1
 
     c_guard = 0
-    for inp, gold, readings, ctx, _lv in b5_src[used_b5:]:
+    for inp, gold, readings, ctx, _src in b5_src[used_b5:]:
         if c_guard >= b5_guard_target:
             break
-        if not readings or len(readings) != len(gold) or len(gold) > 6:
+        if len(readings) != len(gold):
             continue
         if has_fuzzy_surface(readings):
-            if add_case(f"b5_guard_{c_guard + 1:04d}", inp, gold, "b5_clean_guard", "none", ctx):
+            use_ctx = ctx if (c_guard % 2 == 1 and ctx) else ""
+            if add_case(f"b5_guard_{c_guard + 1:04d}", inp, gold, "b5_clean_guard", "none", use_ctx):
+                used_full_golds.add(gold)
                 c_guard += 1
 
     # --------------------------------------------------- B6_non_cn_guard (symbol & short-code collision guard)
-    # High-frequency Chinese words & abbrs whose pinyin collides with SymbolRepository aliases
     b6_curated = [
         ("ge", "个", ["哥", "各", "歌"]),
         ("chi", "吃", ["持", "尺", "迟"]),
@@ -693,16 +658,26 @@ def main() -> int:
         if add_case(f"b6_guard_{b6_cnt + 1:04d}", inp, exp, "b6_non_cn_guard", "none", "", alts):
             b6_cnt += 1
 
-    blind_path = OUT_DIR / "blind_v1.jsonl"
+    # Final hard quality gate before writing blind_v2.jsonl
+    findings = [f for f in audit_cases(blind) if f.severity == "ERROR"]
+    if findings:
+        print(f"error: blind_v2 failed label audit with {len(findings)} severe errors!", file=sys.stderr)
+        for f in findings[:10]:
+            print(f"  {f}", file=sys.stderr)
+        return 1
+
+    blind_path = OUT_DIR / "blind_v2.jsonl"
     with blind_path.open("w", encoding="utf-8") as f:
         for c in blind:
             f.write(json.dumps(c, ensure_ascii=False) + "\n")
 
-    # Summary counts
     by_cat: dict[str, int] = defaultdict(int)
+    ctx_nonempty = 0
     for c in blind:
         by_cat[c["category"]] += 1
-    print(f"Wrote B1-B6 blind corpus: {blind_path} (total={len(blind)} cases)")
+        if c.get("context"):
+            ctx_nonempty += 1
+    print(f"Wrote B1-B6 zero-leakage blind_v2 corpus: {blind_path} (total={len(blind)} cases, with_context={ctx_nonempty})")
     for k in sorted(by_cat):
         print(f"  {k:18s}: {by_cat[k]:4d}")
     return 0

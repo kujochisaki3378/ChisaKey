@@ -543,6 +543,7 @@ def main():
             "schema": engine.active_schema,
             "tag": args.tag,
             "profile": args.schema,
+            "context_mode": "stateless",
             "git_commit": "rime-ice",
             "timestamp": datetime.datetime.now().astimezone().isoformat(),
             "dataset": str(args.dataset),
