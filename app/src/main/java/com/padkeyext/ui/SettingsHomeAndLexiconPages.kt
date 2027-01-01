@@ -475,7 +475,7 @@ internal fun SettingsLexiconAndBackupPage(
                     parsed.customSymbols.isNotEmpty() || parsed.hiddenSymbols.isNotEmpty() ||
                     parsed.hasEmojiSection
                 ) {
-                    CustomLexiconStore.restoreAll(
+                    com.padkeyext.AppContainer.current.customLexiconStore.restoreAll(
                         customKaomojis = parsed.customKaomojis,
                         hiddenKaomojis = parsed.hiddenKaomojis,
                         customSymbols = parsed.customSymbols,
@@ -485,7 +485,7 @@ internal fun SettingsLexiconAndBackupPage(
                     )
                 }
                 if (parsed.customVGroups.isNotEmpty()) {
-                    CustomLexiconStore.restoreCustomVGroups(parsed.customVGroups)
+                    com.padkeyext.AppContainer.current.customLexiconStore.restoreCustomVGroups(parsed.customVGroups)
                 }
                 parsed.learningProfile?.let { lp ->
                     val wordDao = database.userWordDao()

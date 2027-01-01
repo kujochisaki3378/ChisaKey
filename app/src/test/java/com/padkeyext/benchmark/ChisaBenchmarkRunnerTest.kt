@@ -1,5 +1,6 @@
 package com.padkeyext.benchmark
 
+import com.padkeyext.AppContainer
 import com.padkeyext.data.pinyin.ExtensionDictManager
 import com.padkeyext.data.pinyin.ImeCandidate
 import com.padkeyext.data.pinyin.PinyinBigramIndex
@@ -53,22 +54,25 @@ class ChisaBenchmarkRunnerTest {
 
         private val LAYOUT_IDS = setOf("qwerty26", "t9", "compact14", "compact18")
 
+        private val container = AppContainer.createIsolated()
+
         @JvmStatic
         @BeforeClass
         fun loadRealMmapAssets() {
+            AppContainer.install(container)
             val dictFile = firstExisting(
                 "src/main/assets/pinyin_dict.bin",
                 "app/src/main/assets/pinyin_dict.bin",
                 "../app/src/main/assets/pinyin_dict.bin"
             ) ?: error("Cannot locate pinyin_dict.bin from ${File("").absolutePath}")
-            PinyinDictIndex.loadFromFileForTest(dictFile)
+            container.pinyinDictIndex.loadFromFile(dictFile)
 
             val bigramFile = firstExisting(
                 "src/main/assets/pinyin_bigram.bin",
                 "app/src/main/assets/pinyin_bigram.bin",
                 "../app/src/main/assets/pinyin_bigram.bin"
             ) ?: error("Cannot locate pinyin_bigram.bin from ${File("").absolutePath}")
-            PinyinBigramIndex.loadFromFileForTest(bigramFile)
+            container.pinyinBigramIndex.loadFromFile(bigramFile)
 
             val lmFile = firstExisting(
                 "src/main/assets/pinyin_lm.bin",
@@ -76,7 +80,7 @@ class ChisaBenchmarkRunnerTest {
                 "../app/src/main/assets/pinyin_lm.bin"
             )
             if (lmFile != null) {
-                PinyinCollocationLm.loadFromFileForTest(lmFile)
+                container.collocationLm.loadBuiltInFromFile(lmFile)
             }
         }
 
@@ -167,7 +171,7 @@ class ChisaBenchmarkRunnerTest {
             val parsed = LinkedHashMap<String, Pair<Int, String>>(32_768)
             for (f in files) {
                 require(f.isFile) { "CHISA_BENCH_EXT_DICT file not found: ${f.absolutePath}" }
-                ExtensionDictManager.parseRimeOrWordListIntoWithAbbr(f.readText(Charsets.UTF_8), parsed)
+                container.extensionDictManager.parseRimeOrWordListIntoWithAbbr(f.readText(Charsets.UTF_8), parsed)
             }
             val merged = HashMap<String, MutableList<Pair<String, Int>>>(16_384)
             val mergedAbbr = HashMap<String, MutableList<Pair<String, Int>>>(8_192)
@@ -190,22 +194,23 @@ class ChisaBenchmarkRunnerTest {
             }
             merged.values.forEach { if (it.size > 1) it.sortByDescending { p -> p.second } }
             mergedAbbr.values.forEach { if (it.size > 1) it.sortByDescending { p -> p.second } }
-            ExtensionDictManager.setEntriesForTest(merged, mergedAbbr)
+            container.extensionDictManager.setInMemoryEntries(merged, mergedAbbr)
             return parsed.size
         }
 
         private fun resetEngineState() {
-            PinyinEngine.clearAllDemotionsForTest()
-            PinyinEngine.updateUserWords(emptyList())
-            PinyinBigramIndex.clearUserBigramsForTest()
-            ExtensionDictManager.setEntriesForTest(emptyMap())
+            AppContainer.install(container)
+            container.pinyinEngine.clearAllDemotions()
+            container.pinyinEngine.updateUserWords(emptyList())
+            container.pinyinBigramIndex.clearUserBigrams()
+            container.extensionDictManager.setInMemoryEntries(emptyMap())
         }
 
         /** Pinyin readings for a Chinese string (bounded cartesian product; deterministic order). */
         private fun expectedPinyinCodes(expected: String, maxCodes: Int = 16, readingsPerChar: Int = 3): List<String> {
             var acc = listOf("")
             for (ch in expected) {
-                val readings = PinyinDictIndex.lookupPinyinsForChar(ch).take(readingsPerChar)
+                val readings = container.pinyinDictIndex.lookupPinyinsForChar(ch).take(readingsPerChar)
                 if (readings.isEmpty()) return emptyList()
                 val next = ArrayList<String>(acc.size * readings.size)
                 for (prefix in acc) {
@@ -484,16 +489,16 @@ class ChisaBenchmarkRunnerTest {
         val gramSpec = System.getenv("CHISA_BENCH_GRAM")?.trim().orEmpty()
         if (gramSpec.isNotEmpty()) {
             val gramFile = resolveInput(gramSpec)
-            require(PinyinCollocationLm.loadExternalGram(gramFile)) {
+            require(container.collocationLm.loadExternalGram(gramFile)) {
                 "Failed to load CHISA_BENCH_GRAM: ${gramFile.absolutePath}"
             }
             val scaleSpec = System.getenv("CHISA_BENCH_GRAM_SCALE")?.trim().orEmpty()
             if (scaleSpec.isNotEmpty()) {
-                PinyinCollocationLm.gramScaleOverrideForTest = scaleSpec.toDouble()
+                container.collocationLm.withGramScaleOverride(scaleSpec.toDouble())
             }
             println(
                 "Loaded CHISA_BENCH_GRAM: ${gramFile.absolutePath} " +
-                    "(scale=${PinyinCollocationLm.gramScaleOverrideForTest ?: PinyinCollocationLm.GRAM_COLLOCATION_SCALE})"
+                    "(scale=${scaleSpec?.toDoubleOrNull() ?: PinyinCollocationLm.GRAM_COLLOCATION_SCALE})"
             )
         }
         val extDictSpec = System.getenv("CHISA_BENCH_EXT_DICT")?.trim().orEmpty()
@@ -502,7 +507,7 @@ class ChisaBenchmarkRunnerTest {
             println("Loaded CHISA_BENCH_EXT_DICT: $loadedExt entries from $extDictSpec")
         } else if (profile == "with_ext_sim") {
             val (full, abbr) = syntheticExtensionEntries()
-            ExtensionDictManager.setEntriesForTest(full, abbr)
+            container.extensionDictManager.setInMemoryEntries(full, abbr)
         }
 
         try {
@@ -584,9 +589,9 @@ class ChisaBenchmarkRunnerTest {
 
             printSummary(report, outputFile)
         } finally {
-            PinyinCollocationLm.gramScaleOverrideForTest = null
-            PinyinCollocationLm.clearExternalGram()
-            ExtensionDictManager.setEntriesForTest(emptyMap())
+            container.collocationLm.withGramScaleOverride(null)
+            container.collocationLm.clearExternalGram()
+            container.extensionDictManager.setInMemoryEntries(emptyMap())
             resetEngineState()
         }
     }
@@ -640,10 +645,10 @@ class ChisaBenchmarkRunnerTest {
         val context = resolveContextForCase(case.context, ignoreContext)
         return when (layoutForId(layoutId)) {
             ChineseKeyLayout.QWERTY_26 ->
-                PinyinEngine.queryAll(effectiveInput, emptyMap(), effectiveSettings, FIXED_NOW, context).candidates
+                container.pinyinEngine.queryAll(effectiveInput, emptyMap(), effectiveSettings, FIXED_NOW, context).candidates
 
             ChineseKeyLayout.T9_9 ->
-                T9PinyinEngine.queryForLayout(
+                container.t9PinyinEngine.queryForLayout(
                     rawKeys = T9PinyinEngine.pinyinToT9Digits(case.input),
                     layout = ChineseKeyLayout.T9_9,
                     settings = effectiveSettings,
@@ -652,7 +657,7 @@ class ChisaBenchmarkRunnerTest {
                 ).candidates
 
             ChineseKeyLayout.COMPACT_14 ->
-                T9PinyinEngine.queryForLayout(
+                container.t9PinyinEngine.queryForLayout(
                     rawKeys = T9PinyinEngine.pinyinToLayoutKeys(case.input, ChineseKeyLayout.COMPACT_14),
                     layout = ChineseKeyLayout.COMPACT_14,
                     settings = effectiveSettings,
@@ -661,7 +666,7 @@ class ChisaBenchmarkRunnerTest {
                 ).candidates
 
             ChineseKeyLayout.COMPACT_18 ->
-                T9PinyinEngine.queryForLayout(
+                container.t9PinyinEngine.queryForLayout(
                     rawKeys = T9PinyinEngine.pinyinToLayoutKeys(case.input, ChineseKeyLayout.COMPACT_18),
                     layout = ChineseKeyLayout.COMPACT_18,
                     settings = effectiveSettings,
@@ -723,18 +728,18 @@ class ChisaBenchmarkRunnerTest {
         val expected = case.expected
         val codes = expectedPinyinCodes(expected)
         val expectedCharsKnown = expected.isNotEmpty() &&
-            expected.all { PinyinDictIndex.lookupPinyinsForChar(it).isNotEmpty() }
+            expected.all { container.pinyinDictIndex.lookupPinyinsForChar(it).isNotEmpty() }
         val expectedInDict = expectedCharsKnown && if (expected.length <= 1) {
             true
         } else {
-            codes.any { code -> PinyinDictIndex.lookupFull(code).any { it.word == expected } }
+            codes.any { code -> container.pinyinDictIndex.lookupFull(code).any { it.word == expected } }
         }
         val segments = PinyinSegmenter.segment(case.input)
         val inputLegallySegmentable = !PinyinFuzzyCorrector.hasTripleRepeat(case.input) &&
             PinyinSegmenter.countInvalidFragments(segments) == 0
         val directExpectedHit = codes.take(8).any { code ->
             anyCandidate(
-                { PinyinEngine.queryAll(code, emptyMap(), settings, FIXED_NOW).candidates.map { it.text } },
+                { container.pinyinEngine.queryAll(code, emptyMap(), settings, FIXED_NOW).candidates.map { it.text } },
                 expected
             )
         }
@@ -753,7 +758,7 @@ class ChisaBenchmarkRunnerTest {
             (case.category == "b2_formal" && case.expected.length >= 4)
         val latticeContainsExpected = if (sentenceLike) {
             runCatching {
-                PinyinEngine.composeLatticeSentences(case.input, settings, FIXED_NOW)
+                container.pinyinEngine.composeLatticeSentences(case.input, settings, FIXED_NOW)
                     .any { it.first.contains(expected) }
             }.getOrDefault(false)
         } else {

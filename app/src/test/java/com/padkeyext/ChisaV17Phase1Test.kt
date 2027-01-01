@@ -30,9 +30,12 @@ import java.nio.ByteOrder
 class ChisaV17Phase1Test {
 
     companion object {
+        private val container = AppContainer.createIsolated()
+
         @JvmStatic
         @BeforeClass
         fun setUpDict() {
+            AppContainer.install(container)
             val dictFile = listOf(
                 File("src/main/assets/pinyin_dict.bin"),
                 File("app/src/main/assets/pinyin_dict.bin")
@@ -41,34 +44,42 @@ class ChisaV17Phase1Test {
                 File("src/main/assets/pinyin_bigram.bin"),
                 File("app/src/main/assets/pinyin_bigram.bin")
             ).firstOrNull { it.exists() } ?: error("pinyin_bigram.bin not found")
-            PinyinDictIndex.loadFromFileForTest(dictFile)
-            PinyinBigramIndex.loadFromFileForTest(bigramFile)
+            container.pinyinDictIndex.loadFromFile(dictFile)
+            container.pinyinBigramIndex.loadFromFile(bigramFile)
             val lmFile = listOf(
                 File("src/main/assets/pinyin_lm.bin"),
                 File("app/src/main/assets/pinyin_lm.bin")
             ).firstOrNull { it.exists() }
             if (lmFile != null) {
-                com.padkeyext.data.pinyin.PinyinCollocationLm.loadFromFileForTest(lmFile)
+                container.collocationLm.loadBuiltInFromFile(lmFile)
             }
         }
     }
 
+    private val dict get() = container.pinyinDictIndex
+    private val engine get() = container.pinyinEngine
+    private val t9Engine get() = container.t9PinyinEngine
+    private val extDict get() = container.extensionDictManager
+    private val lexiconStore get() = container.customLexiconStore
+    private val symbolRepo get() = container.symbolRepository
+    private val spatialGuard get() = container.softTouchSpatialGuard
+
     @Test
     fun `image6 regression - xz outputs xianzai and high-freq abbreviations are never truncated`() {
-        val xz = PinyinEngine.queryAll("xz", emptyMap(), PadKeySettings()).candidates.map { it.text }
+        val xz = engine.queryAll("xz", emptyMap(), PadKeySettings()).candidates.map { it.text }
         assertTrue("Expected '现在' in top 3 for xz, got ${xz.take(10)}", "现在" in xz.take(3))
 
-        val xs = PinyinEngine.queryAll("xs", emptyMap(), PadKeySettings()).candidates.map { it.text }
+        val xs = engine.queryAll("xs", emptyMap(), PadKeySettings()).candidates.map { it.text }
         assertTrue("Expected '学生' in top 5 for xs, got ${xs.take(10)}", "学生" in xs.take(5))
 
-        val gz = PinyinEngine.queryAll("gz", emptyMap(), PadKeySettings()).candidates.map { it.text }
+        val gz = engine.queryAll("gz", emptyMap(), PadKeySettings()).candidates.map { it.text }
         assertTrue("Expected '工作' in top 5 for gz, got ${gz.take(10)}", "工作" in gz.take(5))
     }
 
     @Test
     fun `image4 regression - single letter s after jiejuefangan ranks shi first above shishi and sheji`() {
         val ctx = "关于预测词，词库手感，模糊音修正这些问题，一个解决方案"
-        val res = PinyinEngine.queryAll(
+        val res = engine.queryAll(
             rawInput = "s",
             symbolUsage = emptyMap(),
             settings = PadKeySettings(enableNextWordPrediction = true),
@@ -86,7 +97,7 @@ class ChisaV17Phase1Test {
             fuzzyNasal = true,
             fuzzyInitialNLFR = true
         )
-        val res = PinyinEngine.queryAll(
+        val res = engine.queryAll(
             rawInput = "rangl",
             symbolUsage = emptyMap(),
             settings = fuzzySettings,
@@ -109,13 +120,13 @@ class ChisaV17Phase1Test {
     @Test
     fun `image5 regression - 14key locked shi includes poem char and invalid combo never dead-ends`() {
         // 1. Locked `shi` on 14-key must include '诗' and > 40 single-char candidates
-        val lockedShi = T9PinyinEngine.queryForLayout(
+        val lockedShi = t9Engine.queryForLayout(
             rawKeys = "agh", // s(AS=a), h(GH=g), i(UI=u) -> let's use exact profile encoding!
             layout = ChineseKeyLayout.COMPACT_14,
             lockedSyllables = listOf("shi")
         )
         val encodedShi = T9PinyinEngine.pinyinToLayoutKeys("shi", ChineseKeyLayout.COMPACT_14)
-        val lockedRes = T9PinyinEngine.queryForLayout(
+        val lockedRes = t9Engine.queryForLayout(
             rawKeys = encodedShi,
             layout = ChineseKeyLayout.COMPACT_14,
             lockedSyllables = listOf("shi")
@@ -126,10 +137,10 @@ class ChisaV17Phase1Test {
         assertTrue(lockedShi.candidates.isNotEmpty())
 
         // 2. Mis-tapped invalid combo (`qw` prefix or middle stray key) on 14-key must NEVER return empty
-        val badOnly = T9PinyinEngine.queryForLayout("qq", ChineseKeyLayout.COMPACT_14)
+        val badOnly = t9Engine.queryForLayout("qq", ChineseKeyLayout.COMPACT_14)
         assertTrue("Invalid 14-key combo must not dead-end with empty candidates", badOnly.candidates.isNotEmpty())
 
-        val strayMid = T9PinyinEngine.queryForLayout(
+        val strayMid = t9Engine.queryForLayout(
             T9PinyinEngine.pinyinToLayoutKeys("ni", ChineseKeyLayout.COMPACT_14) + "q" +
                 T9PinyinEngine.pinyinToLayoutKeys("hao", ChineseKeyLayout.COMPACT_14),
             ChineseKeyLayout.COMPACT_14
@@ -141,15 +152,15 @@ class ChisaV17Phase1Test {
     fun `14key and 18key support native fuzzy pinyin`() {
         val settings = PadKeySettings(fuzzyRetroflex = true, fuzzyNasal = true)
         val keys = T9PinyinEngine.pinyinToLayoutKeys("zongguo", ChineseKeyLayout.COMPACT_18)
-        val res = T9PinyinEngine.queryForLayout(keys, ChineseKeyLayout.COMPACT_18, settings = settings)
+        val res = t9Engine.queryForLayout(keys, ChineseKeyLayout.COMPACT_18, settings = settings)
         val top = res.candidates.map { it.text }
         assertTrue("Expected fuzzy '中国' from 18-key zongguo, got ${top.take(10)}", "中国" in top.take(10))
     }
 
     @Test
     fun `18key single key c matches 26key rich single-char depth`() {
-        val c26 = PinyinEngine.queryAll("c", emptyMap(), PadKeySettings()).candidates.map { it.text }
-        val c18 = T9PinyinEngine.queryForLayout("c", ChineseKeyLayout.COMPACT_18).candidates.map { it.text }
+        val c26 = engine.queryAll("c", emptyMap(), PadKeySettings()).candidates.map { it.text }
+        val c18 = t9Engine.queryForLayout("c", ChineseKeyLayout.COMPACT_18).candidates.map { it.text }
         assertTrue("Expected >= 80 candidates for 26-key 'c', got ${c26.size}", c26.size >= 80)
         assertTrue("Expected >= 80 candidates for 18-key 'c' (matching 26-key), got ${c18.size}", c18.size >= 80)
         assertTrue("Expected common char '从' or '才' in top 10, got ${c18.take(10)}", "从" in c18.take(10) || "才" in c18.take(10))
@@ -204,8 +215,8 @@ class ChisaV17Phase1Test {
     @Test
     fun `wave1 regressions - split midline isolation, topWeight O(1), and JSON curly-brace safety`() {
         // 1. Split left-wing 't' right-edge must NEVER rescue across the center gap to 'y'
-        SoftTouchSpatialGuard.resetForTest()
-        val rescued = SoftTouchSpatialGuard.resolveLetterTap(
+        spatialGuard.reset()
+        val rescued = spatialGuard.resolveLetterTap(
             tappedChar = 't',
             tapX = 95f,
             tapY = 50f,
@@ -219,14 +230,14 @@ class ChisaV17Phase1Test {
         assertEquals('t', rescued)
 
         // 2. O(1) lookupTopWeight matches full lookup weight
-        val wTop = PinyinDictIndex.lookupTopWeight("shi")
-        val wFull = PinyinDictIndex.lookupFull("shi").firstOrNull()?.weight ?: 0
+        val wTop = dict.lookupTopWeight("shi")
+        val wFull = dict.lookupFull("shi").firstOrNull()?.weight ?: 0
         assertEquals(wFull, wTop)
         assertTrue(wTop > 0)
 
         // 3. JSON with curly braces in symbol/flick map must not truncate
         val jsonSym = """[{"triggers":["br","kuohao"],"symbol":"{x}","name":"花括号"}]"""
-        val parsedSyms = CustomLexiconStore.parseSymbolText(jsonSym)
+        val parsedSyms = lexiconStore.parseSymbolText(jsonSym)
         assertEquals(1, parsedSyms.size)
         assertEquals("{x}", parsedSyms.first().symbol)
     }
@@ -266,9 +277,9 @@ class ChisaV17Phase1Test {
         bb.putShort(wPos, 2.toShort()); wPos += 2 // extLen = 2
         bb.putShort(wPos, 500.toShort()); wPos += 2 // freq = 500
 
-        assertTrue(ExtensionDictManager.isSogouScelBytes(buf))
+        assertTrue(extDict.isSogouScelBytes(buf))
         val parsed = LinkedHashMap<String, Pair<Int, String>>()
-        ExtensionDictManager.parseScelBytesInto(buf, parsed)
+        extDict.parseScelBytesInto(buf, parsed)
         val hit = parsed["ceshi\t测试词条"]
         assertTrue("Expected parsed scel entry 'ceshi\\t测试词条', got $parsed", hit != null)
         assertEquals("cs", hit!!.second)
@@ -276,9 +287,9 @@ class ChisaV17Phase1Test {
 
     @Test
     fun `spatial touch guard honors 0_25 core exemption and rescues edge slips`() {
-        SoftTouchSpatialGuard.resetForTest()
+        spatialGuard.reset()
         // 1. Core tap within 0.25 radius is NEVER overridden even if fragment looks invalid
-        val core = SoftTouchSpatialGuard.resolveLetterTap(
+        val core = spatialGuard.resolveLetterTap(
             tappedChar = 'o',
             tapX = 50f, // exact center of 100px key
             tapY = 50f,
@@ -292,7 +303,7 @@ class ChisaV17Phase1Test {
         assertEquals('o', core)
 
         // 2. Far-left edge slip on 'o' (tapX = 4px -> nx = -0.46) after 'n' ("no" invalid, "ni" valid!) rescues to 'i'
-        val rescued = SoftTouchSpatialGuard.resolveLetterTap(
+        val rescued = spatialGuard.resolveLetterTap(
             tappedChar = 'o',
             tapX = 4f,
             tapY = 50f,
@@ -306,7 +317,7 @@ class ChisaV17Phase1Test {
         assertEquals('i', rescued)
 
         // 3. Word-initial edge tap is NEVER overridden
-        val wordInit = SoftTouchSpatialGuard.resolveLetterTap(
+        val wordInit = spatialGuard.resolveLetterTap(
             tappedChar = 'o',
             tapX = 4f,
             tapY = 50f,
@@ -331,16 +342,16 @@ class ChisaV17Phase1Test {
                 assertTrue("Expected symbol '$sym' in CAT_PUNCT", sym in punctSymbols)
             }
 
-        CustomLexiconStore.clearInMemoryForTest()
-        assertTrue(CustomLexiconStore.upsertVGroup("m", "我的常用语"))
+        lexiconStore.clearInMemory()
+        assertTrue(lexiconStore.upsertVGroup("m", "我的常用语"))
         assertTrue(
-            CustomLexiconStore.addVGroupItem(
+            lexiconStore.addVGroupItem(
                 "m",
                 CustomVGroupItem(content = "test@chisakey.dev", label = "邮箱", key = "yx")
             )
         )
         assertTrue(
-            CustomLexiconStore.addVGroupItem(
+            lexiconStore.addVGroupItem(
                 "m",
                 CustomVGroupItem(content = "收到，马上处理！", label = "回复", key = "sd")
             )
@@ -357,9 +368,9 @@ class ChisaV17Phase1Test {
         assertEquals("test@chisakey.dev", vyx.firstOrNull()?.commitText)
 
         // Custom panel entries include the V-group items
-        val customPanel = SymbolRepository.search("", SymbolRepository.CAT_CUSTOM, emptyMap()).map { it.symbol }
+        val customPanel = symbolRepo.search("", SymbolRepository.CAT_CUSTOM, emptyMap()).map { it.symbol }
         assertTrue("test@chisakey.dev" in customPanel)
-        CustomLexiconStore.clearInMemoryForTest()
+        lexiconStore.clearInMemory()
     }
 
     @Test
@@ -385,7 +396,7 @@ class ChisaV17Phase1Test {
         assertTrue(T9PinyinEngine.layout18Rows.flatten().none { it.defaultSub == "，" || it.defaultSub == "。" })
 
         // 3. 18-key typing OP+OP ("oo") surfaces English "po" in candidates
-        val res18 = T9PinyinEngine.queryForLayout(
+        val res18 = t9Engine.queryForLayout(
             rawKeys = "oo",
             layout = com.padkeyext.data.prefs.ChineseKeyLayout.COMPACT_18,
             settings = s
@@ -394,21 +405,21 @@ class ChisaV17Phase1Test {
         assertTrue("Expected 'po' in 18-key candidates for 'oo', got: ${candTexts18.take(10)}", "po" in candTexts18)
 
         // 4. Symbol suggestion master switch, category filter & block list
-        val alphaOn = SymbolRepository.matchDirectSymbols("alpha", englishMode = false, settings = s)
+        val alphaOn = symbolRepo.matchDirectSymbols("alpha", englishMode = false, settings = s)
         assertTrue(alphaOn.any { it.symbol == "α" })
-        val alphaMasterOff = SymbolRepository.matchDirectSymbols(
+        val alphaMasterOff = symbolRepo.matchDirectSymbols(
             "alpha",
             englishMode = false,
             settings = s.copy(enableDirectSymbolSuggest = false)
         )
         assertTrue(alphaMasterOff.isEmpty())
-        val alphaCatOff = SymbolRepository.matchDirectSymbols(
+        val alphaCatOff = symbolRepo.matchDirectSymbols(
             "alpha",
             englishMode = false,
             settings = s.copy(disabledSymbolSuggestCategories = setOf(SymbolRepository.CAT_GREEK))
         )
         assertTrue(alphaCatOff.isEmpty())
-        val alphaBlocked = SymbolRepository.matchDirectSymbols(
+        val alphaBlocked = symbolRepo.matchDirectSymbols(
             "alpha",
             englishMode = false,
             settings = s.copy(blockedSuggestSymbols = setOf("α"))
@@ -462,9 +473,9 @@ class ChisaV17Phase1Test {
         assertEquals("nv", com.padkeyext.data.pinyin.PinyinSegmenter.normalizeJqxyV("nv"))
         assertEquals("lv", com.padkeyext.data.pinyin.PinyinSegmenter.normalizeJqxyV("lv"))
 
-        val jveCands = PinyinEngine.queryCandidates("jve", emptyMap()).map { it.text }
+        val jveCands = engine.queryCandidates("jve", emptyMap()).map { it.text }
         assertTrue("Expected 觉/决/绝/角 for 'jve', got ${jveCands.take(10)}", jveCands.take(10).any { it in setOf("觉", "决", "绝", "角") })
-        val xveCands = PinyinEngine.queryCandidates("xve", emptyMap()).map { it.text }
+        val xveCands = engine.queryCandidates("xve", emptyMap()).map { it.text }
         assertTrue("Expected 学/雪/血 for 'xve', got ${xveCands.take(10)}", xveCands.take(10).any { it in setOf("学", "雪", "血") })
 
         // A2: Moegirl 2-col weightless dict parsing (including 5+ char & 8-char abbr) + ranking + mirrors
@@ -482,7 +493,7 @@ class ChisaV17Phase1Test {
             只有神知道的世界	zhi you shen zhi dao de shi jie
         """.trimIndent()
         val parsed = LinkedHashMap<String, Pair<Int, String>>()
-        ExtensionDictManager.parseRimeOrWordListIntoWithAbbr(sampleMoegirl, parsed)
+        extDict.parseRimeOrWordListIntoWithAbbr(sampleMoegirl, parsed)
         assertTrue("Expected 6-char 葬送的芙莉莲 parsed", parsed.containsKey("zangsongdefulilian\t葬送的芙莉莲"))
         assertEquals("zyszddsj", parsed["zhiyoushenzhidaodeshijie\t只有神知道的世界"]?.second)
 
@@ -496,24 +507,24 @@ class ChisaV17Phase1Test {
             }
         }
         try {
-            ExtensionDictManager.setEntriesForTest(codeMap, abbrMap)
-            val candsFll = PinyinEngine.queryCandidates("fulilian", emptyMap()).map { it.text }
+            extDict.setInMemoryEntries(codeMap, abbrMap)
+            val candsFll = engine.queryCandidates("fulilian", emptyMap()).map { it.text }
             assertEquals("芙莉莲 should be #1 for 'fulilian', got ${candsFll.take(5)}", "芙莉莲", candsFll.firstOrNull())
 
-            val candsZsd = PinyinEngine.queryCandidates("zangsongdefulilian", emptyMap()).map { it.text }
+            val candsZsd = engine.queryCandidates("zangsongdefulilian", emptyMap()).map { it.text }
             assertEquals("葬送的芙莉莲 should be #1 for 'zangsongdefulilian', got ${candsZsd.take(5)}", "葬送的芙莉莲", candsZsd.firstOrNull())
 
-            val candsWtw = PinyinEngine.queryCandidates("wutiaowu", emptyMap()).map { it.text }
+            val candsWtw = engine.queryCandidates("wutiaowu", emptyMap()).map { it.text }
             assertEquals("五条悟 should be #1 for 'wutiaowu', got ${candsWtw.take(5)}", "五条悟", candsWtw.firstOrNull())
 
-            val cands8Abbr = PinyinEngine.queryCandidates("zyszddsj", emptyMap()).map { it.text }
+            val cands8Abbr = engine.queryCandidates("zyszddsj", emptyMap()).map { it.text }
             assertTrue("Expected 只有神知道的世界 for 8-char abbr 'zyszddsj', got ${cands8Abbr.take(5)}", "只有神知道的世界" in cands8Abbr.take(5))
 
-            val mirrors = ExtensionDictManager.buildMirrorCandidates("https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/game.dict.yaml")
+            val mirrors = extDict.buildMirrorCandidates("https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/game.dict.yaml")
             assertTrue("Expected jsDelivr CDN mirror first, got ${mirrors.first()}", mirrors.first().contains(".jsdelivr.net/gh/gaboolic/rime-frost@master/"))
             assertTrue("Expected gh-proxy.org mirror fallback", mirrors.any { it.startsWith("https://gh-proxy.org/") })
         } finally {
-            ExtensionDictManager.setEntriesForTest(emptyMap(), emptyMap())
+            extDict.setInMemoryEntries(emptyMap(), emptyMap())
         }
 
         // B1: Paired symbols from symbol panel resolve to cursorBackOffset = 1
@@ -524,12 +535,12 @@ class ChisaV17Phase1Test {
         }
 
         // B2: Full direct symbols cover math ops, book-title quotes, units, and arrows
-        assertTrue(SymbolRepository.matchDirectSymbols("jiahao", englishMode = false).any { it.symbol == "+" })
-        assertTrue(SymbolRepository.matchDirectSymbols("chenghao", englishMode = false).any { it.symbol == "×" })
-        assertTrue(SymbolRepository.matchDirectSymbols("chuhao", englishMode = false).any { it.symbol == "÷" })
-        assertTrue(SymbolRepository.matchDirectSymbols("shuminghao", englishMode = false).any { it.symbol == "《》" })
-        assertTrue(SymbolRepository.matchDirectSymbols("pingfangmi", englishMode = false).any { it.symbol == "㎡" })
-        assertTrue(SymbolRepository.matchDirectSymbols("jiantou", englishMode = false).any { it.symbol == "→" })
+        assertTrue(symbolRepo.matchDirectSymbols("jiahao", englishMode = false).any { it.symbol == "+" })
+        assertTrue(symbolRepo.matchDirectSymbols("chenghao", englishMode = false).any { it.symbol == "×" })
+        assertTrue(symbolRepo.matchDirectSymbols("chuhao", englishMode = false).any { it.symbol == "÷" })
+        assertTrue(symbolRepo.matchDirectSymbols("shuminghao", englishMode = false).any { it.symbol == "《》" })
+        assertTrue(symbolRepo.matchDirectSymbols("pingfangmi", englishMode = false).any { it.symbol == "㎡" })
+        assertTrue(symbolRepo.matchDirectSymbols("jiantou", englishMode = false).any { it.symbol == "→" })
     }
 
     @Test
@@ -584,11 +595,11 @@ class ChisaV17Phase1Test {
     @Test
     fun batch3_oInitialFallback_japaneseLongVowel_andPersonNameFilter() {
         // A3: Single `o` includes `ou` chars (偶/欧), and `oxiang` returns 偶像 & partial 偶
-        val candsO = PinyinEngine.queryCandidates("o", emptyMap()).map { it.text }
+        val candsO = engine.queryCandidates("o", emptyMap()).map { it.text }
         assertTrue("Expected 哦 for 'o', got ${candsO.take(10)}", "哦" in candsO.take(5))
         assertTrue("Expected 偶 or 欧 for 'o', got ${candsO.take(20)}", "偶" in candsO.take(20) || "欧" in candsO.take(20))
 
-        val candsOxiang = PinyinEngine.queryCandidates("oxiang", emptyMap()).map { it.text }
+        val candsOxiang = engine.queryCandidates("oxiang", emptyMap()).map { it.text }
         assertTrue("Expected 偶像 in top 3 for 'oxiang', got ${candsOxiang.take(6)}", "偶像" in candsOxiang.take(3))
         assertTrue("Expected partial 偶 for 'oxiang', got ${candsOxiang.take(25)}", "偶" in candsOxiang)
 
@@ -632,7 +643,7 @@ class ChisaV17Phase1Test {
             hidePersonNameCandidates = true,
             customPersonNames = listOf("林千纱")
         )
-        val candsCustomName = PinyinEngine.queryCandidates("linqiansha", emptyMap(), settings = settingsWithName).map { it.text }
+        val candsCustomName = engine.queryCandidates("linqiansha", emptyMap(), settings = settingsWithName).map { it.text }
         assertEquals("Custom person name should rank #1 even when filter is ON", "林千纱", candsCustomName.firstOrNull())
     }
 }

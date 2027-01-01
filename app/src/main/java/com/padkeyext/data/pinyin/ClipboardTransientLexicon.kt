@@ -1,5 +1,6 @@
 package com.padkeyext.data.pinyin
 
+import com.padkeyext.core.Clock
 import com.padkeyext.data.input.SmartInputHelper
 
 /**
@@ -7,36 +8,19 @@ import com.padkeyext.data.input.SmartInputHelper
  *
  * Recalling rare shop names / person names that the user just copied is a huge win over blind
  * pinyin typing, but clipboard content is privacy-sensitive and must never be persisted. This
- * object therefore keeps at most [MAX_SOURCE_CLIPS] recent clipboard texts and their extracted
+ * component therefore keeps at most [MAX_SOURCE_CLIPS] recent clipboard texts and their extracted
  * terms only in RAM, expiring every source after [TTL_MS] (30 minutes). Nothing here touches
  * Room, SharedPreferences or cloud sync.
  */
-object ClipboardTransientLexicon {
-
-    const val MAX_SOURCE_CLIPS = 12
-    const val TTL_MS = 30L * 60L * 1000L
-    const val MAX_TOTAL_TERMS = 96
-    const val MAX_SCAN_CHARS = 240
-    private const val MAX_PINYINS_PER_CHAR = 2
-    private const val MAX_CODE_COMBOS_PER_TERM = 8
-
-    private const val PLACE_SUFFIX_CHARS = "店馆站路街区市省院楼厅室部处局行社园城村镇乡府堂轩阁坊居铺吧屋家"
-
-    private val SECRET_LONG_RUN = Regex("""[A-Za-z0-9_\-+/=]{20,}""")
-    private val SECRET_PREFIX = Regex(
-        """(?:\b(?:sk-[A-Za-z0-9_\-]{8,}|ghp_[A-Za-z0-9]{12,}|gho_[A-Za-z0-9]{12,}|AIza[A-Za-z0-9_\-]{12,}|eyJ[A-Za-z0-9_\-]{12,}|AKIA[A-Z0-9]{12,})|(?i)\bbearer\s+[A-Za-z0-9_\-./+=]{12,})"""
-    )
-    private val INLINE_URL = Regex("""(?i)(?:https?://|ftp://|www\.)\S+""")
-    private val EMAIL = Regex("""\S+@\S+\.\S+""")
-
-    private val STOPWORDS: Set<String> = setOf(
-        "的是", "了吗", "不是", "就是", "还是", "但是", "可是", "因为", "所以", "如果",
-        "虽然", "而且", "或者", "然后", "这个", "那个", "这些", "那些", "一个", "一下",
-        "一些", "什么", "怎么", "可以", "没有", "已经", "正在", "不要", "不能", "不会",
-        "应该", "需要", "我们", "你们", "他们", "她们", "自己", "大家", "的话", "时候",
-        "这样", "那样", "这么", "那么", "非常", "比较", "真的", "确实", "其实", "不过",
-        "只是", "可能", "您好", "你好", "请问", "收到", "好的", "谢谢"
-    )
+class ClipboardTransientLexicon(
+    private val defaultPinyinLookup: (Char) -> List<String> = { ch ->
+        com.padkeyext.AppContainer.current.pinyinDictIndex.lookupPinyinsForChar(ch)
+    },
+    private val scriptConverterProvider: () -> ChineseScriptConverter = {
+        com.padkeyext.AppContainer.current.chineseScriptConverter
+    },
+    private val clock: Clock = Clock.SYSTEM
+) {
 
     private class TermEntry(
         val term: String,
@@ -88,8 +72,8 @@ object ClipboardTransientLexicon {
      */
     fun ingestClipboardText(
         text: String,
-        nowMs: Long = System.currentTimeMillis(),
-        pinyinLookup: (Char) -> List<String> = { ch -> PinyinDictIndex.lookupPinyinsForChar(ch) }
+        nowMs: Long = clock.nowMs(),
+        pinyinLookup: (Char) -> List<String> = defaultPinyinLookup
     ) {
         val terms = extractCandidateTerms(text)
         if (terms.isEmpty()) return
@@ -116,7 +100,7 @@ object ClipboardTransientLexicon {
      */
     fun lookup(
         cleanPinyin: String,
-        nowMs: Long = System.currentTimeMillis(),
+        nowMs: Long = clock.nowMs(),
         limit: Int = 2
     ): List<String> {
         val clean = cleanPinyin.lowercase().replace("'", "")
@@ -166,9 +150,11 @@ object ClipboardTransientLexicon {
         }
     }
 
-    internal fun sourceCountForTest(): Int = synchronized(lock) { sources.size }
+    val sourceCount: Int
+        get() = synchronized(lock) { sources.size }
 
-    internal fun termCountForTest(): Int = synchronized(lock) { sources.values.sumOf { it.terms.size } }
+    val termCount: Int
+        get() = synchronized(lock) { sources.values.sumOf { it.terms.size } }
 
     // ────────────────────────────── extraction helpers ──────────────────────────────
 
@@ -263,8 +249,9 @@ object ClipboardTransientLexicon {
         pinyinLookup: (Char) -> List<String>
     ): List<String> {
         var raw = pinyinLookup(ch)
-        if (raw.isEmpty() && ChineseScriptConverter.isLoaded) {
-            val simplified = ChineseScriptConverter.toSimplifiedForContext(ch.toString())
+        val converter = scriptConverterProvider()
+        if (raw.isEmpty() && converter.isLoaded) {
+            val simplified = converter.toSimplifiedForContext(ch.toString())
             if (simplified.length == 1 && simplified[0] != ch) {
                 raw = pinyinLookup(simplified[0])
             }
@@ -311,5 +298,32 @@ object ClipboardTransientLexicon {
                 total--
             }
         }
+    }
+
+    companion object {
+        const val MAX_SOURCE_CLIPS = 12
+        const val TTL_MS = 30L * 60L * 1000L
+        const val MAX_TOTAL_TERMS = 96
+        const val MAX_SCAN_CHARS = 240
+        private const val MAX_PINYINS_PER_CHAR = 2
+        private const val MAX_CODE_COMBOS_PER_TERM = 8
+
+        private const val PLACE_SUFFIX_CHARS = "店馆站路街区市省院楼厅室部处局行社园城村镇乡府堂轩阁坊居铺吧屋家"
+
+        private val SECRET_LONG_RUN = Regex("""[A-Za-z0-9_\-+/=]{20,}""")
+        private val SECRET_PREFIX = Regex(
+            """(?:\b(?:sk-[A-Za-z0-9_\-]{8,}|ghp_[A-Za-z0-9]{12,}|gho_[A-Za-z0-9]{12,}|AIza[A-Za-z0-9_\-]{12,}|eyJ[A-Za-z0-9_\-]{12,}|AKIA[A-Z0-9]{12,})|(?i)\bbearer\s+[A-Za-z0-9_\-./+=]{12,})"""
+        )
+        private val INLINE_URL = Regex("""(?i)(?:https?://|ftp://|www\.)\S+""")
+        private val EMAIL = Regex("""\S+@\S+\.\S+""")
+
+        private val STOPWORDS: Set<String> = setOf(
+            "的是", "了吗", "不是", "就是", "还是", "但是", "可是", "因为", "所以", "如果",
+            "虽然", "而且", "或者", "然后", "这个", "那个", "这些", "那些", "一个", "一下",
+            "一些", "什么", "怎么", "可以", "没有", "已经", "正在", "不要", "不能", "不会",
+            "应该", "需要", "我们", "你们", "他们", "她们", "自己", "大家", "的话", "时候",
+            "这样", "那样", "这么", "那么", "非常", "比较", "真的", "确实", "其实", "不过",
+            "只是", "可能", "您好", "你好", "请问", "收到", "好的", "谢谢"
+        )
     }
 }

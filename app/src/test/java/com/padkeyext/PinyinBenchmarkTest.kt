@@ -94,37 +94,44 @@ class PinyinBenchmarkTest {
             "wfti" to "问题", "uijm" to "时间", "gszo" to "工作", "pgyz" to "朋友"
         )
 
+        private val container = AppContainer.createIsolated()
+
         @JvmStatic
         @BeforeClass
         fun loadRealMmapAssets() {
+            AppContainer.install(container)
             val dictFile = listOf(
                 File("src/main/assets/pinyin_dict.bin"),
                 File("app/src/main/assets/pinyin_dict.bin")
             ).firstOrNull { it.exists() }
                 ?: error("Cannot locate pinyin_dict.bin from ${File(".").absolutePath}")
-            PinyinDictIndex.loadFromFileForTest(dictFile)
+            container.pinyinDictIndex.loadFromFile(dictFile)
 
             val bigramFile = listOf(
                 File("src/main/assets/pinyin_bigram.bin"),
                 File("app/src/main/assets/pinyin_bigram.bin")
             ).firstOrNull { it.exists() }
                 ?: error("Cannot locate pinyin_bigram.bin from ${File(".").absolutePath}")
-            PinyinBigramIndex.loadFromFileForTest(bigramFile)
+            container.pinyinBigramIndex.loadFromFile(bigramFile)
 
             val lmFile = listOf(
                 File("src/main/assets/pinyin_lm.bin"),
                 File("app/src/main/assets/pinyin_lm.bin")
             ).firstOrNull { it.exists() }
             if (lmFile != null) {
-                com.padkeyext.data.pinyin.PinyinCollocationLm.loadFromFileForTest(lmFile)
+                container.collocationLm.loadBuiltInFromFile(lmFile)
             }
         }
     }
 
+    private val engine get() = container.pinyinEngine
+    private val t9Engine get() = container.t9PinyinEngine
+
     @Before
     fun resetSessionState() {
-        PinyinEngine.clearAllDemotionsForTest()
-        PinyinBigramIndex.clearUserBigramsForTest()
+        AppContainer.install(container)
+        engine.clearAllDemotions()
+        container.pinyinBigramIndex.clearUserBigrams()
     }
 
     private data class BenchMetrics(
@@ -188,7 +195,7 @@ class PinyinBenchmarkTest {
             fuzzyInitialNLFR = false
         )
         val metrics = runBench("26-Key Corpus", CORPUS_PHRASES) { raw ->
-            PinyinEngine.queryAll(raw, emptyMap(), settings).candidates.map { it.text }
+            engine.queryAll(raw, emptyMap(), settings).candidates.map { it.text }
         }
         println(metrics.formatSummary())
         if (metrics.misses.isNotEmpty()) {
@@ -209,19 +216,19 @@ class PinyinBenchmarkTest {
 
         val m18 = runBench("18-Key", COMPACT_CORPUS) { py ->
             val keys = T9PinyinEngine.pinyinToLayoutKeys(py, ChineseKeyLayout.COMPACT_18)
-            T9PinyinEngine.queryForLayout(keys, ChineseKeyLayout.COMPACT_18, settings = settings).candidates.map { it.text }
+            t9Engine.queryForLayout(keys, ChineseKeyLayout.COMPACT_18, settings = settings).candidates.map { it.text }
         }
         val m14 = runBench("14-Key", COMPACT_CORPUS) { py ->
             val keys = T9PinyinEngine.pinyinToLayoutKeys(py, ChineseKeyLayout.COMPACT_14)
-            T9PinyinEngine.queryForLayout(keys, ChineseKeyLayout.COMPACT_14, settings = settings).candidates.map { it.text }
+            t9Engine.queryForLayout(keys, ChineseKeyLayout.COMPACT_14, settings = settings).candidates.map { it.text }
         }
         val m9 = runBench("T9 9-Key", COMPACT_CORPUS) { py ->
             val keys = T9PinyinEngine.pinyinToT9Digits(py)
-            T9PinyinEngine.query(keys, settings = settings).candidates.map { it.text }
+            t9Engine.query(keys, settings = settings).candidates.map { it.text }
         }
         val spSettings = settings.copy(shuangpinScheme = ShuangpinScheme.XIAOHE)
         val mSp = runBench("Xiaohe SP", XIAOHE_CORPUS) { code ->
-            PinyinEngine.queryAll(code, emptyMap(), spSettings).candidates.map { it.text }
+            engine.queryAll(code, emptyMap(), spSettings).candidates.map { it.text }
         }
 
         println(m18.formatSummary())

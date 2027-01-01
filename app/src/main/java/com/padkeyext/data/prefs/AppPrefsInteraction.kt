@@ -38,9 +38,11 @@ interface AppPrefsInteractionOps {
     fun setPhoneClipboardPreviewExpanded(enabled: Boolean)
 }
 
-internal class AppPrefsInteractionOpsImpl : AppPrefsInteractionOps {
+internal class AppPrefsInteractionOpsImpl(
+    private val storeProvider: () -> AppPrefsCoreStore
+) : AppPrefsInteractionOps {
 
-    private val store: AppPrefsCoreStore get() = AppPrefsCoreStore
+    private val store: AppPrefsCoreStore get() = storeProvider()
 
     override fun setEnableSoftHapticFeedback(enabled: Boolean) = store.persistAndUpdate(
         { putBoolean(KEY_ENABLE_SOFT_HAPTIC, enabled) },

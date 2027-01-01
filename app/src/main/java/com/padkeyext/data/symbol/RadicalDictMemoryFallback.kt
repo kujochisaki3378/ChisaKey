@@ -21,8 +21,8 @@ internal interface RadicalLookupSource {
 }
 
 /**
- * In-memory fallback index used by pure-JVM tests (`loadFromGzipStreamForTest` /
- * `loadFromLinesForTest`) and as graceful degradation if `CKRD v1` cache compilation fails.
+ * In-memory fallback index used by pure-JVM loaders (`loadFromGzipStream` /
+ * `loadFromLines`) and as graceful degradation if `CKRD v1` cache compilation fails.
  */
 internal class InMemoryRadicalDict(
     private val records: List<RadicalRecord>,

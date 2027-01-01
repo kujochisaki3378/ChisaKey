@@ -2,6 +2,9 @@ package com.padkeyext.data.pinyin
 
 import android.content.Context
 import android.util.Log
+import com.padkeyext.core.AssetBinaryBufferSource
+import com.padkeyext.core.BinaryBufferSource
+import com.padkeyext.core.FileBinaryBufferSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,11 +37,7 @@ data class DictWord(
  * via `AssetFileDescriptor` + `FileChannel.map(READ_ONLY)` so base dictionary queries allocate
  * ZERO permanent JVM HashMaps and load in <2 ms.
  */
-object PinyinDictIndex {
-
-    private const val TAG = "PadKeyExtPinyin"
-    private const val ASSET_NAME = "pinyin_dict.bin"
-    private const val MAGIC_CKPD = 0x44504B43 // "CKPD" LE
+class PinyinDictIndex {
 
     private class MappedDict(
         val buf: ByteBuffer,
@@ -546,20 +545,8 @@ object PinyinDictIndex {
     private fun loadFromAssetInternal(context: Context): Int {
         // Fast path: direct mmap on uncompressed APK asset (0 heap HashMaps, <2ms startup!)
         try {
-            context.assets.openFd(ASSET_NAME).use { afd ->
-                FileInputStream(afd.fileDescriptor).use { fis ->
-                    val mb = fis.channel.map(FileChannel.MapMode.READ_ONLY, afd.startOffset, afd.declaredLength)
-                    val parsed = parseMapped(mb)
-                    if (parsed != null) {
-                        mappedDict = parsed
-                        clearLegacyMaps()
-                        baseTotalCount = parsed.totalEntries
-                        isLoaded = true
-                        PinyinLexiconEpoch.bump()
-                        return parsed.totalEntries
-                    }
-                }
-            }
+            val loaded = loadFromSourceInternal(AssetBinaryBufferSource(context, ASSET_NAME))
+            if (loaded > 0) return loaded
         } catch (_: Exception) {
             // Fall through to stream loader
         }
@@ -568,30 +555,39 @@ object PinyinDictIndex {
         }
     }
 
-    internal fun loadFromStreamForTest(inputStream: InputStream) {
-        synchronized(loadLock) {
-            val total = loadBaseFromStream(inputStream)
-            _loadedCount.value = total
-        }
+    /** Loads a `CKPD v2..v4` binary buffer from a platform-neutral [BinaryBufferSource]. */
+    fun loadFromSource(source: BinaryBufferSource): Int = synchronized(loadLock) {
+        val total = loadFromSourceInternal(source)
+        if (total > 0) _loadedCount.value = total
+        total
     }
 
-    internal fun loadFromFileForTest(file: File) {
-        synchronized(loadLock) {
-            FileInputStream(file).use { fis ->
-                val mb = fis.channel.map(FileChannel.MapMode.READ_ONLY, 0, file.length())
-                val parsed = parseMapped(mb)
-                if (parsed != null) {
-                    mappedDict = parsed
-                    clearLegacyMaps()
-                    baseTotalCount = parsed.totalEntries
-                    isLoaded = true
-                    _loadedCount.value = parsed.totalEntries
-                    PinyinLexiconEpoch.bump()
-                    return
-                }
-            }
-            file.inputStream().use { loadFromStreamForTest(it) }
+    private fun loadFromSourceInternal(source: BinaryBufferSource): Int {
+        val buf = source.openReadOnlyBuffer() ?: return 0
+        val parsed = parseMapped(buf) ?: return 0
+        mappedDict = parsed
+        clearLegacyMaps()
+        baseTotalCount = parsed.totalEntries
+        isLoaded = true
+        PinyinLexiconEpoch.bump()
+        return parsed.totalEntries
+    }
+
+    /** Loads a binary or gzipped dictionary stream directly. */
+    fun loadFromStream(inputStream: InputStream): Int = synchronized(loadLock) {
+        val total = loadBaseFromStream(inputStream)
+        _loadedCount.value = total
+        total
+    }
+
+    /** Loads a `CKPD` binary file via mmap, falling back to stream parsing if needed. */
+    fun loadFromFile(file: File): Int = synchronized(loadLock) {
+        val mappedCount = loadFromSourceInternal(FileBinaryBufferSource(file))
+        if (mappedCount > 0) {
+            _loadedCount.value = mappedCount
+            return@synchronized mappedCount
         }
+        file.inputStream().use { loadFromStream(it) }
     }
 
     private fun clearLegacyMaps() {
@@ -857,5 +853,20 @@ object PinyinDictIndex {
             if (list.any { it.word == word }) return true
         }
         return false
+    }
+
+    companion object {
+        private const val TAG = "PadKeyExtPinyin"
+        private const val ASSET_NAME = "pinyin_dict.bin"
+        private const val MAGIC_CKPD = 0x44504B43 // "CKPD" LE
+
+        fun fromSource(source: BinaryBufferSource): PinyinDictIndex =
+            PinyinDictIndex().apply { loadFromSource(source) }
+
+        fun fromFile(file: File): PinyinDictIndex =
+            PinyinDictIndex().apply { loadFromFile(file) }
+
+        fun fromStream(inputStream: InputStream): PinyinDictIndex =
+            PinyinDictIndex().apply { loadFromStream(inputStream) }
     }
 }

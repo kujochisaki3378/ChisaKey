@@ -17,6 +17,9 @@ import java.util.zip.GZIPOutputStream
 
 class JapaneseDictIndexCkjdTest {
 
+    private val jaDict = JapaneseDictIndex()
+    private val jaEngine = JapaneseEngine(dictIndex = jaDict)
+
     private fun findAsset(name: String): File = listOf(
         File("src/main/assets/$name"),
         File("app/src/main/assets/$name")
@@ -29,15 +32,7 @@ class JapaneseDictIndexCkjdTest {
     }
 
     private fun restoreRealJapaneseAssets() {
-        findAsset("japanese_dict.bin").inputStream().use {
-            JapaneseDictIndex.loadFromStreamForTest(it)
-        }
-        findAsset("japanese_conn.bin").inputStream().use {
-            JapaneseDictIndex.loadConnectionFromStreamForTest(it)
-        }
-        findAsset("japanese_single_kanji.bin").inputStream().use {
-            JapaneseDictIndex.loadSingleKanjiFromStreamForTest(it)
-        }
+        jaDict.release()
     }
 
     private fun sampleReadingsFromAsset(dictFile: File, maxSamples: Int): List<String> {
@@ -73,11 +68,11 @@ class JapaneseDictIndexCkjdTest {
 
         try {
             // 1. Load legacy in-memory stream index and capture baseline results
-            dictFile.inputStream().use { JapaneseDictIndex.loadFromStreamForTest(it) }
-            connFile.inputStream().use { JapaneseDictIndex.loadConnectionFromStreamForTest(it) }
-            singleKanjiFile.inputStream().use { JapaneseDictIndex.loadSingleKanjiFromStreamForTest(it) }
-            assertFalse(JapaneseDictIndex.isUsingMappedDictForTest())
-            val legacyCount = JapaneseDictIndex.loadedCount.value
+            dictFile.inputStream().use { jaDict.loadFromStream(it) }
+            connFile.inputStream().use { jaDict.loadConnectionFromStream(it) }
+            singleKanjiFile.inputStream().use { jaDict.loadSingleKanjiFromStream(it) }
+            assertFalse(jaDict.isUsingMappedDict)
+            val legacyCount = jaDict.loadedCount.value
             assertTrue("Expected >= 200k entries, got $legacyCount", legacyCount >= 200_000)
 
             val fixedExactReadings = listOf(
@@ -99,7 +94,7 @@ class JapaneseDictIndexCkjdTest {
             )
             val sampledReadings = sampleReadingsFromAsset(dictFile, maxSamples = 500)
             val allExactReadings = (fixedExactReadings + sampledReadings).distinct()
-            val expectedExact = allExactReadings.associateWith { JapaneseDictIndex.lookupExact(it) }
+            val expectedExact = allExactReadings.associateWith { jaDict.lookupExact(it) }
 
             val prefixQueries = listOf(
                 "あ" to 12,
@@ -117,7 +112,7 @@ class JapaneseDictIndexCkjdTest {
                 "zzzz" to 12
             )
             val expectedPrefix = prefixQueries.map { (p, lim) ->
-                Triple(p, lim, JapaneseDictIndex.lookupPrefix(p, lim))
+                Triple(p, lim, jaDict.lookupPrefix(p, lim))
             }
 
             val romajiQueries = listOf(
@@ -129,11 +124,11 @@ class JapaneseDictIndexCkjdTest {
                 "konpyu-ta-",
                 "kaigishitsu"
             )
-            val expectedEngine = romajiQueries.associateWith { JapaneseEngine.queryAll(it).candidates }
+            val expectedEngine = romajiQueries.associateWith { jaEngine.queryAll(it).candidates }
 
             // 2. Build CKJD v1 file from real gzip asset and mmap it
             val builtCount = dictFile.inputStream().use { stream ->
-                JapaneseDictIndex.buildCkjdFile(stream, ckjdFile, sourceAssetSize = dictFile.length().toInt())
+                jaDict.buildCkjdFile(stream, ckjdFile, sourceAssetSize = dictFile.length().toInt())
             }
             assertEquals(legacyCount, builtCount)
             assertTrue(ckjdFile.isFile && ckjdFile.length() > JapaneseDictIndex.HEADER_SIZE)
@@ -141,14 +136,14 @@ class JapaneseDictIndexCkjdTest {
             assertEquals(listOf("japanese_dict_v1.ckjd"), tmpDir.list()?.toList())
 
             val mapStartNs = System.nanoTime()
-            val mappedCount = JapaneseDictIndex.loadFromCkjdFileForTest(
+            val mappedCount = jaDict.loadFromCkjdFile(
                 ckjdFile,
                 expectedSourceAssetSize = dictFile.length().toInt()
             )
             val mapElapsedMs = (System.nanoTime() - mapStartNs) / 1_000_000.0
             assertEquals(legacyCount, mappedCount)
-            assertEquals(legacyCount, JapaneseDictIndex.loadedCount.value)
-            assertTrue(JapaneseDictIndex.isUsingMappedDictForTest())
+            assertEquals(legacyCount, jaDict.loadedCount.value)
+            assertTrue(jaDict.isUsingMappedDict)
             assertTrue("Expected fast mmap load, took ${mapElapsedMs}ms", mapElapsedMs < 500.0)
 
             // 3. Assert 100% exact parity across all exact, prefix, and Viterbi engine queries
@@ -156,38 +151,38 @@ class JapaneseDictIndexCkjdTest {
                 assertEquals(
                     "Exact mismatch for reading='$reading'",
                     expected,
-                    JapaneseDictIndex.lookupExact(reading)
+                    jaDict.lookupExact(reading)
                 )
             }
             for ((prefix, limit, expected) in expectedPrefix) {
                 assertEquals(
                     "Prefix mismatch for prefix='$prefix', limit=$limit",
                     expected,
-                    JapaneseDictIndex.lookupPrefix(prefix, limit)
+                    jaDict.lookupPrefix(prefix, limit)
                 )
             }
             for ((romaji, expected) in expectedEngine) {
                 assertEquals(
                     "JapaneseEngine mismatch for romaji='$romaji'",
                     expected,
-                    JapaneseEngine.queryAll(romaji).candidates
+                    jaEngine.queryAll(romaji).candidates
                 )
             }
 
             // 4. Verify release() clears mmap references cleanly and reload restores queries
-            JapaneseDictIndex.release()
-            assertFalse(JapaneseDictIndex.isUsingMappedDictForTest())
-            assertEquals(0, JapaneseDictIndex.loadedCount.value)
-            assertTrue(JapaneseDictIndex.lookupExact("にほんご").isEmpty())
-            assertTrue(JapaneseDictIndex.lookupPrefix("にほん").isEmpty())
+            jaDict.release()
+            assertFalse(jaDict.isUsingMappedDict)
+            assertEquals(0, jaDict.loadedCount.value)
+            assertTrue(jaDict.lookupExact("にほんご").isEmpty())
+            assertTrue(jaDict.lookupPrefix("にほん").isEmpty())
 
-            val reloadedCount = JapaneseDictIndex.loadFromCkjdFileForTest(
+            val reloadedCount = jaDict.loadFromCkjdFile(
                 ckjdFile,
                 expectedSourceAssetSize = dictFile.length().toInt()
             )
             assertEquals(legacyCount, reloadedCount)
-            assertTrue(JapaneseDictIndex.isUsingMappedDictForTest())
-            assertEquals(expectedExact["にほんご"], JapaneseDictIndex.lookupExact("にほんご"))
+            assertTrue(jaDict.isUsingMappedDict)
+            assertEquals(expectedExact["にほんご"], jaDict.lookupExact("にほんご"))
         } finally {
             restoreRealJapaneseAssets()
             tmpDir.listFiles()?.forEach { it.deleteOnExit() }
@@ -211,7 +206,7 @@ class JapaneseDictIndexCkjdTest {
             // Case 1: Cold build + warm cache hit skips stream open completely
             val warmFile = File(tmpDir, "warm.ckjd")
             var openCalls = 0
-            val firstCount = JapaneseDictIndex.loadOrBuildCkjdCacheForTest(
+            val firstCount = jaDict.loadOrBuildCkjdCache(
                 cacheFile = warmFile,
                 openGzipStream = {
                     openCalls++
@@ -221,9 +216,9 @@ class JapaneseDictIndexCkjdTest {
             )
             assertEquals(4, firstCount)
             assertEquals(1, openCalls)
-            assertTrue(JapaneseDictIndex.isUsingMappedDictForTest())
+            assertTrue(jaDict.isUsingMappedDict)
 
-            val secondCount = JapaneseDictIndex.loadOrBuildCkjdCacheForTest(
+            val secondCount = jaDict.loadOrBuildCkjdCache(
                 cacheFile = warmFile,
                 openGzipStream = {
                     openCalls++
@@ -241,7 +236,7 @@ class JapaneseDictIndexCkjdTest {
                 mutate: (File) -> Unit
             ) {
                 val target = File(tmpDir, "$name.ckjd")
-                JapaneseDictIndex.buildCkjdFile(
+                jaDict.buildCkjdFile(
                     ByteArrayInputStream(miniGzip),
                     target,
                     sourceAssetSize = expectedAssetSize
@@ -250,7 +245,7 @@ class JapaneseDictIndexCkjdTest {
 
                 // Direct mmap load must reject the corrupted/stale file (without leaving it mapped)
                 try {
-                    JapaneseDictIndex.loadFromCkjdFileForTest(target, expectedSourceAssetSize = expectedSizeCheck)
+                    jaDict.loadFromCkjdFile(target, expectedSourceAssetSize = expectedSizeCheck)
                     fail("Expected loadFromCkjdFileForTest to reject corrupted case '$name'")
                 } catch (_: IllegalArgumentException) {
                     // expected
@@ -258,7 +253,7 @@ class JapaneseDictIndexCkjdTest {
 
                 // Cache loader must detect corruption, rebuild atomically, and return valid data
                 var rebuildOpens = 0
-                val count = JapaneseDictIndex.loadOrBuildCkjdCacheForTest(
+                val count = jaDict.loadOrBuildCkjdCache(
                     cacheFile = target,
                     openGzipStream = {
                         rebuildOpens++
@@ -268,13 +263,13 @@ class JapaneseDictIndexCkjdTest {
                 )
                 assertEquals("Rebuild count mismatch for '$name'", 4, count)
                 assertEquals("Expected exactly 1 stream open to rebuild '$name'", 1, rebuildOpens)
-                assertTrue(JapaneseDictIndex.isUsingMappedDictForTest())
+                assertTrue(jaDict.isUsingMappedDict)
                 assertEquals(
                     listOf(
                         JapaneseEntry("日本語", 3200, 12, 12),
                         JapaneseEntry("にほん語", 4100, 13, 13)
                     ),
-                    JapaneseDictIndex.lookupExact("にほんご")
+                    jaDict.lookupExact("にほんご")
                 )
                 assertEquals(
                     listOf(
@@ -282,7 +277,7 @@ class JapaneseDictIndexCkjdTest {
                         JapaneseEntry("日本語", 3200, 12, 12),
                         JapaneseEntry("にほん語", 4100, 13, 13)
                     ),
-                    JapaneseDictIndex.lookupPrefix("にほん")
+                    jaDict.lookupPrefix("にほん")
                 )
             }
 
@@ -359,23 +354,23 @@ class JapaneseDictIndexCkjdTest {
         val ckjdFile = File(tmpDir, "unsorted.ckjd")
 
         try {
-            JapaneseDictIndex.loadFromStreamForTest(ByteArrayInputStream(unsortedGzip))
-            val legacyCount = JapaneseDictIndex.loadedCount.value
-            val legacyA = JapaneseDictIndex.lookupExact("あ")
-            val legacyNihongo = JapaneseDictIndex.lookupExact("にほんご")
-            val legacyTokyo = JapaneseDictIndex.lookupExact("とうきょう")
-            val legacyPrefix = JapaneseDictIndex.lookupPrefix("にほん")
+            jaDict.loadFromStream(ByteArrayInputStream(unsortedGzip))
+            val legacyCount = jaDict.loadedCount.value
+            val legacyA = jaDict.lookupExact("あ")
+            val legacyNihongo = jaDict.lookupExact("にほんご")
+            val legacyTokyo = jaDict.lookupExact("とうきょう")
+            val legacyPrefix = jaDict.lookupPrefix("にほん")
 
-            val builtCount = JapaneseDictIndex.buildCkjdFile(ByteArrayInputStream(unsortedGzip), ckjdFile)
+            val builtCount = jaDict.buildCkjdFile(ByteArrayInputStream(unsortedGzip), ckjdFile)
             assertEquals(legacyCount, builtCount)
 
-            JapaneseDictIndex.loadFromCkjdFileForTest(ckjdFile)
-            assertTrue(JapaneseDictIndex.isUsingMappedDictForTest())
-            assertEquals(legacyCount, JapaneseDictIndex.loadedCount.value)
-            assertEquals(legacyA, JapaneseDictIndex.lookupExact("あ"))
-            assertEquals(legacyNihongo, JapaneseDictIndex.lookupExact("にほんご"))
-            assertEquals(legacyTokyo, JapaneseDictIndex.lookupExact("とうきょう"))
-            assertEquals(legacyPrefix, JapaneseDictIndex.lookupPrefix("にほん"))
+            jaDict.loadFromCkjdFile(ckjdFile)
+            assertTrue(jaDict.isUsingMappedDict)
+            assertEquals(legacyCount, jaDict.loadedCount.value)
+            assertEquals(legacyA, jaDict.lookupExact("あ"))
+            assertEquals(legacyNihongo, jaDict.lookupExact("にほんご"))
+            assertEquals(legacyTokyo, jaDict.lookupExact("とうきょう"))
+            assertEquals(legacyPrefix, jaDict.lookupPrefix("にほん"))
         } finally {
             restoreRealJapaneseAssets()
             tmpDir.listFiles()?.forEach { it.deleteOnExit() }

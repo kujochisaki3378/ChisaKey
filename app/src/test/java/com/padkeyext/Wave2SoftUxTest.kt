@@ -18,6 +18,8 @@ import java.io.File
 class Wave2SoftUxTest {
 
     companion object {
+        private val bigram = PinyinBigramIndex()
+
         @JvmStatic
         @BeforeClass
         fun loadBigramAsset() {
@@ -26,7 +28,7 @@ class Wave2SoftUxTest {
                 File("app/src/main/assets/pinyin_bigram.bin")
             ).firstOrNull { it.exists() }
                 ?: error("Cannot locate pinyin_bigram.bin")
-            PinyinBigramIndex.loadFromFileForTest(file)
+            bigram.loadFromFile(file)
         }
     }
 
@@ -38,17 +40,17 @@ class Wave2SoftUxTest {
         assertEquals(
             "Step 1 must select just-committed '你好' (2 chars)",
             2,
-            SmartInputHelper.computeSwipeDeleteLength(text, steps = 1, recentCommits = commits, dictLookup = PinyinBigramIndex::containsWord)
+            SmartInputHelper.computeSwipeDeleteLength(text, steps = 1, recentCommits = commits, dictLookup = bigram::containsWord)
         )
         assertEquals(
             "Step 2 must select '万象你好' (4 chars)",
             4,
-            SmartInputHelper.computeSwipeDeleteLength(text, steps = 2, recentCommits = commits, dictLookup = PinyinBigramIndex::containsWord)
+            SmartInputHelper.computeSwipeDeleteLength(text, steps = 2, recentCommits = commits, dictLookup = bigram::containsWord)
         )
         assertEquals(
             "Step 3 must select '优于万象你好' (6 chars)",
             6,
-            SmartInputHelper.computeSwipeDeleteLength(text, steps = 3, recentCommits = commits, dictLookup = PinyinBigramIndex::containsWord)
+            SmartInputHelper.computeSwipeDeleteLength(text, steps = 3, recentCommits = commits, dictLookup = bigram::containsWord)
         )
 
         // Single 4-char committed phrase should be highlighted in 1 clean step (never chopped 2+2)
@@ -58,12 +60,12 @@ class Wave2SoftUxTest {
                 "今天输入法优于万象",
                 steps = 1,
                 recentCommits = listOf("优于万象"),
-                dictLookup = PinyinBigramIndex::containsWord
+                dictLookup = bigram::containsWord
             )
         )
 
         // Older text not in recentCommits uses dictionary BMM (e.g. '输入法' = 3 chars)
-        assertTrue("Bigram vocab should contain 输入法", PinyinBigramIndex.containsWord("输入法"))
+        assertTrue("Bigram vocab should contain 输入法", bigram.containsWord("输入法"))
         assertEquals(
             "Dictionary BMM should select 3-char word '输入法' in 1 step",
             3,
@@ -71,7 +73,7 @@ class Wave2SoftUxTest {
                 "我喜欢输入法",
                 steps = 1,
                 recentCommits = emptyList(),
-                dictLookup = PinyinBigramIndex::containsWord
+                dictLookup = bigram::containsWord
             )
         )
     }

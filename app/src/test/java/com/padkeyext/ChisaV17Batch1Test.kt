@@ -21,6 +21,8 @@ import java.io.File
 class ChisaV17Batch1Test {
 
     companion object {
+        private val radicalDict = RadicalDictIndex()
+
         @JvmStatic
         @BeforeClass
         fun loadRealRadicalDict() {
@@ -30,7 +32,7 @@ class ChisaV17Batch1Test {
             )
             val asset = candidates.firstOrNull { it.exists() }
                 ?: error("Could not locate radical_pinyin.bin in ${File(".").absolutePath}")
-            asset.inputStream().use { RadicalDictIndex.loadFromGzipStreamForTest(it) }
+            asset.inputStream().use { radicalDict.loadFromGzipStream(it) }
         }
     }
 
@@ -150,29 +152,29 @@ class ChisaV17Batch1Test {
     @Test
     fun radicalCombinedSearch_umuvlinAndMultiPartsAndFuzzyPinyin() {
         val strict = PadKeySettings(fuzzyRetroflex = false, fuzzyNasal = false, fuzzyInitialNLFR = false)
-        val res = RadicalDictIndex.search("muvlin", emptyMap(), settings = strict)
+        val res = radicalDict.search("muvlin", emptyMap(), settings = strict)
         val chars = res.map { it.symbol }
         assertTrue("Expected 林 in top results for muvlin, got ${chars.take(10)}", "林" in chars.take(5))
         assertTrue("Expected 淋 in results for muvlin, got ${chars.take(15)}", "淋" in chars.take(15))
         assertTrue("Expected 霖 in results for muvlin, got ${chars.take(15)}", "霖" in chars.take(15))
         assertFalse("淋/林 query should not return non-mu char 磷", "磷" in chars)
 
-        val shuiMuLin = RadicalDictIndex.search("shuimuvlin", emptyMap(), settings = strict)
+        val shuiMuLin = radicalDict.search("shuimuvlin", emptyMap(), settings = strict)
         assertEquals("淋", shuiMuLin.firstOrNull()?.symbol)
 
-        val nvHao = RadicalDictIndex.search("nvvhao", emptyMap(), settings = strict)
+        val nvHao = radicalDict.search("nvvhao", emptyMap(), settings = strict)
         assertTrue("Expected 好 in nvvhao results", "好" in nvHao.take(5).map { it.symbol })
 
-        val jinXin = RadicalDictIndex.search("jinvxin", emptyMap(), settings = strict)
+        val jinXin = radicalDict.search("jinvxin", emptyMap(), settings = strict)
         assertTrue("Expected 鑫 in jinvxin results", "鑫" in jinXin.take(10).map { it.symbol })
 
         // Prefix pronunciation while still typing: `muvl` -> includes 林
-        val prefixPy = RadicalDictIndex.search("muvl", emptyMap(), settings = strict)
+        val prefixPy = radicalDict.search("muvl", emptyMap(), settings = strict)
         assertTrue("Expected 林 in muvl prefix results", "林" in prefixPy.take(15).map { it.symbol })
 
         // Fuzzy nasal pronunciation: `muvling` -> finds 林 when fuzzyNasal is enabled
         val fuzzyNasal = PadKeySettings(fuzzyRetroflex = false, fuzzyNasal = true, fuzzyInitialNLFR = false)
-        val fuzzyRes = RadicalDictIndex.search("muvling", emptyMap(), settings = fuzzyNasal)
+        val fuzzyRes = radicalDict.search("muvling", emptyMap(), settings = fuzzyNasal)
         assertTrue("Expected 林 in fuzzy muvling results", "林" in fuzzyRes.take(20).map { it.symbol })
     }
 
@@ -182,22 +184,22 @@ class ChisaV17Batch1Test {
         val strict = PadKeySettings(fuzzyRetroflex = false, fuzzyNasal = false, fuzzyInitialNLFR = false)
 
         // `suisuisui` and `3sui` -> fuzzy `shuishuishui` -> 淼
-        val fuzzyMiao = RadicalDictIndex.search("suisuisui", emptyMap(), settings = fuzzyRetro)
+        val fuzzyMiao = radicalDict.search("suisuisui", emptyMap(), settings = fuzzyRetro)
         assertTrue("Expected 淼 for fuzzy suisuisui, got ${fuzzyMiao.take(5).map { it.symbol }}", "淼" in fuzzyMiao.take(5).map { it.symbol })
-        val fuzzy3Sui = RadicalDictIndex.search("3sui", emptyMap(), settings = fuzzyRetro)
+        val fuzzy3Sui = radicalDict.search("3sui", emptyMap(), settings = fuzzyRetro)
         assertTrue("Expected 淼 for fuzzy 3sui, got ${fuzzy3Sui.take(5).map { it.symbol }}", "淼" in fuzzy3Sui.take(5).map { it.symbol })
 
         // `shanhuo`: exact `山+火` (灵) stays #1, while fuzzy shorthand `san+huo` -> 焱 also surfaces
-        val fuzzyYan = RadicalDictIndex.search("shanhuo", emptyMap(), settings = fuzzyRetro)
+        val fuzzyYan = radicalDict.search("shanhuo", emptyMap(), settings = fuzzyRetro)
         assertEquals("灵", fuzzyYan.firstOrNull()?.symbol)
         assertTrue("Expected 焱 for fuzzy shanhuo, got ${fuzzyYan.take(20).map { it.symbol }}", "焱" in fuzzyYan.take(20).map { it.symbol })
 
         // `shilu` -> fuzzy `si'lu` -> 绿
-        val fuzzyLv = RadicalDictIndex.search("shilu", emptyMap(), settings = fuzzyRetro)
+        val fuzzyLv = radicalDict.search("shilu", emptyMap(), settings = fuzzyRetro)
         assertTrue("Expected 绿 for fuzzy shilu, got ${fuzzyLv.take(10).map { it.symbol }}", "绿" in fuzzyLv.take(10).map { it.symbol })
 
         // Strict mode should NOT falsely expand `suisuisui` into 淼
-        val strictMiao = RadicalDictIndex.search("suisuisui", emptyMap(), settings = strict)
+        val strictMiao = radicalDict.search("suisuisui", emptyMap(), settings = strict)
         assertFalse("Strict mode should not match 淼 for suisuisui", "淼" in strictMiao.map { it.symbol })
     }
 

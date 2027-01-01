@@ -8,7 +8,7 @@ interface AppPrefsLayoutOps {
     fun setEnableHwIdleSuggestions(enabled: Boolean)
     fun setCandidatePositionMode(mode: CandidatePositionMode)
     fun setIdlePillCompact(compact: Boolean)
-    fun setIdlePillPosition(edgeMarginPx: Int, yPx: Int, dockedRight: Boolean = AppPrefsCoreStore.current().idlePillDockedRight)
+    fun setIdlePillPosition(edgeMarginPx: Int, yPx: Int, dockedRight: Boolean? = null)
     fun resetIdlePillPosition()
     fun setOverlaySize(widthDp: Int, heightDp: Int)
     fun setOverlayPosition(xPx: Int, yPx: Int)
@@ -70,9 +70,11 @@ interface AppPrefsLayoutOps {
 }
 
 
-internal class AppPrefsLayoutOpsImpl : AppPrefsLayoutOps {
+internal class AppPrefsLayoutOpsImpl(
+    private val storeProvider: () -> AppPrefsCoreStore
+) : AppPrefsLayoutOps {
 
-    private val store: AppPrefsCoreStore get() = AppPrefsCoreStore
+    private val store: AppPrefsCoreStore get() = storeProvider()
 
     override fun setAutoSwitchImeWhenNoHardwareKeyboard(enabled: Boolean) = store.persistAndUpdate(
         { putBoolean(KEY_AUTO_SWITCH_NO_HW_KB, enabled) },
@@ -112,14 +114,17 @@ internal class AppPrefsLayoutOpsImpl : AppPrefsLayoutOps {
         { it.copy(idlePillCompact = compact) }
     )
 
-    override fun setIdlePillPosition(edgeMarginPx: Int, yPx: Int, dockedRight: Boolean) = store.persistAndUpdate(
-        {
-            putInt(KEY_IDLE_PILL_POS_X, edgeMarginPx)
-            putInt(KEY_IDLE_PILL_POS_Y, yPx)
-            putBoolean(KEY_IDLE_PILL_DOCKED_RIGHT, dockedRight)
-        },
-        { it.copy(idlePillPosX = edgeMarginPx, idlePillPosY = yPx, idlePillDockedRight = dockedRight) }
-    )
+    override fun setIdlePillPosition(edgeMarginPx: Int, yPx: Int, dockedRight: Boolean?) {
+        val effDocked = dockedRight ?: store.current().idlePillDockedRight
+        store.persistAndUpdate(
+            {
+                putInt(KEY_IDLE_PILL_POS_X, edgeMarginPx)
+                putInt(KEY_IDLE_PILL_POS_Y, yPx)
+                putBoolean(KEY_IDLE_PILL_DOCKED_RIGHT, effDocked)
+            },
+            { it.copy(idlePillPosX = edgeMarginPx, idlePillPosY = yPx, idlePillDockedRight = effDocked) }
+        )
+    }
 
     override fun resetIdlePillPosition() = store.persistAndUpdate(
         {

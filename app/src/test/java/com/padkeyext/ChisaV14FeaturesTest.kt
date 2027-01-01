@@ -20,39 +20,48 @@ import java.io.File
 class ChisaV14FeaturesTest {
 
     companion object {
+        private val container = AppContainer.createIsolated()
+
         @JvmStatic
         @BeforeClass
         fun loadRealMmapAssets() {
+            AppContainer.install(container)
             val dictFile = listOf(
                 File("src/main/assets/pinyin_dict.bin"),
                 File("app/src/main/assets/pinyin_dict.bin")
             ).firstOrNull { it.exists() }
                 ?: error("Cannot locate pinyin_dict.bin from ${File(".").absolutePath}")
-            PinyinDictIndex.loadFromFileForTest(dictFile)
-            assertTrue("Mmap base dictionary should be loaded", PinyinDictIndex.loadedCount.value > 50_000)
+            container.pinyinDictIndex.loadFromFile(dictFile)
+            assertTrue("Mmap base dictionary should be loaded", container.pinyinDictIndex.loadedCount.value > 50_000)
 
             val bigramFile = listOf(
                 File("src/main/assets/pinyin_bigram.bin"),
                 File("app/src/main/assets/pinyin_bigram.bin")
             ).firstOrNull { it.exists() }
                 ?: error("Cannot locate pinyin_bigram.bin from ${File(".").absolutePath}")
-            PinyinBigramIndex.loadFromFileForTest(bigramFile)
-            assertTrue("Mmap Bigram index should be loaded", PinyinBigramIndex.isLoaded())
+            container.pinyinBigramIndex.loadFromFile(bigramFile)
+            assertTrue("Mmap Bigram index should be loaded", container.pinyinBigramIndex.isLoaded())
 
             val lmFile = listOf(
                 File("src/main/assets/pinyin_lm.bin"),
                 File("app/src/main/assets/pinyin_lm.bin")
             ).firstOrNull { it.exists() }
             if (lmFile != null) {
-                com.padkeyext.data.pinyin.PinyinCollocationLm.loadFromFileForTest(lmFile)
+                container.collocationLm.loadBuiltInFromFile(lmFile)
             }
         }
     }
 
+    private val dict get() = container.pinyinDictIndex
+    private val bigram get() = container.pinyinBigramIndex
+    private val engine get() = container.pinyinEngine
+    private val t9Engine get() = container.t9PinyinEngine
+
     @Before
     fun resetSessionState() {
-        PinyinEngine.clearAllDemotionsForTest()
-        PinyinBigramIndex.clearUserBigramsForTest()
+        AppContainer.install(container)
+        engine.clearAllDemotions()
+        bigram.clearUserBigrams()
     }
 
     @Test
@@ -91,12 +100,12 @@ class ChisaV14FeaturesTest {
 
     @Test
     fun clipboardTokenizer_segmentsChineseAndKeepsUrlsAndAsciiIntact() {
-        assertTrue(PinyinDictIndex.containsWord("输入法"))
-        assertTrue(PinyinDictIndex.containsWord("验证码"))
-        assertFalse(PinyinDictIndex.containsWord("不存在的怪词xyz"))
+        assertTrue(dict.containsWord("输入法"))
+        assertTrue(dict.containsWord("验证码"))
+        assertFalse(dict.containsWord("不存在的怪词xyz"))
 
         val sample = "ChisaKey输入法太好用了 https://x.com/a/status/123?s=19 验证码849201"
-        val tokens = SmartInputHelper.tokenizeForClipboard(sample, PinyinDictIndex::containsWord)
+        val tokens = SmartInputHelper.tokenizeForClipboard(sample, dict::containsWord)
         assertTrue("Should keep ChisaKey intact: $tokens", "ChisaKey" in tokens)
         assertTrue("Should segment 输入法: $tokens", "输入法" in tokens)
         assertTrue("Should keep URL intact: $tokens", "https://x.com/a/status/123?s=19" in tokens)
@@ -138,34 +147,34 @@ class ChisaV14FeaturesTest {
     fun latticeAndBigram_solvesAmbiguityAndDeDiDeGrammar() {
         val settings = PadKeySettings()
 
-        val xiAnCands = PinyinEngine.queryCandidates("xi'an", emptyMap(), settings).map { it.text }
+        val xiAnCands = engine.queryCandidates("xi'an", emptyMap(), settings).map { it.text }
         assertEquals("xi'an should rank 西安 first, got: ${xiAnCands.take(8)}", "西安", xiAnCands.firstOrNull())
 
-        val xianCands = PinyinEngine.queryCandidates("xian", emptyMap(), settings).map { it.text }
+        val xianCands = engine.queryCandidates("xian", emptyMap(), settings).map { it.text }
         assertTrue("xian should include 西安 alongside single-char xian, got: ${xianCands.take(15)}", "西安" in xianCands.take(15))
 
-        val fanganCands = PinyinEngine.queryCandidates("fangan", emptyMap(), settings).map { it.text }
+        val fanganCands = engine.queryCandidates("fangan", emptyMap(), settings).map { it.text }
         assertTrue("fangan should include 方案, got: ${fanganCands.take(15)}", "方案" in fanganCands.take(15))
         assertTrue("fangan should include 反感, got: ${fanganCands.take(15)}", "反感" in fanganCands.take(15))
 
-        val sentenceCands = PinyinEngine.queryCandidates("womendefangan", emptyMap(), settings).map { it.text }
+        val sentenceCands = engine.queryCandidates("womendefangan", emptyMap(), settings).map { it.text }
         assertEquals("womendefangan should rank 我们的方案 #1 via Bigram, got: ${sentenceCands.take(6)}", "我们的方案", sentenceCands.firstOrNull())
         assertTrue("womendefangan should also include 我们的反感, got: ${sentenceCands.take(10)}", "我们的反感" in sentenceCands.take(10))
 
-        val zuode = PinyinEngine.queryCandidates("zuodehenhao", emptyMap(), settings).map { it.text }
+        val zuode = engine.queryCandidates("zuodehenhao", emptyMap(), settings).map { it.text }
         assertEquals("zuodehenhao should rank 做得很好 #1 via Bigram, got: ${zuode.take(6)}", "做得很好", zuode.firstOrNull())
 
-        val gaoxing = PinyinEngine.queryCandidates("gaoxingdeshuo", emptyMap(), settings).map { it.text }
+        val gaoxing = engine.queryCandidates("gaoxingdeshuo", emptyMap(), settings).map { it.text }
         assertTrue("gaoxingdeshuo should include 高兴地说 in top 3 via Bigram, got: ${gaoxing.take(6)}", "高兴地说" in gaoxing.take(3))
 
-        val mixedCands = PinyinEngine.queryCandidates("zgren", emptyMap(), settings).map { it.text }
+        val mixedCands = engine.queryCandidates("zgren", emptyMap(), settings).map { it.text }
         assertTrue("zgren mixed abbr should include 中国人, got: ${mixedCands.take(10)}", "中国人" in mixedCands.take(10))
     }
 
     @Test
     fun textBeforeCursorContext_boostsMatchingNextCandidate() {
         val settings = PadKeySettings()
-        val withQu = PinyinEngine.queryCandidates(
+        val withQu = engine.queryCandidates(
             rawInput = "xian",
             symbolUsage = emptyMap(),
             settings = settings,
@@ -177,35 +186,35 @@ class ChisaV14FeaturesTest {
     @Test
     fun backspaceDemotion_demotesRejectedWordOnImmediateRetype() {
         val settings = PadKeySettings()
-        val before = PinyinEngine.queryCandidates("de", emptyMap(), settings).map { it.text }
+        val before = engine.queryCandidates("de", emptyMap(), settings).map { it.text }
         assertEquals("的", before.firstOrNull())
 
-        PinyinEngine.recordBackspaceDemotion("de", "的")
-        val after = PinyinEngine.queryCandidates("de", emptyMap(), settings).map { it.text }
+        engine.recordBackspaceDemotion("de", "的")
+        val after = engine.queryCandidates("de", emptyMap(), settings).map { it.text }
         assertTrue("After backspace demotion, '的' should no longer be #1, got: ${after.take(6)}", after.firstOrNull() != "的")
         assertTrue("得 or 地 should rise to #1 after demoting 的, got: ${after.take(6)}", after.firstOrNull() in listOf("得", "地"))
     }
 
     @Test
     fun postDeleteHomophoneCorrection_surfacesDeDiDeAndUsesContext() {
-        val corrections = PinyinEngine.queryPostDeleteCorrections('的').map { it.text }
+        val corrections = engine.queryPostDeleteCorrections('的').map { it.text }
         assertFalse("Should exclude just-deleted '的'", "的" in corrections)
         assertTrue("Should include 得, 地, 德: ${corrections.take(10)}", "得" in corrections && "地" in corrections && "德" in corrections)
 
-        val ctxCorrections = PinyinEngine.queryPostDeleteCorrections('的', textBeforeCursor = "我做").map { it.text }
+        val ctxCorrections = engine.queryPostDeleteCorrections('的', textBeforeCursor = "我做").map { it.text }
         assertEquals("After '我做' deleting '的', 得 should be #1, got: ${ctxCorrections.take(6)}", "得", ctxCorrections.firstOrNull())
     }
 
     @Test
     fun nextWordPrediction_servesOfflineBigramAndUserTransitions() {
-        val predsWomen = PinyinEngine.queryNextWordPredictions("我们").map { it.text }
+        val predsWomen = engine.queryNextWordPredictions("我们").map { it.text }
         assertTrue("Predictions after '我们' should include 的 & 一起, got: $predsWomen", "的" in predsWomen && "一起" in predsWomen)
 
-        val predsToday = PinyinEngine.queryNextWordPredictions("今天").map { it.text }
+        val predsToday = engine.queryNextWordPredictions("今天").map { it.text }
         assertTrue("Predictions after '今天' should include 天气, got: $predsToday", "天气" in predsToday)
 
-        PinyinBigramIndex.recordUserBigram("平板", "妙控键盘")
-        val userPreds = PinyinEngine.queryNextWordPredictions("平板").map { it.text }
+        bigram.recordUserBigram("平板", "妙控键盘")
+        val userPreds = engine.queryNextWordPredictions("平板").map { it.text }
         assertEquals("Live user bigram should appear first, got: $userPreds", "妙控键盘", userPreds.firstOrNull())
     }
 
@@ -215,27 +224,27 @@ class ChisaV14FeaturesTest {
         assertEquals("wo'men'de'fang'an", xh.fullPinyin)
 
         val xhSettings = PadKeySettings(shuangpinScheme = ShuangpinScheme.XIAOHE)
-        val xhCands = PinyinEngine.queryCandidates("womfdefhan", emptyMap(), xhSettings).map { it.text }
+        val xhCands = engine.queryCandidates("womfdefhan", emptyMap(), xhSettings).map { it.text }
         assertEquals("Xiaohe 'womfdefhan' should yield 我们的方案 #1, got: ${xhCands.take(5)}", "我们的方案", xhCands.firstOrNull())
 
         val zrm = ShuangpinEngine.decode("nihk", ShuangpinScheme.ZIRANMA)
         assertEquals("ni'hao", zrm.fullPinyin)
         val zrmSettings = PadKeySettings(shuangpinScheme = ShuangpinScheme.ZIRANMA)
-        val zrmCands = PinyinEngine.queryCandidates("nihk", emptyMap(), zrmSettings).map { it.text }
+        val zrmCands = engine.queryCandidates("nihk", emptyMap(), zrmSettings).map { it.text }
         assertEquals("Ziranma 'nihk' should yield 你好 #1, got: ${zrmCands.take(5)}", "你好", zrmCands.firstOrNull())
     }
 
     @Test
     fun t9PinyinEngine_decodesDigitsProvidesSyllablesAndSupportsLocking() {
-        val nihao = T9PinyinEngine.query("64426")
+        val nihao = t9Engine.query("64426")
         assertTrue("T9 '64426' should include 你好 in top 5, got: ${nihao.candidates.take(8).map { it.text }}",
             "你好" in nihao.candidates.take(5).map { it.text })
         assertTrue("T9 '64426' sidebar should include 'ni', got: ${nihao.syllableOptions}", "ni" in nihao.syllableOptions)
 
-        val locked = T9PinyinEngine.query("64426", lockedLeadingSyllable = "mi")
+        val locked = t9Engine.query("64426", lockedLeadingSyllable = "mi")
         assertFalse("Locking 'mi' should filter out 你好", "你好" in locked.candidates.take(3).map { it.text })
 
-        val zhongguo = T9PinyinEngine.query("94664486")
+        val zhongguo = t9Engine.query("94664486")
         assertTrue("T9 '94664486' should include 中国 in top 5, got: ${zhongguo.candidates.take(8).map { it.text }}",
             "中国" in zhongguo.candidates.take(5).map { it.text })
     }

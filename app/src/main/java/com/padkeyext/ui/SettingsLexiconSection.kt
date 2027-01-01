@@ -48,13 +48,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.padkeyext.AppContainer
 import com.padkeyext.R
 import com.padkeyext.data.db.AppDatabase
 import com.padkeyext.data.db.UserWordEntity
 import com.padkeyext.data.symbol.CustomLexiconStore
 import com.padkeyext.data.symbol.CustomSymbolRecord
 import com.padkeyext.data.symbol.CustomWordRecord
-import com.padkeyext.data.symbol.SymbolAssetsIndex
 import com.padkeyext.data.symbol.SymbolRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -93,13 +93,13 @@ fun SettingsLexiconSection(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-
-    val customKaomojis by CustomLexiconStore.customKaomojis.collectAsState()
-    val hiddenKaomojis by CustomLexiconStore.hiddenKaomojis.collectAsState()
-    val customEmojis by CustomLexiconStore.customEmojis.collectAsState()
-    val hiddenEmojis by CustomLexiconStore.hiddenEmojis.collectAsState()
-    val customSymbols by CustomLexiconStore.customSymbols.collectAsState()
-    val hiddenSymbols by CustomLexiconStore.hiddenSymbols.collectAsState()
+    val container = remember { AppContainer.current }
+    val customKaomojis by container.customLexiconStore.customKaomojis.collectAsState()
+    val hiddenKaomojis by container.customLexiconStore.hiddenKaomojis.collectAsState()
+    val customEmojis by container.customLexiconStore.customEmojis.collectAsState()
+    val hiddenEmojis by container.customLexiconStore.hiddenEmojis.collectAsState()
+    val customSymbols by container.customLexiconStore.customSymbols.collectAsState()
+    val hiddenSymbols by container.customLexiconStore.hiddenSymbols.collectAsState()
 
     val visibleTabs = remember(mode) {
         when (mode) {
@@ -139,15 +139,15 @@ fun SettingsLexiconSection(
     }
 
     fun buildExportContent(): String = when (activeTab) {
-        LexiconTab.WORDS -> CustomLexiconStore.formatWordsTsv(
+        LexiconTab.WORDS -> container.customLexiconStore.formatWordsTsv(
             customWords.map { CustomWordRecord(it.code, it.word, it.weight) }
         )
-        LexiconTab.LEARNED -> CustomLexiconStore.formatWordsTsv(
+        LexiconTab.LEARNED -> container.customLexiconStore.formatWordsTsv(
             learnedWords.map { CustomWordRecord(it.code, it.word, it.weight) }
         )
         LexiconTab.KAOMOJI -> {
-            val merged = CustomLexiconStore.mergeKaomojiEntries(SymbolAssetsIndex.kaomojiEntries)
-            CustomLexiconStore.formatSymbolsTsv(
+            val merged = container.customLexiconStore.mergeKaomojiEntries(container.symbolAssetsIndex.kaomojiEntries)
+            container.customLexiconStore.formatSymbolsTsv(
                 merged.map { CustomSymbolRecord(it.symbol, it.name, it.aliases) },
                 "# ChisaKey 颜文字触发词（每行：触发词(逗号分隔)<Tab>颜文字<Tab>备注）"
             )
@@ -156,18 +156,18 @@ fun SettingsLexiconSection(
             val all = if (customEmojis.isNotEmpty()) {
                 customEmojis
             } else {
-                SymbolAssetsIndex.emojiEntries.take(80).map { CustomSymbolRecord(it.symbol, it.name, it.aliases) }
+                container.symbolAssetsIndex.emojiEntries.take(80).map { CustomSymbolRecord(it.symbol, it.name, it.aliases) }
             }
-            CustomLexiconStore.formatSymbolsTsv(
+            container.customLexiconStore.formatSymbolsTsv(
                 all,
                 "# ChisaKey Emoji 触发词（每行：触发词(逗号分隔)<Tab>Emoji<Tab>名称）"
             )
         }
         LexiconTab.SYMBOLS -> {
-            val all = customSymbols + SymbolRepository.searchCuratedSymbols("", emptyMap(), limit = 40)
+            val all = customSymbols + container.symbolRepository.searchCuratedSymbols("", emptyMap(), limit = 40)
                 .filter { e -> customSymbols.none { it.symbol == e.symbol } }
                 .map { CustomSymbolRecord(it.symbol, it.name, it.aliases) }
-            CustomLexiconStore.formatSymbolsTsv(
+            container.customLexiconStore.formatSymbolsTsv(
                 all,
                 "# ChisaKey 直出符号库（每行：编码(逗号分隔)<Tab>符号<Tab>名称）"
             )
@@ -177,7 +177,7 @@ fun SettingsLexiconSection(
     fun applyImportRaw(raw: String) {
         when (activeTab) {
             LexiconTab.WORDS, LexiconTab.LEARNED -> {
-                val summary = CustomLexiconStore.parseWordTextDetailed(raw)
+                val summary = container.customLexiconStore.parseWordTextDetailed(raw)
                 val parsed = summary.records
                 if (parsed.isEmpty()) {
                     feedback = "未解析到有效词条，支持 TSV、Rime .dict.yaml、搜狗/百度短语（编码,1=词条）或 JSON"
@@ -196,15 +196,15 @@ fun SettingsLexiconSection(
                 }
             }
             LexiconTab.KAOMOJI -> {
-                val count = CustomLexiconStore.importCustomKaomojis(raw)
+                val count = container.customLexiconStore.importCustomKaomojis(raw)
                 feedback = if (count > 0) "已导入 $count 条颜文字触发词（vy 与符号面板即时生效）" else "未解析到有效颜文字条目"
             }
             LexiconTab.EMOJI -> {
-                val count = CustomLexiconStore.importCustomEmojis(raw)
+                val count = container.customLexiconStore.importCustomEmojis(raw)
                 feedback = if (count > 0) "已导入 $count 条自定义 Emoji（vb、符号面板与拼音联想即时生效）" else "未解析到有效 Emoji 条目"
             }
             LexiconTab.SYMBOLS -> {
-                val count = CustomLexiconStore.importCustomSymbols(raw)
+                val count = container.customLexiconStore.importCustomSymbols(raw)
                 feedback = if (count > 0) "已导入 $count 条直出符号（中英文直出与 vf 即时生效）" else "未解析到有效符号条目"
             }
         }
@@ -401,7 +401,7 @@ fun SettingsLexiconSection(
                     if (activeTab == LexiconTab.KAOMOJI && (customKaomojis.isNotEmpty() || hiddenKaomojis.isNotEmpty())) {
                         TextButton(
                             onClick = {
-                                CustomLexiconStore.resetKaomojiDefaults()
+                                container.customLexiconStore.resetKaomojiDefaults()
                                 feedback = "已恢复全部内置颜文字默认触发词"
                             }
                         ) { Text("恢复默认") }
@@ -409,7 +409,7 @@ fun SettingsLexiconSection(
                     if (activeTab == LexiconTab.EMOJI && (customEmojis.isNotEmpty() || hiddenEmojis.isNotEmpty())) {
                         TextButton(
                             onClick = {
-                                CustomLexiconStore.resetEmojiDefaults()
+                                container.customLexiconStore.resetEmojiDefaults()
                                 feedback = "已恢复全部内置 Emoji 默认触发词"
                             }
                         ) { Text("恢复默认") }
@@ -417,7 +417,7 @@ fun SettingsLexiconSection(
                     if (activeTab == LexiconTab.SYMBOLS && (customSymbols.isNotEmpty() || hiddenSymbols.isNotEmpty())) {
                         TextButton(
                             onClick = {
-                                CustomLexiconStore.resetSymbolDefaults()
+                                container.customLexiconStore.resetSymbolDefaults()
                                 feedback = "已恢复全部内置直出符号默认映射"
                             }
                         ) { Text("恢复默认") }
@@ -569,19 +569,19 @@ fun SettingsLexiconSection(
                                 }
                                 LexiconTab.KAOMOJI -> {
                                     val trigs = rawCode.split(',', '，', ';', '；').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
-                                    CustomLexiconStore.upsertCustomKaomoji(CustomSymbolRecord(rawVal, nameInput.trim().ifEmpty { rawVal }, trigs))
+                                    container.customLexiconStore.upsertCustomKaomoji(CustomSymbolRecord(rawVal, nameInput.trim().ifEmpty { rawVal }, trigs))
                                     feedback = "已保存颜文字：${trigs.joinToString(",")} → $rawVal"
                                     codeInput = ""; valueInput = ""; nameInput = ""
                                 }
                                 LexiconTab.EMOJI -> {
                                     val trigs = rawCode.split(',', '，', ';', '；').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
-                                    CustomLexiconStore.upsertCustomEmoji(CustomSymbolRecord(rawVal, nameInput.trim().ifEmpty { rawVal }, trigs))
+                                    container.customLexiconStore.upsertCustomEmoji(CustomSymbolRecord(rawVal, nameInput.trim().ifEmpty { rawVal }, trigs))
                                     feedback = "已保存 Emoji：${trigs.joinToString(",")} → $rawVal"
                                     codeInput = ""; valueInput = ""; nameInput = ""
                                 }
                                 LexiconTab.SYMBOLS -> {
                                     val trigs = rawCode.split(',', '，', ';', '；').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
-                                    CustomLexiconStore.upsertCustomSymbol(CustomSymbolRecord(rawVal, nameInput.trim().ifEmpty { rawVal }, trigs))
+                                    container.customLexiconStore.upsertCustomSymbol(CustomSymbolRecord(rawVal, nameInput.trim().ifEmpty { rawVal }, trigs))
                                     feedback = "已保存直出符号：${trigs.joinToString(",")} → $rawVal"
                                     codeInput = ""; valueInput = ""; nameInput = ""
                                 }
@@ -640,7 +640,7 @@ fun SettingsLexiconSection(
                                         )
                                     },
                                     onDelete = {
-                                        scope.launch(Dispatchers.IO) { database.userWordDao().deleteById(item.id); com.padkeyext.data.sync.CloudSyncManager.recordDeletedWord(context, item.code, item.word) }
+                                        scope.launch(Dispatchers.IO) { database.userWordDao().deleteById(item.id); container.cloudSyncManager.recordDeletedWord(context, item.code, item.word) }
                                         feedback = "已删除词条：${item.word}"
                                     }
                                 )
@@ -669,7 +669,7 @@ fun SettingsLexiconSection(
                                         )
                                     },
                                     onDelete = {
-                                        scope.launch(Dispatchers.IO) { database.userWordDao().deleteById(item.id); com.padkeyext.data.sync.CloudSyncManager.recordDeletedWord(context, item.code, item.word) }
+                                        scope.launch(Dispatchers.IO) { database.userWordDao().deleteById(item.id); container.cloudSyncManager.recordDeletedWord(context, item.code, item.word) }
                                         feedback = "已忘词删除：${item.word}"
                                     }
                                 )
@@ -678,7 +678,7 @@ fun SettingsLexiconSection(
                     }
                     LexiconTab.KAOMOJI -> {
                         val customSet = customKaomojis.map { it.symbol }.toHashSet()
-                        val merged = CustomLexiconStore.mergeKaomojiEntries(SymbolAssetsIndex.kaomojiEntries)
+                        val merged = container.customLexiconStore.mergeKaomojiEntries(container.symbolAssetsIndex.kaomojiEntries)
                             .filter { e ->
                                 q.isEmpty() || e.symbol.contains(q, true) || e.name.contains(q, true) ||
                                     e.aliases.any { it.contains(q, true) }
@@ -689,7 +689,7 @@ fun SettingsLexiconSection(
                         } else {
                             merged.forEach { entry ->
                                 val isCustom = entry.symbol in customSet
-                                val isBuiltIn = SymbolAssetsIndex.kaomojiEntries.any { it.symbol == entry.symbol }
+                                val isBuiltIn = container.symbolAssetsIndex.kaomojiEntries.any { it.symbol == entry.symbol }
                                 LexiconItemRow(
                                     code = entry.aliases.take(4).joinToString(", "),
                                     value = entry.symbol,
@@ -705,7 +705,7 @@ fun SettingsLexiconSection(
                                         )
                                     },
                                     onDelete = {
-                                        CustomLexiconStore.removeOrHideKaomoji(entry.symbol, isBuiltIn); if (!isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.KAOMOJI, entry.symbol)
+                                        container.customLexiconStore.removeOrHideKaomoji(entry.symbol, isBuiltIn); if (!isBuiltIn) container.cloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.KAOMOJI, entry.symbol)
                                         feedback = if (isBuiltIn) "已隐藏内置颜文字：${entry.symbol}" else "已删除自定义颜文字：${entry.symbol}"
                                     }
                                 )
@@ -714,11 +714,11 @@ fun SettingsLexiconSection(
                     }
                     LexiconTab.EMOJI -> {
                         val customSet = remember(customEmojis) { customEmojis.map { it.symbol }.toHashSet() }
-                        val builtInSet = remember(SymbolAssetsIndex.emojiEntries) {
-                            SymbolAssetsIndex.emojiEntries.map { it.symbol }.toHashSet()
+                        val builtInSet = remember(container.symbolAssetsIndex.emojiEntries) {
+                            container.symbolAssetsIndex.emojiEntries.map { it.symbol }.toHashSet()
                         }
-                        val merged = remember(customEmojis, hiddenEmojis, SymbolAssetsIndex.emojiEntries, q) {
-                            CustomLexiconStore.mergeEmojiEntries(SymbolAssetsIndex.emojiEntries)
+                        val merged = remember(customEmojis, hiddenEmojis, container.symbolAssetsIndex.emojiEntries, q) {
+                            container.customLexiconStore.mergeEmojiEntries(container.symbolAssetsIndex.emojiEntries)
                                 .filter { e ->
                                     q.isEmpty() || e.symbol.contains(q, true) || e.name.contains(q, true) ||
                                         e.aliases.any { it.contains(q, true) }
@@ -726,7 +726,7 @@ fun SettingsLexiconSection(
                                 .take(80)
                         }
                         if (merged.isEmpty()) {
-                            LexiconEmptyMascot("暂无匹配的 Emoji（共内置 ${SymbolAssetsIndex.emojiEntries.size} 个，可在上方新增或导入）")
+                            LexiconEmptyMascot("暂无匹配的 Emoji（共内置 ${container.symbolAssetsIndex.emojiEntries.size} 个，可在上方新增或导入）")
                         } else {
                             merged.forEach { entry ->
                                 val isCustom = entry.symbol in customSet
@@ -746,7 +746,7 @@ fun SettingsLexiconSection(
                                         )
                                     },
                                     onDelete = {
-                                        CustomLexiconStore.removeOrHideEmoji(entry.symbol, isBuiltIn); if (!isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.EMOJI, entry.symbol)
+                                        container.customLexiconStore.removeOrHideEmoji(entry.symbol, isBuiltIn); if (!isBuiltIn) container.cloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.EMOJI, entry.symbol)
                                         feedback = if (isBuiltIn) "已隐藏内置 Emoji：${entry.symbol}" else "已删除自定义 Emoji：${entry.symbol}"
                                     }
                                 )
@@ -756,7 +756,7 @@ fun SettingsLexiconSection(
                     LexiconTab.SYMBOLS -> {
                         val customSet = remember(customSymbols) { customSymbols.map { it.symbol }.toHashSet() }
                         val builtInAllSet = remember { SymbolRepository.allSymbols.map { it.symbol }.toHashSet() }
-                        val builtInPool = remember(q) { SymbolRepository.searchCuratedSymbols(q, emptyMap(), limit = 80) }
+                        val builtInPool = remember(q) { container.symbolRepository.searchCuratedSymbols(q, emptyMap(), limit = 80) }
                         val customFiltered = remember(customSymbols, q) {
                             customSymbols.filter { rec ->
                                 q.isEmpty() || rec.symbol.contains(q, true) || rec.name.contains(q, true) ||
@@ -798,7 +798,7 @@ fun SettingsLexiconSection(
                                         )
                                     },
                                     onDelete = {
-                                        CustomLexiconStore.removeOrHideSymbol(row.sym, isBuiltIn); if (!isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.SYMBOL, row.sym)
+                                        container.customLexiconStore.removeOrHideSymbol(row.sym, isBuiltIn); if (!isBuiltIn) container.cloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.SYMBOL, row.sym)
                                         feedback = "已移除符号：${row.sym}"
                                     }
                                 )
@@ -899,9 +899,9 @@ fun SettingsLexiconSection(
                             LexiconTab.KAOMOJI -> {
                                 val trigs = rawCode.split(',', '，', ';', '；').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
                                 if (activeModal.originalSymbol != null && activeModal.originalSymbol != rawVal) {
-                                    CustomLexiconStore.removeOrHideKaomoji(activeModal.originalSymbol, activeModal.isBuiltIn); if (!activeModal.isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.KAOMOJI, activeModal.originalSymbol)
+                                    container.customLexiconStore.removeOrHideKaomoji(activeModal.originalSymbol, activeModal.isBuiltIn); if (!activeModal.isBuiltIn) container.cloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.KAOMOJI, activeModal.originalSymbol)
                                 }
-                                CustomLexiconStore.upsertCustomKaomoji(
+                                container.customLexiconStore.upsertCustomKaomoji(
                                     CustomSymbolRecord(rawVal, activeModal.name.trim().ifEmpty { rawVal.lineSequence().firstOrNull().orEmpty() }, trigs)
                                 )
                                 feedback = "已保存颜文字：${trigs.joinToString(",")}"
@@ -909,9 +909,9 @@ fun SettingsLexiconSection(
                             LexiconTab.EMOJI -> {
                                 val trigs = rawCode.split(',', '，', ';', '；').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
                                 if (activeModal.originalSymbol != null && activeModal.originalSymbol != rawVal) {
-                                    CustomLexiconStore.removeOrHideEmoji(activeModal.originalSymbol, activeModal.isBuiltIn); if (!activeModal.isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.EMOJI, activeModal.originalSymbol)
+                                    container.customLexiconStore.removeOrHideEmoji(activeModal.originalSymbol, activeModal.isBuiltIn); if (!activeModal.isBuiltIn) container.cloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.EMOJI, activeModal.originalSymbol)
                                 }
-                                CustomLexiconStore.upsertCustomEmoji(
+                                container.customLexiconStore.upsertCustomEmoji(
                                     CustomSymbolRecord(rawVal, activeModal.name.trim().ifEmpty { rawVal }, trigs)
                                 )
                                 feedback = "已保存 Emoji：${trigs.joinToString(",")} → $rawVal"
@@ -919,9 +919,9 @@ fun SettingsLexiconSection(
                             LexiconTab.SYMBOLS -> {
                                 val trigs = rawCode.split(',', '，', ';', '；').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
                                 if (activeModal.originalSymbol != null && activeModal.originalSymbol != rawVal) {
-                                    CustomLexiconStore.removeOrHideSymbol(activeModal.originalSymbol, activeModal.isBuiltIn); if (!activeModal.isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.SYMBOL, activeModal.originalSymbol)
+                                    container.customLexiconStore.removeOrHideSymbol(activeModal.originalSymbol, activeModal.isBuiltIn); if (!activeModal.isBuiltIn) container.cloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.SYMBOL, activeModal.originalSymbol)
                                 }
-                                CustomLexiconStore.upsertCustomSymbol(
+                                container.customLexiconStore.upsertCustomSymbol(
                                     CustomSymbolRecord(rawVal, activeModal.name.trim().ifEmpty { rawVal }, trigs)
                                 )
                                 feedback = "已保存直出符号：${trigs.joinToString(",")} → $rawVal"

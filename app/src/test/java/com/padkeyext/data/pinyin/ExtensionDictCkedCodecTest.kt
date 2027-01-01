@@ -1,5 +1,6 @@
 package com.padkeyext.data.pinyin
 
+import com.padkeyext.AppContainer
 import com.padkeyext.data.prefs.AppPrefs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -250,35 +251,37 @@ class ExtensionDictCkedCodecTest {
             val staleSeed = File(cacheDir, "ext_0000000000000000_1.cked").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
             assertTrue(staleSeed.exists())
 
-            ExtensionDictManager.initDirsForTest(dictDir, cacheDir)
-            AppPrefs.setEnabledExtDictPacks(setOf("frost_computer"))
-            ExtensionDictManager.reloadEnabledPacksFromDisk()
+            val appPrefs = AppPrefs()
+            val extDictManager = ExtensionDictManager(appPrefs = appPrefs)
+            extDictManager.initDirs(dictDir, cacheDir)
+            appPrefs.setEnabledExtDictPacks(setOf("frost_computer"))
+            extDictManager.reloadEnabledPacksFromDisk()
 
-            assertTrue(ExtensionDictManager.isUsingMappedDictForTest())
-            val firstCacheName = ExtensionDictManager.activeCacheFileNameForTest()
+            assertTrue(extDictManager.isUsingMappedDict)
+            val firstCacheName = extDictManager.activeCacheFileNameSnapshot
             assertNotNull(firstCacheName)
             assertTrue(firstCacheName!!.startsWith("ext_") && firstCacheName.endsWith(".cked"))
             assertFalse("Stale unmapped cache file should be cleaned up", staleSeed.exists())
 
-            assertEquals(listOf("算法" to 900), ExtensionDictManager.lookup("suanfa"))
-            assertEquals(listOf("编译器" to 850), ExtensionDictManager.lookupAbbr("byq"))
-            assertEquals(listOf("千咲输入法" to 1200), ExtensionDictManager.lookup("chisakey"))
-            assertTrue(ExtensionDictManager.lookup("yuanshen").isEmpty())
-            assertEquals(3, ExtensionDictManager.totalActiveWords.value)
-            assertEquals(true, ExtensionDictManager.packStatuses.value["frost_computer"]?.enabled)
-            assertEquals(2, ExtensionDictManager.packStatuses.value["frost_computer"]?.wordCount)
-            assertEquals(false, ExtensionDictManager.packStatuses.value["frost_game"]?.enabled)
-            assertEquals(2, ExtensionDictManager.packStatuses.value["frost_game"]?.wordCount)
+            assertEquals(listOf("算法" to 900), extDictManager.lookup("suanfa"))
+            assertEquals(listOf("编译器" to 850), extDictManager.lookupAbbr("byq"))
+            assertEquals(listOf("千咲输入法" to 1200), extDictManager.lookup("chisakey"))
+            assertTrue(extDictManager.lookup("yuanshen").isEmpty())
+            assertEquals(3, extDictManager.totalActiveWords.value)
+            assertEquals(true, extDictManager.packStatuses.value["frost_computer"]?.enabled)
+            assertEquals(2, extDictManager.packStatuses.value["frost_computer"]?.wordCount)
+            assertEquals(false, extDictManager.packStatuses.value["frost_game"]?.enabled)
+            assertEquals(2, extDictManager.packStatuses.value["frost_game"]?.wordCount)
 
             // Warm reload with unchanged fingerprint must reuse the exact same `.cked` without creating a new file
-            ExtensionDictManager.reloadEnabledPacksFromDisk()
-            assertEquals(firstCacheName, ExtensionDictManager.activeCacheFileNameForTest())
+            extDictManager.reloadEnabledPacksFromDisk()
+            assertEquals(firstCacheName, extDictManager.activeCacheFileNameSnapshot)
 
             // Hot-swap: enable second pack -> must generate a NEW versioned `.cked` file (never overwrite in place)
             val staleBeforeSwap = File(cacheDir, "ext_deadbeefdeadbeef_9.cked").apply { writeBytes(byteArrayOf(9, 8)) }
-            ExtensionDictManager.setPackEnabled("frost_game", true)
+            extDictManager.setPackEnabled("frost_game", true)
 
-            val secondCacheName = ExtensionDictManager.activeCacheFileNameForTest()
+            val secondCacheName = extDictManager.activeCacheFileNameSnapshot
             assertNotNull(secondCacheName)
             assertNotEquals("Hot-swap must allocate a new versioned filename", firstCacheName, secondCacheName)
             assertTrue(File(cacheDir, secondCacheName!!).isFile)
@@ -290,29 +293,27 @@ class ExtensionDictCkedCodecTest {
                 )
             }
 
-            assertEquals(listOf("原神" to 950), ExtensionDictManager.lookup("yuanshen"))
-            assertEquals(listOf("星穹铁道" to 920), ExtensionDictManager.lookupAbbr("xqtd"))
-            assertEquals(listOf("算法" to 900), ExtensionDictManager.lookup("suanfa"))
-            assertEquals(5, ExtensionDictManager.totalActiveWords.value)
+            assertEquals(listOf("原神" to 950), extDictManager.lookup("yuanshen"))
+            assertEquals(listOf("星穹铁道" to 920), extDictManager.lookupAbbr("xqtd"))
+            assertEquals(listOf("算法" to 900), extDictManager.lookup("suanfa"))
+            assertEquals(5, extDictManager.totalActiveWords.value)
 
             // Disabling all packs & clearing local_custom releases mmap cleanly
-            ExtensionDictManager.clearLocalCustomDict()
-            ExtensionDictManager.setPackEnabled("frost_computer", false)
-            ExtensionDictManager.setPackEnabled("frost_game", false)
-            assertFalse(ExtensionDictManager.isUsingMappedDictForTest())
-            assertEquals(0, ExtensionDictManager.totalActiveWords.value)
-            assertTrue(ExtensionDictManager.lookup("suanfa").isEmpty())
+            extDictManager.clearLocalCustomDict()
+            extDictManager.setPackEnabled("frost_computer", false)
+            extDictManager.setPackEnabled("frost_game", false)
+            assertFalse(extDictManager.isUsingMappedDict)
+            assertEquals(0, extDictManager.totalActiveWords.value)
+            assertTrue(extDictManager.lookup("suanfa").isEmpty())
 
-            // Existing JVM test compatibility: setEntriesForTest still routes through in-memory fallback
-            ExtensionDictManager.setEntriesForTest(
+            // In-memory entries override works on isolated instance without global state
+            extDictManager.setInMemoryEntries(
                 entries = mapOf("testkey" to listOf("测试词" to 1000)),
                 abbrEntries = mapOf("tk" to listOf("测试词" to 1000))
             )
-            assertEquals(listOf("测试词" to 1000), ExtensionDictManager.lookup("testkey"))
-            assertEquals(listOf("测试词" to 1000), ExtensionDictManager.lookupAbbr("tk"))
+            assertEquals(listOf("测试词" to 1000), extDictManager.lookup("testkey"))
+            assertEquals(listOf("测试词" to 1000), extDictManager.lookupAbbr("tk"))
         } finally {
-            AppPrefs.setEnabledExtDictPacks(origEnabled)
-            ExtensionDictManager.resetForTest()
             cleanupTempDir(tmpDir)
         }
     }
@@ -367,19 +368,21 @@ class ExtensionDictCkedCodecTest {
             readGate.countDown()
             readFutures.forEach { it.get(15, TimeUnit.SECONDS) }
 
-            // 2. Concurrent readers + live versioned hot-swap writer on ExtensionDictManager
+            // 2. Concurrent readers + live versioned hot-swap writer on isolated ExtensionDictManager
+            val appPrefs = AppPrefs()
+            val extDictManager = ExtensionDictManager(appPrefs = appPrefs)
             File(dictDir, "frost_computer.tsv").writeText("jisuanji\t计算机\t1000\tjsj\n", Charsets.UTF_8)
             File(dictDir, "frost_game.tsv").writeText("youxi\t游戏\t900\tyx\n", Charsets.UTF_8)
-            ExtensionDictManager.initDirsForTest(dictDir, cacheDir)
-            AppPrefs.setEnabledExtDictPacks(setOf("frost_computer"))
-            ExtensionDictManager.reloadEnabledPacksFromDisk()
+            extDictManager.initDirs(dictDir, cacheDir)
+            appPrefs.setEnabledExtDictPacks(setOf("frost_computer"))
+            extDictManager.reloadEnabledPacksFromDisk()
 
             val stopFlag = AtomicBoolean(false)
             val swapGate = CountDownLatch(1)
             val writer = executor.submit(Callable {
                 swapGate.await(5, TimeUnit.SECONDS)
                 repeat(10) { step ->
-                    ExtensionDictManager.setPackEnabled("frost_game", step % 2 == 0)
+                    extDictManager.setPackEnabled("frost_game", step % 2 == 0)
                 }
                 stopFlag.set(true)
             })
@@ -387,11 +390,11 @@ class ExtensionDictCkedCodecTest {
                 executor.submit(Callable {
                     swapGate.await(5, TimeUnit.SECONDS)
                     while (!stopFlag.get()) {
-                        val comp = ExtensionDictManager.lookup("jisuanji")
+                        val comp = extDictManager.lookup("jisuanji")
                         assertEquals(listOf("计算机" to 1000), comp)
-                        val game = ExtensionDictManager.lookup("youxi")
+                        val game = extDictManager.lookup("youxi")
                         assertTrue(game.isEmpty() || game == listOf("游戏" to 900))
-                        val compAbbr = ExtensionDictManager.lookupAbbr("jsj")
+                        val compAbbr = extDictManager.lookupAbbr("jsj")
                         assertEquals(listOf("计算机" to 1000), compAbbr)
                     }
                 })
@@ -401,8 +404,6 @@ class ExtensionDictCkedCodecTest {
             readers.forEach { it.get(20, TimeUnit.SECONDS) }
         } finally {
             executor.shutdownNow()
-            AppPrefs.setEnabledExtDictPacks(origEnabled)
-            ExtensionDictManager.resetForTest()
             cleanupTempDir(tmpDir)
         }
     }

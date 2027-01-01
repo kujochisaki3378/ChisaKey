@@ -25,12 +25,27 @@ import java.util.zip.GZIPOutputStream
 
 class SymbolPacksAndMirrorRouterTest {
 
+    private val mirrorRouter = GithubMirrorRouter()
+    private val updateChecker = AppUpdateChecker(mirrorRouter = mirrorRouter)
+    private val symbolAssets = SymbolAssetsIndex()
+    private val packManager = SymbolPackManager(
+        mirrorRouter = mirrorRouter,
+        symbolAssetsIndexProvider = { symbolAssets }
+    )
+    private val customLexicon = CustomLexiconStore()
+    private val radicalDict = RadicalDictIndex()
+    private val symbolRepo = SymbolRepository(
+        customLexiconStore = customLexicon,
+        symbolAssetsIndex = symbolAssets,
+        radicalDictIndex = radicalDict,
+        symbolPackManager = packManager
+    )
+
     @After
     fun tearDown() {
-        GithubMirrorRouter.setCustomMirrorPrefixForTest("")
-        SymbolAssetsIndex.setExternalPackEntries(emptyList(), emptyList())
-        SymbolPackManager.setExtraSymbolsForTest(emptyList())
-        reloadBuiltInEmojiAsset()
+        mirrorRouter.setCustomMirrorPrefix("")
+        symbolAssets.setExternalPackEntries(emptyList(), emptyList())
+        packManager.setExtraSymbols(emptyList())
     }
 
     @Test
@@ -41,10 +56,10 @@ class SymbolPacksAndMirrorRouterTest {
         val kaomojiText = File(packsDir, "kaomoji_ext.tsv").readText(Charsets.UTF_8)
         val symbolsText = File(packsDir, "symbols_pro.tsv").readText(Charsets.UTF_8)
 
-        val flags = SymbolPackManager.parseEmojiTsv(flagsText)
-        val modern = SymbolPackManager.parseEmojiTsv(modernText)
-        val kaomojis = SymbolPackManager.parseKaomojiTsv(kaomojiText)
-        val symbols = SymbolPackManager.parseSymbolTsv(symbolsText)
+        val flags = packManager.parseEmojiTsv(flagsText)
+        val modern = packManager.parseEmojiTsv(modernText)
+        val kaomojis = packManager.parseKaomojiTsv(kaomojiText)
+        val symbols = packManager.parseSymbolTsv(symbolsText)
 
         assertTrue("Expected >= 250 world flags, got ${flags.size}", flags.size >= 250)
         assertTrue("Expected >= 100 modern/skin-tone emojis, got ${modern.size}", modern.size >= 100)
@@ -63,44 +78,44 @@ class SymbolPacksAndMirrorRouterTest {
     @Test
     fun externalEmojiAndKaomojiPacksMergeAndEnrichBuiltInEntries() {
         val baseEmojiTsv = "🇨🇳\t旗 中国\tqizhongguo,china\tsymbols\n😊\t微笑\tweixiao\tsmileys\n"
-        SymbolAssetsIndex.loadEmojiFromStreamForTest(gzipBytes(baseEmojiTsv).inputStream())
+        symbolAssets.loadEmojiFromStream(gzipBytes(baseEmojiTsv).inputStream())
 
-        val packFlags = SymbolPackManager.parseEmojiTsv(
+        val packFlags = packManager.parseEmojiTsv(
             "🇨🇳\t中国国旗\tzhongguo,guoqi,cn\tflags\n🇨🇭\t瑞士国旗\truishi,guoqi,ch\tflags\n"
         )
-        val packKaomoji = SymbolPackManager.parseKaomojiTsv(
+        val packKaomoji = packManager.parseKaomojiTsv(
             "(っ´ω`c)\t贴贴\ttietie,baobao\t贴贴抱抱\n"
         )
-        SymbolAssetsIndex.setExternalPackEntries(packFlags, packKaomoji)
+        symbolAssets.setExternalPackEntries(packFlags, packKaomoji)
 
         // Built-in 🇨🇳 is enriched without duplication
-        assertEquals(1, SymbolAssetsIndex.emojiEntries.count { it.symbol == "🇨🇳" })
-        assertTrue(SymbolAssetsIndex.matchEmojisForPinyin("zhongguo").any { it.symbol == "🇨🇳" })
-        assertTrue(SymbolAssetsIndex.matchEmojisForPinyin("ruishi").any { it.symbol == "🇨🇭" })
-        assertTrue(SymbolAssetsIndex.matchKaomojisForPinyin("tietie").any { it.symbol == "(っ´ω`c)" })
+        assertEquals(1, symbolAssets.emojiEntries.count { it.symbol == "🇨🇳" })
+        assertTrue(symbolAssets.matchEmojisForPinyin("zhongguo").any { it.symbol == "🇨🇳" })
+        assertTrue(symbolAssets.matchEmojisForPinyin("ruishi").any { it.symbol == "🇨🇭" })
+        assertTrue(symbolAssets.matchKaomojisForPinyin("tietie").any { it.symbol == "(っ´ω`c)" })
     }
 
     @Test
     fun externalProSymbolsMergeIntoRepositorySearchAndDirectSuggest() {
-        val pro = SymbolPackManager.parseSymbolTsv(
+        val pro = packManager.parseSymbolTsv(
             "ℝ\t实数集R\tmath\tshishu,realset\t数域\n☑\t已勾选框\tshape\tyigouxuan,checkbox\t复选框\n"
         )
-        SymbolPackManager.setExtraSymbolsForTest(pro)
+        packManager.setExtraSymbols(pro)
 
-        val mathTab = SymbolRepository.search("", SymbolRepository.CAT_MATH, emptyMap())
+        val mathTab = symbolRepo.search("", SymbolRepository.CAT_MATH, emptyMap())
         assertTrue(mathTab.any { it.symbol == "ℝ" })
 
-        val vfHits = SymbolRepository.searchCuratedSymbols("shishu", emptyMap())
+        val vfHits = symbolRepo.searchCuratedSymbols("shishu", emptyMap())
         assertTrue(vfHits.any { it.symbol == "ℝ" })
 
-        val directHits = SymbolRepository.matchDirectSymbols("yigouxuan", englishMode = false)
+        val directHits = symbolRepo.matchDirectSymbols("yigouxuan", englishMode = false)
         assertTrue(directHits.any { it.symbol == "☑" })
-        assertNotNull(SymbolPackManager.lookupExtraSymbol("ℝ"))
+        assertNotNull(packManager.lookupExtraSymbol("ℝ"))
     }
 
     @Test
     fun githubMirrorRouterUsesVerifiedProxyFreeMirrorsAndSupportsCustomPrefix() {
-        val rawCandidates = GithubMirrorRouter.buildRawFileCandidates(
+        val rawCandidates = mirrorRouter.buildRawFileCandidates(
             "kujochisaki3378", "ChisaKey", "main", "packs/symbols/emoji_flags.tsv"
         )
         assertTrue(rawCandidates.first().startsWith("https://gcore.jsdelivr.net/gh/kujochisaki3378/ChisaKey@main/"))
@@ -108,7 +123,7 @@ class SymbolPacksAndMirrorRouterTest {
         assertTrue(rawCandidates.any { it.startsWith("https://fastly.jsdelivr.net/gh/") })
         assertFalse("Dead mirror ghfast.top must not be included", rawCandidates.any { it.contains("ghfast.top") })
 
-        val manifestCandidates = GithubMirrorRouter.buildFreshManifestCandidates(
+        val manifestCandidates = mirrorRouter.buildFreshManifestCandidates(
             "kujochisaki3378", "ChisaKey", "main", "docs/latest_version.json"
         )
         assertTrue(manifestCandidates[0].startsWith("https://gh-proxy.org/https://raw.githubusercontent.com/"))
@@ -117,16 +132,16 @@ class SymbolPacksAndMirrorRouterTest {
         assertFalse("Update manifest must not use stale jsDelivr @main", manifestCandidates.any { it.contains(".jsdelivr.net/gh/kujochisaki3378/ChisaKey@main/") })
 
         val relUrl = "https://github.com/kujochisaki3378/ChisaKey/releases/download/models-v1/chisakey-lm-wanxiang-60m.ckbf"
-        val relCandidates = GithubMirrorRouter.buildReleaseCandidates(relUrl)
+        val relCandidates = mirrorRouter.buildReleaseCandidates(relUrl)
         assertEquals("https://gh-proxy.org/$relUrl", relCandidates[0])
         assertEquals("https://edgeone.gh-proxy.org/$relUrl", relCandidates[1])
         assertEquals(relUrl, relCandidates.last())
         assertFalse(relCandidates.any { it.contains("ghfast.top") })
 
-        GithubMirrorRouter.setCustomMirrorPrefixForTest("my-mirror.example.com")
-        val withCustom = GithubMirrorRouter.buildReleaseCandidates(relUrl)
+        mirrorRouter.setCustomMirrorPrefix("my-mirror.example.com")
+        val withCustom = mirrorRouter.buildReleaseCandidates(relUrl)
         assertEquals("https://my-mirror.example.com/$relUrl", withCustom.first())
-        assertEquals("自定义镜像源", GithubMirrorRouter.sourceLabelForUrl(withCustom.first()))
+        assertEquals("自定义镜像源", mirrorRouter.sourceLabelForUrl(withCustom.first()))
     }
 
     @Test
@@ -145,7 +160,7 @@ class SymbolPacksAndMirrorRouterTest {
               "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.1"
             }
         """.trimIndent()
-        val payload = AppUpdateChecker.canonicalManifestPayload(SimpleJson.parseObject(unsigned)!!)
+        val payload = updateChecker.canonicalManifestPayload(SimpleJson.parseObject(unsigned)!!)
         val sigB64 = Base64.getEncoder().encodeToString(
             Signature.getInstance("SHA256withECDSA").run {
                 initSign(kp.private)
@@ -155,38 +170,38 @@ class SymbolPacksAndMirrorRouterTest {
         )
         val json = unsigned.dropLast(1) + ",\n  \"sig_alg\": \"ES256\",\n  \"signature\": \"$sigB64\"\n}"
 
-        val info = AppUpdateChecker.parseStaticManifest(json, "1.8.0", "国内 CDN (Gcore)", pubB64)
+        val info = updateChecker.parseStaticManifest(json, "1.8.0", "国内 CDN (Gcore)", pubB64)
         assertTrue(info.hasUpdate)
         assertEquals("1.8.1", info.latestVersion)
         assertEquals("国内 CDN (Gcore)", info.sourceLabel)
         assertTrue(info.mirrorApkDownloadUrl.startsWith("https://gh-proxy.org/https://github.com/"))
         assertTrue(info.backupMirrorApkUrl.startsWith("https://edgeone.gh-proxy.org/https://github.com/"))
 
-        val sameVer = AppUpdateChecker.parseStaticManifest(json, "1.8.1", "国内 CDN (Gcore)", pubB64)
+        val sameVer = updateChecker.parseStaticManifest(json, "1.8.1", "国内 CDN (Gcore)", pubB64)
         assertFalse(sameVer.hasUpdate)
     }
 
     @Test
     fun tearDownReloadRestoresRealEmojiDictAfterStubOverride() {
         val stubTsv = "🧪\t测试\tceshi\tsymbols\n"
-        SymbolAssetsIndex.loadEmojiFromStreamForTest(gzipBytes(stubTsv).inputStream())
-        assertEquals(1, SymbolAssetsIndex.emojiEntries.size)
+        symbolAssets.loadEmojiFromStream(gzipBytes(stubTsv).inputStream())
+        assertEquals(1, symbolAssets.emojiEntries.size)
 
         reloadBuiltInEmojiAsset()
         assertTrue(
-            "Expected real emoji_dict.bin restored with > 1000 entries, got ${SymbolAssetsIndex.emojiEntries.size}",
-            SymbolAssetsIndex.emojiEntries.size > 1000
+            "Expected real emoji_dict.bin restored with > 1000 entries, got ${symbolAssets.emojiEntries.size}",
+            symbolAssets.emojiEntries.size > 1000
         )
-        assertTrue(SymbolAssetsIndex.matchEmojisForPinyin("kaixin").isNotEmpty())
+        assertTrue(symbolAssets.matchEmojisForPinyin("kaixin").isNotEmpty())
     }
 
     @Test
     fun symbolPackCatalogCarriesMatchingSha256ForAllRepoTsvFiles() {
         val hex64 = Regex("^[0-9a-f]{64}$")
         val packsDir = resolveRepoDir("packs/symbols")
-        assertEquals(4, SymbolPackManager.catalog.size)
+        assertEquals(4, packManager.catalog.size)
 
-        for (spec in SymbolPackManager.catalog) {
+        for (spec in packManager.catalog) {
             assertTrue(
                 "Symbol pack ${spec.id} must declare 64-hex expectedSha256, got '${spec.expectedSha256}'",
                 hex64.matches(spec.expectedSha256)
@@ -200,13 +215,13 @@ class SymbolPacksAndMirrorRouterTest {
             assertEquals(
                 "SHA-256 mismatch for ${spec.id} (${file.name})",
                 spec.expectedSha256,
-                SymbolPackManager.computeSha256(canonicalLfBytes)
+                packManager.computeSha256(canonicalLfBytes)
             )
             // Blank expectedSha256 is optional no-op; uppercase expected matches case-insensitively
-            SymbolPackManager.verifyOptionalSha256(canonicalLfBytes, "")
-            SymbolPackManager.verifyOptionalSha256(canonicalLfBytes, spec.expectedSha256.uppercase())
+            packManager.verifyOptionalSha256(canonicalLfBytes, "")
+            packManager.verifyOptionalSha256(canonicalLfBytes, spec.expectedSha256.uppercase())
             try {
-                SymbolPackManager.verifyOptionalSha256(canonicalLfBytes, "0".repeat(64))
+                packManager.verifyOptionalSha256(canonicalLfBytes, "0".repeat(64))
                 fail("Expected SHA-256 mismatch to throw IntegrityCheckException for ${spec.id}")
             } catch (_: SymbolPackManager.IntegrityCheckException) {
                 // Expected
@@ -218,7 +233,7 @@ class SymbolPacksAndMirrorRouterTest {
     fun downloadVerifiedPackRejectsTamperedMirrorAndFallsBackToNextMirror() {
         val validBytes = "🇨🇭\t瑞士国旗\truishi,ch\tflags\n".toByteArray(Charsets.UTF_8)
         val tamperedBytes = "🇨🇭\t被篡改\truishi,ch\tflags\n".toByteArray(Charsets.UTF_8)
-        val validSha = SymbolPackManager.computeSha256(validBytes)
+        val validSha = packManager.computeSha256(validBytes)
         val spec = SymbolPackSpec(
             id = "test_flags",
             title = "Test Flags",
@@ -232,7 +247,7 @@ class SymbolPacksAndMirrorRouterTest {
 
         // Case 1: Mirror 1 returns valid-looking TSV with wrong SHA-256 -> rejected, falls back to Mirror 2
         val visited = mutableListOf<String>()
-        val (bytes, count) = SymbolPackManager.downloadVerifiedPack(
+        val (bytes, count) = packManager.downloadVerifiedPack(
             candidates = listOf("https://mirror-bad.example/pack.tsv", "https://mirror-good.example/pack.tsv"),
             spec = spec,
             fetcher = { url ->
@@ -245,11 +260,11 @@ class SymbolPacksAndMirrorRouterTest {
             visited
         )
         assertEquals(1, count)
-        assertEquals(validSha, SymbolPackManager.computeSha256(bytes))
+        assertEquals(validSha, packManager.computeSha256(bytes))
 
         // Case 2: All mirrors fail SHA-256 verification -> rejects install with IntegrityCheckException
         try {
-            SymbolPackManager.downloadVerifiedPack(
+            packManager.downloadVerifiedPack(
                 candidates = listOf("https://m1.example/pack.tsv", "https://m2.example/pack.tsv"),
                 spec = spec,
                 fetcher = { tamperedBytes }
@@ -294,7 +309,7 @@ class SymbolPacksAndMirrorRouterTest {
         }
         try {
             val port = server.localPort
-            val (httpBytes, httpCount) = SymbolPackManager.downloadVerifiedPack(
+            val (httpBytes, httpCount) = packManager.downloadVerifiedPack(
                 candidates = listOf(
                     "http://127.0.0.1:$port/bad",
                     "http://127.0.0.1:$port/good"
@@ -303,7 +318,7 @@ class SymbolPacksAndMirrorRouterTest {
                 requireHttps = false
             )
             assertEquals(1, httpCount)
-            assertEquals(validSha, SymbolPackManager.computeSha256(httpBytes))
+            assertEquals(validSha, packManager.computeSha256(httpBytes))
         } finally {
             running.set(false)
             runCatching { server.close() }
@@ -316,7 +331,7 @@ class SymbolPacksAndMirrorRouterTest {
             File("src/main/assets/emoji_dict.bin"),
             File("app/src/main/assets/emoji_dict.bin")
         ).first { it.isFile }
-        asset.inputStream().use { SymbolAssetsIndex.loadEmojiFromStreamForTest(it) }
+        asset.inputStream().use { symbolAssets.loadEmojiFromStream(it) }
     }
 
     private fun gzipBytes(text: String): ByteArray {

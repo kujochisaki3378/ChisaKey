@@ -10,7 +10,7 @@ import java.util.zip.GZIPInputStream
  * Lightweight offline Simplified-to-Traditional Chinese converter backed by OpenCC
  * (`STCharacters` + `TWVariants` + `STPhrases`, gzip-compressed in `assets/s2t_dict.bin`).
  *
- * - Lazily loaded on first use (or via [ensureLoaded] / [loadFromStreamForTest]).
+ * - Lazily loaded on first use (or via [ensureLoaded] / [loadFromStream]).
  * - [convertPhrase]: Forward Maximum Matching (FMM) phrase disambiguation + single-char fallback;
  *   English letters, digits, chemical formulas, symbols, and emojis pass through untouched.
  * - [expandSingleCharVariants]: Expands one-to-many Simplified characters to all Traditional
@@ -18,9 +18,7 @@ import java.util.zip.GZIPInputStream
  * - [convertCandidates]: Converts candidate `text`/`commitText` while preserving `canonicalWord`
  *   in original Simplified form so user learning & bigram persistence never pollute the base lexicon.
  */
-object ChineseScriptConverter {
-
-    private const val ASSET_NAME = "s2t_dict.bin"
+class ChineseScriptConverter {
 
     private class DictSnapshot(
         val charVariants: Map<Int, List<String>>,
@@ -60,8 +58,8 @@ object ChineseScriptConverter {
         }
     }
 
-    /** Loads a gzip-compressed `s2t_dict.bin` stream directly (for JVM unit tests). */
-    fun loadFromStreamForTest(inputStream: InputStream) {
+    /** Loads a gzip-compressed `s2t_dict.bin` stream directly. */
+    fun loadFromStream(inputStream: InputStream) {
         synchronized(loadLock) {
             loadFromStreamInternal(inputStream)
         }
@@ -78,7 +76,8 @@ object ChineseScriptConverter {
         }
     }
 
-    internal fun resetForTest() {
+    /** Clears both the in-memory snapshot and bound Android context. */
+    fun reset() {
         synchronized(loadLock) {
             snapshot = null
             appContext = null
@@ -403,5 +402,12 @@ object ChineseScriptConverter {
             }
         }
         return out
+    }
+
+    companion object {
+        private const val ASSET_NAME = "s2t_dict.bin"
+
+        fun fromStream(inputStream: InputStream): ChineseScriptConverter =
+            ChineseScriptConverter().apply { loadFromStream(inputStream) }
     }
 }

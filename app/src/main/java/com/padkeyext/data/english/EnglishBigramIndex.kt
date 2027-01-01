@@ -18,10 +18,7 @@ import java.util.zip.GZIPInputStream
  * ~620 KB total, zero `HashMap$Node` / per-entry `String` / `Array<String>` heap bloat vs ~5.5 MB
  * previously) and loads on demand only when English input or mixed CN-EN mode is active.
  */
-object EnglishBigramIndex {
-
-    private const val TAG = "PadKeyExtEnBigram"
-    private const val ASSET_NAME = "english_bigram.bin"
+class EnglishBigramIndex {
 
     private class CompactTable(
         val triggerCount: Int,
@@ -133,7 +130,7 @@ object EnglishBigramIndex {
             val startMs = System.currentTimeMillis()
             try {
                 val count = context.assets.open(ASSET_NAME).use { raw ->
-                    loadFromStream(raw)
+                    loadFromStreamInternal(raw)
                 }
                 val elapsed = System.currentTimeMillis() - startMs
                 Log.i(TAG, "Loaded $count English bigram triggers (compact arrays) in ${elapsed}ms")
@@ -156,13 +153,11 @@ object EnglishBigramIndex {
         }
     }
 
-    internal fun loadFromStreamForTest(inputStream: InputStream) {
-        synchronized(loadLock) {
-            loadFromStream(inputStream)
-        }
+    fun loadFromStream(inputStream: InputStream): Int = synchronized(loadLock) {
+        loadFromStreamInternal(inputStream)
     }
 
-    private fun loadFromStream(raw: InputStream): Int {
+    private fun loadFromStreamInternal(raw: InputStream): Int {
         val triggerBuf = ByteArrayOutputStream(128 * 1024)
         val nextBuf = ByteArrayOutputStream(400 * 1024)
         var tOffsets = IntArray(18_000)
@@ -275,5 +270,13 @@ object EnglishBigramIndex {
             if (diff != 0) return diff
         }
         return a.size - b.size
+    }
+
+    companion object {
+        private const val TAG = "PadKeyExtEnBigram"
+        private const val ASSET_NAME = "english_bigram.bin"
+
+        fun fromStream(inputStream: InputStream): EnglishBigramIndex =
+            EnglishBigramIndex().apply { loadFromStream(inputStream) }
     }
 }

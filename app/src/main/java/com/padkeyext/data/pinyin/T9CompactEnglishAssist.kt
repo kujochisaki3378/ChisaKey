@@ -47,7 +47,7 @@ internal object T9CompactEnglishAssist {
             if (idx == slots.size) {
                 val word = String(buf)
                 val builtInScore = commonShortEnglishTokens[word] ?: 0
-                val dictFreq = EnglishDictIndex.frequencyOf(word)
+                val dictFreq = com.padkeyext.AppContainer.current.englishDictIndex.frequencyOf(word)
                 val score = maxOf(builtInScore, dictFreq)
                 if (score > 0 && (word.length >= 3 || builtInScore > 0 || dictFreq >= 120_000)) {
                     hits.add(word to score)

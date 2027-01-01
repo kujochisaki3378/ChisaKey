@@ -1,12 +1,14 @@
 package com.padkeyext.data.pinyin
 
 import android.content.Context
+import com.padkeyext.AppContainer
 import com.padkeyext.core.AssetBinaryBufferSource
 import com.padkeyext.data.db.SymbolUsageEntity
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.ChineseKeyLayout
 import com.padkeyext.data.prefs.PadKeySettings
 import com.padkeyext.data.symbol.CustomLexiconStore
+import com.padkeyext.data.symbol.RadicalDictIndex
 import com.padkeyext.data.symbol.SymbolAssetsIndex
 import com.padkeyext.data.symbol.SymbolRepository
 import kotlinx.coroutines.Dispatchers
@@ -47,7 +49,7 @@ fun PinyinDisplayFormatter.formatComposingDisplay(
 ): ComposingDisplayInfo = formatComposingDisplay(
     rawInput = rawInput,
     enablePinyinTypoCorrection = settings.enablePinyinTypoCorrection,
-    activeHooks = AppPinyinDisplayHooks
+    activeHooks = AppContainer.current.pinyinDisplayHooks
 )
 
 fun PinyinDisplayFormatter.expandFuzzyAbbrs(
@@ -64,19 +66,23 @@ fun PinyinDisplayFormatter.matchMixedSyllables(
 
 fun ChinesePersonNameFilter.matchCustomPersonNames(
     cleanInput: String,
-    customEntries: List<String>
+    customEntries: List<String>,
+    dictIndex: PinyinDictIndex = AppContainer.current.pinyinDictIndex
 ): List<String> = matchCustomPersonNames(cleanInput, customEntries) { ch ->
-    PinyinDictIndex.lookupPinyinsForChar(ch)
+    dictIndex.lookupPinyinsForChar(ch)
 }
 
-suspend fun PinyinCollocationLm.ensureLoaded(context: Context) {
+suspend fun PinyinCollocationLm.ensureLoaded(
+    context: Context,
+    externalGramManager: ExternalGramManager = AppContainer.current.externalGramManager
+) {
     if (!isBuiltInLoaded()) {
         withContext(Dispatchers.IO) {
             loadBuiltInFromSource(AssetBinaryBufferSource(context, PinyinCollocationLm.ASSET_NAME))
         }
     }
     withContext(Dispatchers.IO) {
-        ExternalGramManager.init(context)
+        externalGramManager.init(context)
     }
 }
 
@@ -89,7 +95,8 @@ fun PinyinLatticeDecoder.composeLatticeSentences(
     allowPhraseCalibration: Boolean = true,
     contextWord: String = "",
     customPersonNameSet: Set<String> = emptySet(),
-    secondaryContextWord: String = ""
+    secondaryContextWord: String = "",
+    backend: LatticeLexiconBackend = defaultBackend
 ): List<Pair<String, Double>> = composeLatticeSentencesDetailed(
     rawInput = rawInput,
     options = DecoderOptions.from(settings),
@@ -100,7 +107,7 @@ fun PinyinLatticeDecoder.composeLatticeSentences(
     contextWord = contextWord,
     customPersonNameSet = customPersonNameSet,
     secondaryContextWord = secondaryContextWord,
-    backend = AppLatticeLexiconBackend
+    backend = backend
 ).map { it.text to it.score }
 
 fun PinyinLatticeDecoder.composeLatticeSentencesDetailed(
@@ -112,7 +119,8 @@ fun PinyinLatticeDecoder.composeLatticeSentencesDetailed(
     allowPhraseCalibration: Boolean = true,
     contextWord: String = "",
     customPersonNameSet: Set<String> = emptySet(),
-    secondaryContextWord: String = ""
+    secondaryContextWord: String = "",
+    backend: LatticeLexiconBackend = defaultBackend
 ): List<PinyinLatticeDecoder.LatticeSentence> = composeLatticeSentencesDetailed(
     rawInput = rawInput,
     options = DecoderOptions.from(settings),
@@ -123,48 +131,80 @@ fun PinyinLatticeDecoder.composeLatticeSentencesDetailed(
     contextWord = contextWord,
     customPersonNameSet = customPersonNameSet,
     secondaryContextWord = secondaryContextWord,
-    backend = AppLatticeLexiconBackend
+    backend = backend
 )
 
 /**
- * `:app` implementation of [PinyinDisplayHooks], auto-discovered by `:core-engine` via
- * `ServiceLoader` (and explicitly wired in `PadKeyExtApp.onCreate`).
+ * `:app` implementation of [PinyinDisplayHooks], wired by [AppContainer] and also supporting
+ * zero-arg `ServiceLoader` SPI discovery for `:core-engine` standalone tests.
  */
-class AppPinyinDisplayHooks : PinyinDisplayHooks {
+class AppPinyinDisplayHooks(
+    private val dictIndexProvider: () -> PinyinDictIndex,
+    private val appPrefsProvider: () -> AppPrefs,
+    private val radicalDictIndexProvider: () -> RadicalDictIndex
+) : PinyinDisplayHooks {
+    constructor() : this(
+        dictIndexProvider = { AppContainer.current.pinyinDictIndex },
+        appPrefsProvider = { AppContainer.current.appPrefs },
+        radicalDictIndexProvider = { AppContainer.current.radicalDictIndex }
+    )
+
+    constructor(
+        dictIndex: PinyinDictIndex,
+        appPrefs: AppPrefs,
+        radicalDictIndex: RadicalDictIndex
+    ) : this(
+        dictIndexProvider = { dictIndex },
+        appPrefsProvider = { appPrefs },
+        radicalDictIndexProvider = { radicalDictIndex }
+    )
+
     override fun formatRadicalComposingDisplay(rawInput: String): ComposingDisplayInfo =
-        PinyinExtraRecall.formatRadicalComposingDisplay(rawInput)
+        PinyinExtraRecall.formatRadicalComposingDisplay(rawInput, radicalDictIndexProvider())
 
     override fun hasFullDictMatch(code: String): Boolean =
-        PinyinDictIndex.lookupFull(code).isNotEmpty()
+        dictIndexProvider().lookupFull(code).isNotEmpty()
 
     override fun defaultTypoCorrectionEnabled(): Boolean =
-        AppPrefs.settings.value.enablePinyinTypoCorrection
-
-    companion object : PinyinDisplayHooks {
-        private val instance = AppPinyinDisplayHooks()
-        override fun formatRadicalComposingDisplay(rawInput: String): ComposingDisplayInfo =
-            instance.formatRadicalComposingDisplay(rawInput)
-        override fun hasFullDictMatch(code: String): Boolean = instance.hasFullDictMatch(code)
-        override fun defaultTypoCorrectionEnabled(): Boolean = instance.defaultTypoCorrectionEnabled()
-    }
+        appPrefsProvider().settings.value.enablePinyinTypoCorrection
 }
 
 /**
  * `:app` implementation of [VModeDataProvider], bridging [VModeEngine] in `:core-engine` to
  * [CustomLexiconStore], [SymbolAssetsIndex], and [SymbolRepository].
  */
-class AppVModeDataProvider : VModeDataProvider {
+class AppVModeDataProvider(
+    private val customLexiconStoreProvider: () -> CustomLexiconStore,
+    private val symbolAssetsIndexProvider: () -> SymbolAssetsIndex,
+    private val symbolRepositoryProvider: () -> SymbolRepository
+) : VModeDataProvider {
+    constructor() : this(
+        customLexiconStoreProvider = { AppContainer.current.customLexiconStore },
+        symbolAssetsIndexProvider = { AppContainer.current.symbolAssetsIndex },
+        symbolRepositoryProvider = { AppContainer.current.symbolRepository }
+    )
+
+    constructor(
+        customLexiconStore: CustomLexiconStore,
+        symbolAssetsIndex: SymbolAssetsIndex,
+        symbolRepository: SymbolRepository
+    ) : this(
+        customLexiconStoreProvider = { customLexiconStore },
+        symbolAssetsIndexProvider = { symbolAssetsIndex },
+        symbolRepositoryProvider = { symbolRepository }
+    )
+
     @Suppress("UNCHECKED_CAST")
     private fun toUsageMap(raw: Map<String, Any>): Map<String, SymbolUsageEntity> =
         if (raw.isEmpty()) emptyMap() else raw as Map<String, SymbolUsageEntity>
 
     override fun searchCustomVByPrefix(sub: String, limit: Int): List<VModeCustomHit> =
-        CustomLexiconStore.searchCustomVByPrefix(sub, limit).map {
+        customLexiconStoreProvider().searchCustomVByPrefix(sub, limit).map {
             VModeCustomHit(it.groupTitle, it.groupPrefix, it.item)
         }
 
     override fun searchAllCustomVItems(query: String, limit: Int): List<VModeCustomHit> =
-        CustomLexiconStore.searchAllCustomVItems(query, limit).map {
+        customLexiconStoreProvider().searchAllCustomVItems(query, limit).map {
             VModeCustomHit(it.groupTitle, it.groupPrefix, it.item)
         }
 
@@ -175,7 +215,7 @@ class AppVModeDataProvider : VModeDataProvider {
         limit: Int,
         compactLayout: ChineseKeyLayout
     ): List<VModeSymbolItem> =
-        SymbolAssetsIndex.searchKaomoji(query, toUsageMap(usageMap), nowMs, limit, compactLayout)
+        symbolAssetsIndexProvider().searchKaomoji(query, toUsageMap(usageMap), nowMs, limit, compactLayout)
             .map { VModeSymbolItem(it.symbol, it.name) }
 
     override fun searchEmoji(
@@ -185,7 +225,7 @@ class AppVModeDataProvider : VModeDataProvider {
         limit: Int,
         compactLayout: ChineseKeyLayout
     ): List<VModeSymbolItem> =
-        SymbolAssetsIndex.searchEmoji(query, toUsageMap(usageMap), nowMs, limit, compactLayout)
+        symbolAssetsIndexProvider().searchEmoji(query, toUsageMap(usageMap), nowMs, limit, compactLayout)
             .map { VModeSymbolItem(it.symbol, it.name) }
 
     override fun searchCuratedSymbols(
@@ -194,32 +234,44 @@ class AppVModeDataProvider : VModeDataProvider {
         nowMs: Long,
         limit: Int
     ): List<VModeSymbolItem> =
-        SymbolRepository.searchCuratedSymbols(query, toUsageMap(usageMap), nowMs, limit)
+        symbolRepositoryProvider().searchCuratedSymbols(query, toUsageMap(usageMap), nowMs, limit)
             .map { VModeSymbolItem(it.symbol, it.name) }
-
-    companion object : VModeDataProvider {
-        private val instance = AppVModeDataProvider()
-        override fun searchCustomVByPrefix(sub: String, limit: Int) = instance.searchCustomVByPrefix(sub, limit)
-        override fun searchAllCustomVItems(query: String, limit: Int) = instance.searchAllCustomVItems(query, limit)
-        override fun searchKaomoji(query: String, usageMap: Map<String, Any>, nowMs: Long, limit: Int, compactLayout: ChineseKeyLayout) =
-            instance.searchKaomoji(query, usageMap, nowMs, limit, compactLayout)
-        override fun searchEmoji(query: String, usageMap: Map<String, Any>, nowMs: Long, limit: Int, compactLayout: ChineseKeyLayout) =
-            instance.searchEmoji(query, usageMap, nowMs, limit, compactLayout)
-        override fun searchCuratedSymbols(query: String, usageMap: Map<String, Any>, nowMs: Long, limit: Int) =
-            instance.searchCuratedSymbols(query, usageMap, nowMs, limit)
-    }
 }
 
 /**
  * Zero-allocation `:app` backend bridging [PinyinLatticeDecoder] in `:core-engine` to
  * [PinyinDictIndex], [PinyinBigramIndex], [ExtensionDictManager], and [PinyinEngine].
  */
-class AppLatticeLexiconBackend : LatticeLexiconBackend {
-    override fun isBigramLoaded(): Boolean = PinyinBigramIndex.isLoaded()
-    override fun resolveWordId(word: String): Int = PinyinBigramIndex.resolveWordId(word)
-    override fun resolveLastCharId(word: String): Int = PinyinBigramIndex.resolveLastCharId(word)
+class AppLatticeLexiconBackend(
+    private val dictIndexProvider: () -> PinyinDictIndex,
+    private val bigramIndexProvider: () -> PinyinBigramIndex,
+    private val extensionDictManagerProvider: () -> ExtensionDictManager,
+    private val pinyinEngineProvider: () -> PinyinEngine
+) : LatticeLexiconBackend {
+    constructor() : this(
+        dictIndexProvider = { AppContainer.current.pinyinDictIndex },
+        bigramIndexProvider = { AppContainer.current.pinyinBigramIndex },
+        extensionDictManagerProvider = { AppContainer.current.extensionDictManager },
+        pinyinEngineProvider = { AppContainer.current.pinyinEngine }
+    )
+
+    constructor(
+        dictIndex: PinyinDictIndex,
+        bigramIndex: PinyinBigramIndex,
+        extensionDictManager: ExtensionDictManager,
+        pinyinEngineProvider: () -> PinyinEngine
+    ) : this(
+        dictIndexProvider = { dictIndex },
+        bigramIndexProvider = { bigramIndex },
+        extensionDictManagerProvider = { extensionDictManager },
+        pinyinEngineProvider = pinyinEngineProvider
+    )
+
+    override fun isBigramLoaded(): Boolean = bigramIndexProvider().isLoaded()
+    override fun resolveWordId(word: String): Int = bigramIndexProvider().resolveWordId(word)
+    override fun resolveLastCharId(word: String): Int = bigramIndexProvider().resolveLastCharId(word)
     override fun contextualBigramBonus(contextWord: String, secondaryContextWord: String, word: String): Double =
-        PinyinBigramIndex.contextualBigramBonus(contextWord, secondaryContextWord, word)
+        bigramIndexProvider().contextualBigramBonus(contextWord, secondaryContextWord, word)
 
     override fun bigramBonusFast(
         prevWord: String,
@@ -227,7 +279,7 @@ class AppLatticeLexiconBackend : LatticeLexiconBackend {
         prevLastCharId: Int,
         word: String,
         wordId: Int
-    ): Double = PinyinBigramIndex.bigramBonusFast(prevWord, prevWordId, prevLastCharId, word, wordId)
+    ): Double = bigramIndexProvider().bigramBonusFast(prevWord, prevWordId, prevLastCharId, word, wordId)
 
     override fun forEachUserWord(
         code: String,
@@ -236,11 +288,12 @@ class AppLatticeLexiconBackend : LatticeLexiconBackend {
         minWordLen: Int,
         visitor: (word: String, score: Double) -> Unit
     ) {
-        val userWords = PinyinEngine.lookupUserWords(code)
+        val engine = pinyinEngineProvider()
+        val userWords = engine.lookupUserWords(code)
         for (ui in userWords.indices) {
             val uw = userWords[ui]
             if (uw.word.length >= minWordLen) {
-                visitor(uw.word, PinyinEngine.userChunkScore(uw, now, extraPenalty))
+                visitor(uw.word, engine.userChunkScore(uw, now, extraPenalty))
             }
         }
     }
@@ -250,7 +303,7 @@ class AppLatticeLexiconBackend : LatticeLexiconBackend {
         limit: Int,
         visitor: (word: String, weight: Int) -> Unit
     ) {
-        val extWords = ExtensionDictManager.lookup(code)
+        val extWords = extensionDictManagerProvider().lookup(code)
         val extLimit = minOf(limit, extWords.size)
         for (ei in 0 until extLimit) {
             val pair = extWords[ei]
@@ -266,14 +319,14 @@ class AppLatticeLexiconBackend : LatticeLexiconBackend {
         syllableLen: Int,
         visitor: (word: String, weight: Int) -> Boolean
     ) {
-        PinyinDictIndex.forEachFullWord(code, syllableLen, visitor)
+        dictIndexProvider().forEachFullWord(code, syllableLen, visitor)
     }
 
     override fun forEachAbbrWord(
         abbr: String,
         visitor: (word: String, weight: Int, pyField: String) -> Boolean
     ) {
-        val matches = PinyinDictIndex.lookupAbbr(abbr)
+        val matches = dictIndexProvider().lookupAbbr(abbr)
         for (mi in matches.indices) {
             val dw = matches[mi]
             if (!visitor(dw.word, dw.weight, dw.pyField)) break
@@ -285,7 +338,7 @@ class AppLatticeLexiconBackend : LatticeLexiconBackend {
         limit: Int,
         visitor: (word: String, weight: Int) -> Unit
     ) {
-        val chars = PinyinDictIndex.lookupInitialSingleChars(initial, limit = limit)
+        val chars = dictIndexProvider().lookupInitialSingleChars(initial, limit = limit)
         for (ci in chars.indices) {
             val dw = chars[ci]
             visitor(dw.word, dw.weight)
@@ -297,7 +350,7 @@ class AppLatticeLexiconBackend : LatticeLexiconBackend {
         limit: Int,
         visitor: (word: String, weight: Int, syllableCount: Int) -> Boolean
     ) {
-        val list = PinyinDictIndex.lookupPrefix(prefix, limit = limit)
+        val list = dictIndexProvider().lookupPrefix(prefix, limit = limit)
         for (pi in list.indices) {
             val dw = list[pi]
             if (!visitor(dw.word, dw.weight, dw.syllableCount)) break
@@ -308,31 +361,5 @@ class AppLatticeLexiconBackend : LatticeLexiconBackend {
         weight: Int,
         extraPenalty: Double,
         exactMultiSyllableBonus: Boolean
-    ): Double = PinyinEngine.dictChunkScore(weight, extraPenalty, exactMultiSyllableBonus)
-
-    companion object : LatticeLexiconBackend {
-        private val instance = AppLatticeLexiconBackend()
-        override fun isBigramLoaded() = instance.isBigramLoaded()
-        override fun resolveWordId(word: String) = instance.resolveWordId(word)
-        override fun resolveLastCharId(word: String) = instance.resolveLastCharId(word)
-        override fun contextualBigramBonus(contextWord: String, secondaryContextWord: String, word: String) =
-            instance.contextualBigramBonus(contextWord, secondaryContextWord, word)
-        override fun bigramBonusFast(prevWord: String, prevWordId: Int, prevLastCharId: Int, word: String, wordId: Int) =
-            instance.bigramBonusFast(prevWord, prevWordId, prevLastCharId, word, wordId)
-        override fun forEachUserWord(code: String, now: Long, extraPenalty: Double, minWordLen: Int, visitor: (String, Double) -> Unit) =
-            instance.forEachUserWord(code, now, extraPenalty, minWordLen, visitor)
-        override fun forEachExtWord(code: String, limit: Int, visitor: (String, Int) -> Unit) =
-            instance.forEachExtWord(code, limit, visitor)
-        override fun normalizedExtWeight(word: String, rawWeight: Int) = instance.normalizedExtWeight(word, rawWeight)
-        override fun forEachFullWord(code: String, syllableLen: Int, visitor: (String, Int) -> Boolean) =
-            instance.forEachFullWord(code, syllableLen, visitor)
-        override fun forEachAbbrWord(abbr: String, visitor: (String, Int, String) -> Boolean) =
-            instance.forEachAbbrWord(abbr, visitor)
-        override fun forEachInitialSingleChar(initial: Char, limit: Int, visitor: (String, Int) -> Unit) =
-            instance.forEachInitialSingleChar(initial, limit, visitor)
-        override fun forEachPrefixWord(prefix: String, limit: Int, visitor: (String, Int, Int) -> Boolean) =
-            instance.forEachPrefixWord(prefix, limit, visitor)
-        override fun dictChunkScore(weight: Int, extraPenalty: Double, exactMultiSyllableBonus: Boolean) =
-            instance.dictChunkScore(weight, extraPenalty, exactMultiSyllableBonus)
-    }
+    ): Double = pinyinEngineProvider().dictChunkScore(weight, extraPenalty, exactMultiSyllableBonus)
 }

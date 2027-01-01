@@ -225,7 +225,8 @@ fun SettingsPinyinAndCandidateSection(
                     checked = settings.enableMixedCnEnInput,
                     onCheckedChange = { AppPrefs.setEnableMixedCnEnInput(it) }
                 )
-                val cloudStatus by CloudPinyinClient.status.collectAsState()
+                val cloudClient = remember { com.padkeyext.AppContainer.current.cloudPinyinClient }
+    val cloudStatus by cloudClient.status.collectAsState()
                 var probingCloud by remember { mutableStateOf(false) }
                 SettingSwitchRow(
                     title = "云拼音补全",
@@ -233,7 +234,7 @@ fun SettingsPinyinAndCandidateSection(
                     checked = settings.enableCloudPinyin,
                     onCheckedChange = {
                         AppPrefs.setEnableCloudPinyin(it)
-                        if (!it) CloudPinyinClient.resetStatus()
+                        if (!it) cloudClient.resetStatus()
                     }
                 )
                 AnimatedVisibility(visible = settings.enableCloudPinyin) {
@@ -270,7 +271,7 @@ fun SettingsPinyinAndCandidateSection(
                                     onClick = {
                                         if (settings.cloudPinyinProvider != provider) {
                                             AppPrefs.setCloudPinyinProvider(provider)
-                                            CloudPinyinClient.resetStatus(clearCaches = true)
+                                            cloudClient.resetStatus(clearCaches = true)
                                         }
                                     },
                                     label = { Text(provider.label) }
@@ -306,7 +307,7 @@ fun SettingsPinyinAndCandidateSection(
                                     onClick = {
                                         probingCloud = true
                                         scope.launch {
-                                            CloudPinyinClient.probeConnectivity(settings.cloudPinyinProvider)
+                                            cloudClient.probeConnectivity(settings.cloudPinyinProvider)
                                             probingCloud = false
                                         }
                                     }
@@ -609,7 +610,7 @@ fun SettingsPinyinAndCandidateSection(
                 TextButton(onClick = {
                     showClearLearnedDialog = false
                     scope.launch {
-                        PinyinEngine.clearAllLearnedDataAsync(scope, database)
+                        com.padkeyext.AppContainer.current.pinyinEngine.clearAllLearnedDataAsync(scope, database)
                     }
                     Toast.makeText(context, "已清空自动学习记录（自定义短语已保留）", Toast.LENGTH_SHORT).show()
                 }) {

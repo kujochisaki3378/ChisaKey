@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import com.padkeyext.core.Clock
 import com.padkeyext.data.pinyin.ClipboardTransientLexicon
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.PadKeySettings
@@ -22,27 +23,11 @@ import kotlinx.coroutines.sync.withLock
  * `buildFilteredClipItems` so IME clipboard capture and overlay display keep identical
  * ordering, filtering, and trim semantics.
  */
-object ClipboardRepository {
-
-    private const val TAG = "ClipboardRepository"
-
-    /** Legacy (pre-Android-13) private extras key still used by a few apps. */
-    private const val LEGACY_SENSITIVE_EXTRA = "android.content.extra.IS_SENSITIVE"
-
-    /** Hard cap of non-pinned history rows; pinned rows never count toward it. */
-    const val MAX_NON_PINNED_CLIPS = 200
-
-    /**
-     * Window within which an exact-match clip callback after [recordInternalWrite] is treated as
-     * an internal loopback echo. Different text is never swallowed even within this window.
-     */
-    const val INTERNAL_WRITE_ECHO_WINDOW_MS = 1_500L
-
-    /**
-     * Short-term dedupe window to prevent duplicate concurrent Room writes for the exact same
-     * clipboard text (e.g. when repeated system callbacks or startup sync observe the same copy).
-     */
-    const val DUPLICATE_SAVE_WINDOW_MS = 1_000L
+class ClipboardRepository(
+    private val transientLexicon: ClipboardTransientLexicon = com.padkeyext.AppContainer.current.clipboardTransientLexicon,
+    private val settingsProvider: () -> PadKeySettings = { AppPrefs.settings.value },
+    private val clock: Clock = Clock.SYSTEM
+) {
 
     private data class ClipSignature(
         val textHash: Int,
@@ -66,7 +51,7 @@ object ClipboardRepository {
      */
     fun recordInternalWrite(
         text: String,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = clock.nowMs()
     ) {
         if (text.isBlank()) return
         synchronized(stateLock) {
@@ -93,7 +78,7 @@ object ClipboardRepository {
      */
     fun shouldSkipInternalWriteEcho(
         text: String,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = clock.nowMs()
     ): Boolean {
         if (text.isBlank()) return false
         synchronized(stateLock) {
@@ -110,7 +95,7 @@ object ClipboardRepository {
     /** Invalidates short-term save dedupe when a clip is deleted so immediate re-copy works. */
     fun invalidateRecentSavedText(text: String) {
         if (text.isBlank()) return
-        ClipboardTransientLexicon.removeSource(text)
+        transientLexicon.removeSource(text)
         synchronized(stateLock) {
             if (lastSavedClip?.matches(text) == true) {
                 lastSavedClip = null
@@ -120,7 +105,7 @@ object ClipboardRepository {
 
     fun invalidateRecentSavedTexts(texts: Collection<String>) {
         if (texts.isEmpty()) return
-        ClipboardTransientLexicon.removeSources(texts)
+        transientLexicon.removeSources(texts)
         synchronized(stateLock) {
             val current = lastSavedClip ?: return
             if (texts.any { current.matches(it) }) {
@@ -129,12 +114,12 @@ object ClipboardRepository {
         }
     }
 
-    internal fun resetTransientStateForTest() {
+    fun clearTransientState() {
         synchronized(stateLock) {
             lastInternalWrite = null
             lastSavedClip = null
         }
-        ClipboardTransientLexicon.clear()
+        transientLexicon.clear()
     }
 
     private fun isRecentDuplicateSave(text: String, nowMs: Long): Boolean {
@@ -172,7 +157,7 @@ object ClipboardRepository {
         context: Context,
         clipboardManager: ClipboardManager,
         foregroundPackage: String?,
-        settings: PadKeySettings = AppPrefs.settings.value
+        settings: PadKeySettings = settingsProvider()
     ): String? {
         if (foregroundPackage != null && foregroundPackage in settings.ignoredPackages) {
             Log.d(TAG, "Skipped clipboard from ignored package: $foregroundPackage")
@@ -209,7 +194,7 @@ object ClipboardRepository {
     suspend fun saveClipboardText(
         clipDao: ClipDao,
         text: String,
-        now: Long = System.currentTimeMillis()
+        now: Long = clock.nowMs()
     ): Boolean {
         if (text.isBlank()) return false
         if (shouldSkipInternalWriteEcho(text, now)) return false
@@ -245,8 +230,8 @@ object ClipboardRepository {
                     lastInternalWrite = null
                 }
             }
-            if (AppPrefs.settings.value.enableClipboardTransientLexicon) {
-                ClipboardTransientLexicon.ingestClipboardText(text, now)
+            if (settingsProvider().enableClipboardTransientLexicon) {
+                transientLexicon.ingestClipboardText(text, now)
             }
             true
         }
@@ -261,35 +246,67 @@ object ClipboardRepository {
         query: String,
         tabIndex: Int,
         pasteQueueOrderById: Map<Long, Int>,
-        now: Long = System.currentTimeMillis()
-    ): List<ClipPreviewItem> {
-        val trimmed = query.trim()
-        val base = if (tabIndex == 1) cachedClips.filter { it.isPinned } else cachedClips
+        now: Long = clock.nowMs()
+    ): List<ClipPreviewItem> = Companion.buildFilteredClipItems(
+        cachedClips, query, tabIndex, pasteQueueOrderById, now
+    )
 
-        val matched = if (trimmed.isEmpty()) {
-            base.sortedWith(
-                compareByDescending<ClipEntity> { it.isPinned }
-                    .thenByDescending { it.updatedAt }
-            )
-        } else {
-            base.filter { it.text.contains(trimmed, ignoreCase = true) }
-                .sortedWith(
+    companion object {
+        private const val TAG = "ClipboardRepository"
+
+        /** Legacy (pre-Android-13) private extras key still used by a few apps. */
+        private const val LEGACY_SENSITIVE_EXTRA = "android.content.extra.IS_SENSITIVE"
+
+        /** Hard cap of non-pinned history rows; pinned rows never count toward it. */
+        const val MAX_NON_PINNED_CLIPS = 200
+
+        /**
+         * Window within which an exact-match clip callback after [recordInternalWrite] is treated as
+         * an internal loopback echo. Different text is never swallowed even within this window.
+         */
+        const val INTERNAL_WRITE_ECHO_WINDOW_MS = 1_500L
+
+        /**
+         * Short-term dedupe window to prevent duplicate concurrent Room writes for the exact same
+         * clipboard text (e.g. when repeated system callbacks or startup sync observe the same copy).
+         */
+        const val DUPLICATE_SAVE_WINDOW_MS = 1_000L
+
+        fun buildFilteredClipItems(
+            cachedClips: List<ClipEntity>,
+            query: String,
+            tabIndex: Int,
+            pasteQueueOrderById: Map<Long, Int>,
+            now: Long = System.currentTimeMillis()
+        ): List<ClipPreviewItem> {
+            val trimmed = query.trim()
+            val base = if (tabIndex == 1) cachedClips.filter { it.isPinned } else cachedClips
+
+            val matched = if (trimmed.isEmpty()) {
+                base.sortedWith(
                     compareByDescending<ClipEntity> { it.isPinned }
-                        .thenByDescending { it.text.startsWith(trimmed, ignoreCase = true) }
-                        .thenByDescending { SymbolRepository.frecencyScore(it.useCount, it.lastUsedAt, now) }
                         .thenByDescending { it.updatedAt }
                 )
-        }
+            } else {
+                base.filter { it.text.contains(trimmed, ignoreCase = true) }
+                    .sortedWith(
+                        compareByDescending<ClipEntity> { it.isPinned }
+                            .thenByDescending { it.text.startsWith(trimmed, ignoreCase = true) }
+                            .thenByDescending { SymbolRepository.frecencyScore(it.useCount, it.lastUsedAt, now) }
+                            .thenByDescending { it.updatedAt }
+                    )
+            }
 
-        return matched.map { entity ->
-            ClipPreviewItem(
-                id = entity.id,
-                text = entity.text,
-                isPinned = entity.isPinned,
-                useCount = entity.useCount,
-                queueOrder = pasteQueueOrderById[entity.id] ?: 0,
-                timestampLabel = formatRelativeTime(entity.updatedAt, now)
-            )
+            return matched.map { entity ->
+                ClipPreviewItem(
+                    id = entity.id,
+                    text = entity.text,
+                    isPinned = entity.isPinned,
+                    useCount = entity.useCount,
+                    queueOrder = pasteQueueOrderById[entity.id] ?: 0,
+                    timestampLabel = formatRelativeTime(entity.updatedAt, now)
+                )
+            }
         }
     }
 }

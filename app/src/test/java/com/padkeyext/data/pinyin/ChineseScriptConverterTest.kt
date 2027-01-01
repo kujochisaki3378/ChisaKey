@@ -1,5 +1,6 @@
 package com.padkeyext.data.pinyin
 
+import com.padkeyext.AppContainer
 import com.padkeyext.data.db.SymbolUsageEntity
 import com.padkeyext.data.prefs.ChineseKeyLayout
 import com.padkeyext.data.prefs.InputLanguage
@@ -25,15 +26,22 @@ class ChineseScriptConverterTest {
             File("app/src/main/assets/$name")
         ).first { it.isFile }
 
+        private val container = AppContainer.createIsolated()
+
         @JvmStatic
         @BeforeClass
         fun loadAssets() {
-            findAsset("s2t_dict.bin").inputStream().use { ChineseScriptConverter.loadFromStreamForTest(it) }
-            PinyinDictIndex.loadFromFileForTest(findAsset("pinyin_dict.bin"))
-            PinyinBigramIndex.loadFromFileForTest(findAsset("pinyin_bigram.bin"))
-            PinyinCollocationLm.loadFromFileForTest(findAsset("pinyin_lm.bin"))
+            AppContainer.install(container)
+            findAsset("s2t_dict.bin").inputStream().use { container.chineseScriptConverter.loadFromStream(it) }
+            container.pinyinDictIndex.loadFromFile(findAsset("pinyin_dict.bin"))
+            container.pinyinBigramIndex.loadFromFile(findAsset("pinyin_bigram.bin"))
+            container.collocationLm.loadBuiltInFromFile(findAsset("pinyin_lm.bin"))
         }
     }
+
+    private val converter get() = container.chineseScriptConverter
+    private val pinyinEngine get() = container.pinyinEngine
+    private val t9Engine get() = container.t9PinyinEngine
 
     @Test
     fun convertPhraseDisambiguatesOneToManyPhrases() {
@@ -55,24 +63,24 @@ class ChineseScriptConverterTest {
             "后台" to "後臺"
         )
         for ((src, expected) in cases) {
-            assertEquals("Unexpected S2T phrase conversion for $src", expected, ChineseScriptConverter.convertPhrase(src))
+            assertEquals("Unexpected S2T phrase conversion for $src", expected, converter.convertPhrase(src))
         }
         assertEquals(
             "前面的皇后喜歡吃拉麵和麵包",
-            ChineseScriptConverter.convertPhrase("前面的皇后喜欢吃拉面和面包")
+            converter.convertPhrase("前面的皇后喜欢吃拉面和面包")
         )
     }
 
     @Test
     fun expandSingleCharVariantsReturnsExpectedTraditionalVariants() {
-        assertEquals(listOf("面", "麵"), ChineseScriptConverter.expandSingleCharVariants("面"))
-        assertEquals(listOf("發", "髮"), ChineseScriptConverter.expandSingleCharVariants("发"))
-        assertEquals(listOf("後", "后"), ChineseScriptConverter.expandSingleCharVariants("后"))
-        assertEquals(listOf("臺", "台", "檯", "颱"), ChineseScriptConverter.expandSingleCharVariants("台"))
-        assertEquals(listOf("幹", "乾", "干"), ChineseScriptConverter.expandSingleCharVariants("干").take(3))
-        assertEquals(listOf("裡", "里"), ChineseScriptConverter.expandSingleCharVariants("里").take(2))
-        assertEquals(listOf("國"), ChineseScriptConverter.expandSingleCharVariants("国"))
-        assertEquals(listOf("H"), ChineseScriptConverter.expandSingleCharVariants("H"))
+        assertEquals(listOf("面", "麵"), converter.expandSingleCharVariants("面"))
+        assertEquals(listOf("發", "髮"), converter.expandSingleCharVariants("发"))
+        assertEquals(listOf("後", "后"), converter.expandSingleCharVariants("后"))
+        assertEquals(listOf("臺", "台", "檯", "颱"), converter.expandSingleCharVariants("台"))
+        assertEquals(listOf("幹", "乾", "干"), converter.expandSingleCharVariants("干").take(3))
+        assertEquals(listOf("裡", "里"), converter.expandSingleCharVariants("里").take(2))
+        assertEquals(listOf("國"), converter.expandSingleCharVariants("国"))
+        assertEquals(listOf("H"), converter.expandSingleCharVariants("H"))
     }
 
     @Test
@@ -93,9 +101,9 @@ class ChineseScriptConverterTest {
             "😊"
         )
         for (raw in untouched) {
-            assertEquals("Non-Chinese token must not be altered: $raw", raw, ChineseScriptConverter.convertPhrase(raw))
+            assertEquals("Non-Chinese token must not be altered: $raw", raw, converter.convertPhrase(raw))
         }
-        assertEquals("CO₂濃度與H₂SO₄溶液", ChineseScriptConverter.convertPhrase("CO₂浓度与H₂SO₄溶液"))
+        assertEquals("CO₂濃度與H₂SO₄溶液", converter.convertPhrase("CO₂浓度与H₂SO₄溶液"))
     }
 
     @Test
@@ -114,7 +122,7 @@ class ChineseScriptConverterTest {
             "houmian" to "後面"
         )
         for ((py, expectedTrad) in phraseQueries) {
-            val cands = PinyinEngine.queryAll(py, emptyMap(), tradSettings).candidates
+            val cands = pinyinEngine.queryAll(py, emptyMap(), tradSettings).candidates
             assertTrue(
                 "Expected '$expectedTrad' in top candidates for '$py', got ${cands.take(6).map { it.text }}",
                 cands.take(6).any { it.text == expectedTrad && it.commitText == expectedTrad }
@@ -122,7 +130,7 @@ class ChineseScriptConverterTest {
         }
 
         // Single-char `mian` recalls BOTH `面` and `麵` without duplicates
-        val mianCands = PinyinEngine.queryAll("mian", emptyMap(), tradSettings).candidates
+        val mianCands = pinyinEngine.queryAll("mian", emptyMap(), tradSettings).candidates
         val mianTexts = mianCands.map { it.commitText }
         assertTrue("Expected 面 for mian: ${mianTexts.take(10)}", "面" in mianTexts)
         assertTrue("Expected 麵 for mian: ${mianTexts.take(10)}", "麵" in mianTexts)
@@ -131,7 +139,7 @@ class ChineseScriptConverterTest {
         assertEquals("面", mianTraditional.canonicalWord)
 
         // Single-char `fa` recalls BOTH `發` and `髮` without duplicates
-        val faCands = PinyinEngine.queryAll("fa", emptyMap(), tradSettings).candidates
+        val faCands = pinyinEngine.queryAll("fa", emptyMap(), tradSettings).candidates
         val faTexts = faCands.map { it.commitText }
         assertTrue("Expected 發 for fa: ${faTexts.take(10)}", "發" in faTexts)
         assertTrue("Expected 髮 for fa: ${faTexts.take(10)}", "髮" in faTexts)
@@ -139,7 +147,7 @@ class ChineseScriptConverterTest {
         assertEquals("发", faCands.first { it.commitText == "髮" }.canonicalWord)
 
         // Chemical formulas remain untouched while Chinese compound names convert cleanly
-        val chemPinyinCands = PinyinEngine.queryAll("guoyanghuaqing", emptyMap(), tradSettings).candidates
+        val chemPinyinCands = pinyinEngine.queryAll("guoyanghuaqing", emptyMap(), tradSettings).candidates
         assertTrue(
             "Expected H₂O₂ untouched in guoyanghuaqing candidates: ${chemPinyinCands.take(5).map { it.text }}",
             chemPinyinCands.any { it.text == "H₂O₂" && it.commitText == "H₂O₂" }
@@ -149,14 +157,14 @@ class ChineseScriptConverterTest {
             chemPinyinCands.any { it.text == "過氧化氫" && it.canonicalWord == "过氧化氢" }
         )
 
-        val vcCands = PinyinEngine.queryAll("vch2so4", emptyMap(), tradSettings).candidates
+        val vcCands = pinyinEngine.queryAll("vch2so4", emptyMap(), tradSettings).candidates
         assertTrue(
             "Expected H₂SO₄ untouched in vc mode: ${vcCands.map { it.text }}",
             vcCands.any { it.text == "H₂SO₄" && it.commitText == "H₂SO₄" }
         )
 
         // Simplified mode remains unchanged when toggle is off
-        val simpLamian = PinyinEngine.queryAll("lamian", emptyMap(), simpSettings).candidates
+        val simpLamian = pinyinEngine.queryAll("lamian", emptyMap(), simpSettings).candidates
         assertTrue(simpLamian.take(4).any { it.text == "拉面" })
         assertFalse(simpLamian.take(4).any { it.text == "拉麵" })
     }
@@ -170,7 +178,7 @@ class ChineseScriptConverterTest {
         )
 
         // T9 `32` -> `fa` expands to both `發` and `髮`
-        val t9Fa = T9PinyinEngine.queryForLayout("32", ChineseKeyLayout.T9_9, settings = tradSettings)
+        val t9Fa = t9Engine.queryForLayout("32", ChineseKeyLayout.T9_9, settings = tradSettings)
         val t9Texts = t9Fa.candidates.map { it.commitText }
         assertTrue("Expected 發 in T9 32: ${t9Texts.take(15)}", "發" in t9Texts)
         assertTrue("Expected 髮 in T9 32: ${t9Texts.take(15)}", "髮" in t9Texts)
@@ -261,26 +269,26 @@ class ChineseScriptConverterTest {
     @Test
     fun releaseClearsSnapshotAndReloadRestoresConversion() {
         try {
-            assertTrue("Expected converter loaded before release", ChineseScriptConverter.isLoaded)
-            assertEquals("拉麵", ChineseScriptConverter.convertPhrase("拉面"))
+            assertTrue("Expected converter loaded before release", converter.isLoaded)
+            assertEquals("拉麵", converter.convertPhrase("拉面"))
 
-            ChineseScriptConverter.release()
-            assertFalse("Expected isLoaded == false after release()", ChineseScriptConverter.isLoaded)
-            assertEquals("拉面", ChineseScriptConverter.convertPhrase("拉面"))
+            converter.release()
+            assertFalse("Expected isLoaded == false after release()", converter.isLoaded)
+            assertEquals("拉面", converter.convertPhrase("拉面"))
 
             // Idempotent second release
-            ChineseScriptConverter.release()
-            assertFalse(ChineseScriptConverter.isLoaded)
+            converter.release()
+            assertFalse(converter.isLoaded)
 
             // Reloading restores full S2T/T2S functionality
-            findAsset("s2t_dict.bin").inputStream().use { ChineseScriptConverter.loadFromStreamForTest(it) }
-            assertTrue("Expected isLoaded == true after reload", ChineseScriptConverter.isLoaded)
-            assertEquals("拉麵", ChineseScriptConverter.convertPhrase("拉面"))
-            assertEquals(listOf("面", "麵"), ChineseScriptConverter.expandSingleCharVariants("面"))
-            assertEquals('面', ChineseScriptConverter.toSimplifiedChar('麵'))
+            findAsset("s2t_dict.bin").inputStream().use { converter.loadFromStream(it) }
+            assertTrue("Expected isLoaded == true after reload", converter.isLoaded)
+            assertEquals("拉麵", converter.convertPhrase("拉面"))
+            assertEquals(listOf("面", "麵"), converter.expandSingleCharVariants("面"))
+            assertEquals('面', converter.toSimplifiedChar('麵'))
         } finally {
-            if (!ChineseScriptConverter.isLoaded) {
-                findAsset("s2t_dict.bin").inputStream().use { ChineseScriptConverter.loadFromStreamForTest(it) }
+            if (!converter.isLoaded) {
+                findAsset("s2t_dict.bin").inputStream().use { converter.loadFromStream(it) }
             }
         }
     }

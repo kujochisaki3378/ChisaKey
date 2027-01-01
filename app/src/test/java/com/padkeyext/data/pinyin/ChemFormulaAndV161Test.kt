@@ -1,5 +1,6 @@
 package com.padkeyext.data.pinyin
 
+import com.padkeyext.AppContainer
 import com.padkeyext.data.prefs.AppUpdateChecker
 import com.padkeyext.data.prefs.ChineseKeyLayout
 import com.padkeyext.data.symbol.SymbolAssetsIndex
@@ -13,6 +14,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChemFormulaAndV161Test {
+
+    private val container = AppContainer.createIsolated()
+    private val pinyinEngine get() = container.pinyinEngine
+    private val extDict get() = container.extensionDictManager
+    private val symbolAssets get() = container.symbolAssetsIndex
+    private val symbolRepo get() = container.symbolRepository
 
     @Test
     fun `vc neutral compounds hydrates and brackets format accurately`() {
@@ -67,10 +74,10 @@ class ChemFormulaAndV161Test {
     @Test
     fun `vc works under shuangpin for pure-letter formulas and symbol panel normalization`() {
         val xiaohe = com.padkeyext.data.prefs.PadKeySettings(shuangpinScheme = ShuangpinScheme.XIAOHE)
-        assertEquals("NaCl", PinyinEngine.queryAll("vcnacl", emptyMap(), xiaohe).candidates.first().text)
-        assertEquals("NaOH", PinyinEngine.queryAll("vcnaoh", emptyMap(), xiaohe).candidates.first().text)
-        assertEquals("HCl", PinyinEngine.queryAll("vchcl", emptyMap(), xiaohe).candidates.first().text)
-        assertEquals("H₂SO₄", PinyinEngine.queryAll("vch2so4", emptyMap(), xiaohe).candidates.first().text)
+        assertEquals("NaCl", pinyinEngine.queryAll("vcnacl", emptyMap(), xiaohe).candidates.first().text)
+        assertEquals("NaOH", pinyinEngine.queryAll("vcnaoh", emptyMap(), xiaohe).candidates.first().text)
+        assertEquals("HCl", pinyinEngine.queryAll("vchcl", emptyMap(), xiaohe).candidates.first().text)
+        assertEquals("H₂SO₄", pinyinEngine.queryAll("vch2so4", emptyMap(), xiaohe).candidates.first().text)
 
         // Symbol panel & 123 operator normalization keeps `vc` mode uninterrupted
         assertEquals("+", ChemFormulaEngine.normalizeChemInputText("＋"))
@@ -109,7 +116,7 @@ class ChemFormulaAndV161Test {
             '阿' to "a", '司' to "si", '匹' to "pi", '林' to "lin"
         )
         val out = LinkedHashMap<String, Int>()
-        ExtensionDictManager.parseRimeOrWordListInto(sampleRime, out) { ch -> fakeCharPy[ch] }
+        extDict.parseRimeOrWordListInto(sampleRime, out) { ch -> fakeCharPy[ch] }
 
         assertTrue(out.containsKey("aotaoji\t奥陶纪"))
         assertTrue(out.containsKey("liusuantong\t硫酸铜"))
@@ -196,19 +203,19 @@ class ChemFormulaAndV161Test {
         val k18 = T9PinyinEngine.pinyinToLayoutKeys("kaixin", ChineseKeyLayout.COMPACT_18)
         val kT9 = T9PinyinEngine.pinyinToLayoutKeys("kaixin", ChineseKeyLayout.T9_9)
 
-        assertEquals("(｡･ω･｡)", SymbolAssetsIndex.searchEntries(samplePool, k14, emptyMap(), compactLayout = ChineseKeyLayout.COMPACT_14).first().symbol)
-        assertEquals("(｡･ω･｡)", SymbolAssetsIndex.searchEntries(samplePool, k18, emptyMap(), compactLayout = ChineseKeyLayout.COMPACT_18).first().symbol)
-        assertEquals("(｡･ω･｡)", SymbolAssetsIndex.searchEntries(samplePool, kT9, emptyMap(), compactLayout = ChineseKeyLayout.T9_9).first().symbol)
+        assertEquals("(｡･ω･｡)", symbolAssets.searchEntries(samplePool, k14, emptyMap(), compactLayout = ChineseKeyLayout.COMPACT_14).first().symbol)
+        assertEquals("(｡･ω･｡)", symbolAssets.searchEntries(samplePool, k18, emptyMap(), compactLayout = ChineseKeyLayout.COMPACT_18).first().symbol)
+        assertEquals("(｡･ω･｡)", symbolAssets.searchEntries(samplePool, kT9, emptyMap(), compactLayout = ChineseKeyLayout.T9_9).first().symbol)
     }
 
     @Test
     fun `pinned symbols always float to the top of frequent and category tabs`() {
         val pinned = listOf("≈", "λ")
-        val freq = SymbolRepository.search("", SymbolRepository.CAT_FREQUENT, emptyMap(), pinnedSymbols = pinned)
+        val freq = symbolRepo.search("", SymbolRepository.CAT_FREQUENT, emptyMap(), pinnedSymbols = pinned)
         assertEquals("≈", freq[0].symbol)
         assertEquals("λ", freq[1].symbol)
 
-        val greek = SymbolRepository.search("", SymbolRepository.CAT_GREEK, emptyMap(), pinnedSymbols = pinned)
+        val greek = symbolRepo.search("", SymbolRepository.CAT_GREEK, emptyMap(), pinnedSymbols = pinned)
         assertEquals("λ", greek[0].symbol)
     }
 

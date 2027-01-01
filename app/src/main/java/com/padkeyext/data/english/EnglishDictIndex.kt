@@ -30,14 +30,7 @@ data class EnglishWord(
  * verification + atomic rename, then mapped read-only (`FileChannel.map(READ_ONLY)`,
  * `< 1 MB` JVM heap). Falls back gracefully to a compact in-memory array index on I/O failure.
  */
-object EnglishDictIndex {
-
-    private const val TAG = "PadKeyExtEnglish"
-    private const val ASSET_NAME = "english_dict.bin"
-    private const val CACHE_DIR_NAME = "dict_cache"
-    private const val CACHE_FILE_NAME = "english_dict.cken"
-    private const val PREFIX_LRU_MAX_ENTRIES = 64
-    private const val PREFIX_LRU_LIMIT = 24
+class EnglishDictIndex {
 
     private val loadLock = Any()
     private val prefixCacheLock = Any()
@@ -129,10 +122,10 @@ object EnglishDictIndex {
     }
 
     /**
-     * Pure-JVM test loader: compiles the gzip stream into a temp `CKEN v1` file and mmaps it
-     * so unit tests exercise the exact production `CKEN v1` zero-GC lookup path.
+     * Compiles a gzipped word stream into a temp `CKEN v1` file and mmaps it so callers
+     * exercise the exact production zero-GC lookup path (with stream fallback if temp I/O fails).
      */
-    internal fun loadFromStreamForTest(inputStream: InputStream) {
+    fun loadFromStream(inputStream: InputStream) {
         synchronized(loadLock) {
             try {
                 val tmp = Files.createTempFile("chisakey_en_dict_", ".cken").toFile()
@@ -142,13 +135,12 @@ object EnglishDictIndex {
                     ?: throw IOException("Failed to map compiled temp CKEN file: ${tmp.absolutePath}")
                 mountMappedLocked(mapped)
             } catch (_: Exception) {
-                // Fallback if temp dir is unavailable
                 loadFallbackFromStreamLocked(inputStream)
             }
         }
     }
 
-    internal fun loadOrBuildCkenCacheForTest(
+    fun loadOrBuildCkenCache(
         cacheFile: File,
         expectedSourceSha256: ByteArray? = null,
         openGzipStream: () -> InputStream
@@ -156,7 +148,7 @@ object EnglishDictIndex {
         loadOrBuildCkenCacheLocked(cacheFile, expectedSourceSha256, openGzipStream)
     }
 
-    internal fun loadFromMappedForTest(mapped: EnglishDictCkenCodec.MappedEnglishDict) {
+    internal fun loadFromMapped(mapped: EnglishDictCkenCodec.MappedEnglishDict) {
         synchronized(loadLock) {
             mountMappedLocked(mapped)
         }
@@ -350,5 +342,17 @@ object EnglishDictIndex {
             }
             return lo
         }
+    }
+
+    companion object {
+        private const val TAG = "PadKeyExtEnglish"
+        private const val ASSET_NAME = "english_dict.bin"
+        private const val CACHE_DIR_NAME = "dict_cache"
+        private const val CACHE_FILE_NAME = "english_dict.cken"
+        private const val PREFIX_LRU_MAX_ENTRIES = 64
+        private const val PREFIX_LRU_LIMIT = 24
+
+        fun fromStream(inputStream: InputStream): EnglishDictIndex =
+            EnglishDictIndex().apply { loadFromStream(inputStream) }
     }
 }

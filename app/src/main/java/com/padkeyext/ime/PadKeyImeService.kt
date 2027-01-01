@@ -29,25 +29,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import com.padkeyext.data.db.AppDatabase
-import com.padkeyext.data.english.EnglishBigramIndex
-import com.padkeyext.data.english.EnglishDictIndex
 import com.padkeyext.data.english.EnglishEngine
-import com.padkeyext.data.japanese.JapaneseDictIndex
-import com.padkeyext.data.pinyin.ChineseScriptConverter
 import com.padkeyext.data.pinyin.ImeCandidate
-import com.padkeyext.data.pinyin.PinyinBigramIndex
-import com.padkeyext.data.pinyin.PinyinCollocationLm
 import com.padkeyext.data.pinyin.ensureLoaded
-import com.padkeyext.data.pinyin.PinyinDictIndex
-import com.padkeyext.data.pinyin.PinyinEngine
-import com.padkeyext.data.pinyin.PinyinLatticeDecoder
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.CandidatePositionMode
 import com.padkeyext.data.prefs.InputLanguage
 import com.padkeyext.data.prefs.PadKeySettings
-import com.padkeyext.data.symbol.CustomLexiconStore
-import com.padkeyext.data.symbol.RadicalDictIndex
-import com.padkeyext.data.symbol.SymbolAssetsIndex
 import com.padkeyext.data.symbol.SymbolRepository
 import com.padkeyext.model.PanelMode
 import com.padkeyext.overlay.ComposeLifecycleOwner
@@ -143,11 +131,12 @@ class PadKeyImeService : InputMethodService() {
     override fun onCreate() {
         super.onCreate()
         _isImeRunning.value = true
+        val c = com.padkeyext.AppContainer.current
         AppPrefs.init(applicationContext)
-        ChineseScriptConverter.init(applicationContext)
-        CustomLexiconStore.init(applicationContext)
+        c.chineseScriptConverter.init(applicationContext)
+        c.customLexiconStore.init(applicationContext)
         serviceScope.launch(Dispatchers.IO) {
-            com.padkeyext.data.pinyin.ExtensionDictManager.init(applicationContext)
+            c.extensionDictManager.init(applicationContext)
         }
         lifecycleOwner.onCreate()
         lifecycleOwner.onResume()
@@ -189,21 +178,22 @@ class PadKeyImeService : InputMethodService() {
         hwRouter.refreshHardwareKeyboardState()
 
         serviceScope.launch {
+            val c = com.padkeyext.AppContainer.current
             coroutineScope {
-                launch { PinyinDictIndex.ensureLoaded(applicationContext) }
+                launch { c.pinyinDictIndex.ensureLoaded(applicationContext) }
                 launch {
-                    PinyinBigramIndex.ensureLoaded(applicationContext)
+                    c.pinyinBigramIndex.ensureLoaded(applicationContext)
                     try {
-                        PinyinBigramIndex.loadUserBigrams(database.userBigramDao().getRecentBigrams())
+                        c.pinyinBigramIndex.loadUserBigrams(database.userBigramDao().getRecentBigrams())
                     } catch (_: Exception) {
                     }
                 }
-                launch { PinyinCollocationLm.ensureLoaded(applicationContext) }
-                launch { EnglishDictIndex.ensureLoaded(applicationContext) }
-                launch { SymbolAssetsIndex.ensureLoaded(applicationContext) }
-                launch { com.padkeyext.data.symbol.SymbolPackManager.init(applicationContext) }
+                launch { c.pinyinCollocationLm.ensureLoaded(applicationContext, c.externalGramManager) }
+                launch { c.englishDictIndex.ensureLoaded(applicationContext) }
+                launch { c.symbolAssetsIndex.ensureLoaded(applicationContext) }
+                launch { c.symbolPackManager.init(applicationContext) }
                 if (AppPrefs.settings.value.enableTraditionalChinese) {
-                    launch { ChineseScriptConverter.ensureLoaded(applicationContext) }
+                    launch { c.chineseScriptConverter.ensureLoaded(applicationContext) }
                 }
             }
             // JapaneseDictIndex (~280K entries) & RadicalDictIndex (u-mode 132K) load lazily on demand
@@ -213,27 +203,29 @@ class PadKeyImeService : InputMethodService() {
         }
         clipboard.observeAllClips()
         serviceScope.launch {
+            val c = com.padkeyext.AppContainer.current
             database.userWordDao().observeAllWords().collect { words ->
-                PinyinEngine.updateUserWords(words)
-                EnglishEngine.updateUserWords(words)
+                c.pinyinEngine.updateUserWords(words)
+                c.englishEngine.updateUserWords(words)
             }
         }
         serviceScope.launch {
+            val c = com.padkeyext.AppContainer.current
             var lastHwSig: String? = null
             var lastSettings: PadKeySettings? = null
             AppPrefs.settings.collect { s ->
                 val prevSettings = lastSettings
-                if (s.enableTraditionalChinese && !ChineseScriptConverter.isLoaded) {
+                if (s.enableTraditionalChinese && !c.chineseScriptConverter.isLoaded) {
                     serviceScope.launch(Dispatchers.IO) {
-                        ChineseScriptConverter.ensureLoaded(applicationContext)
+                        c.chineseScriptConverter.ensureLoaded(applicationContext)
                     }
                 } else if (prevSettings?.enableTraditionalChinese == true &&
                     !s.enableTraditionalChinese &&
-                    ChineseScriptConverter.isLoaded
+                    c.chineseScriptConverter.isLoaded
                 ) {
                     serviceScope.launch(Dispatchers.IO) {
                         if (!AppPrefs.settings.value.enableTraditionalChinese) {
-                            ChineseScriptConverter.release()
+                            c.chineseScriptConverter.release()
                         }
                     }
                 }
@@ -704,7 +696,7 @@ class PadKeyImeService : InputMethodService() {
             inlineLexicon.syncFloatingImeBar()
         }
         super.onFinishInputView(finishingInput)
-        com.padkeyext.data.sync.CloudSyncManager.triggerAutoSyncIfDue(applicationContext, database)
+        com.padkeyext.AppContainer.current.cloudSyncManager.triggerAutoSyncIfDue(applicationContext, database)
     }
 
     override fun onFinishInput() {
@@ -839,7 +831,7 @@ class PadKeyImeService : InputMethodService() {
         val mode = resolveEnglishAutoCapMode(currentInputEditorInfo, AppPrefs.settings.value)
         val shouldCapsLock = mode == EnglishEngine.AutoCapMode.ALL_CHARS
         val shouldCap = composingRaw.isEmpty() && mode != EnglishEngine.AutoCapMode.NONE &&
-            EnglishEngine.shouldAutoCapitalize(readContextBeforeCursor(16), mode)
+            com.padkeyext.AppContainer.current.englishEngine.shouldAutoCapitalize(readContextBeforeCursor(16), mode)
         return shouldCap to shouldCapsLock
     }
 
@@ -964,11 +956,12 @@ class PadKeyImeService : InputMethodService() {
     )
 
     internal fun toggleTraditionalChineseMode() {
+        val converter = com.padkeyext.AppContainer.current.chineseScriptConverter
         val next = !AppPrefs.settings.value.enableTraditionalChinese
         AppPrefs.setEnableTraditionalChinese(next)
-        if (next && !ChineseScriptConverter.isLoaded) {
+        if (next && !converter.isLoaded) {
             serviceScope.launch(Dispatchers.IO) {
-                ChineseScriptConverter.ensureLoaded(applicationContext)
+                converter.ensureLoaded(applicationContext)
                 mainHandler.post {
                     val st = _uiState.value
                     if (st.inputLanguage == InputLanguage.CHINESE && st.composingRaw.isNotEmpty()) {
@@ -1040,12 +1033,13 @@ class PadKeyImeService : InputMethodService() {
     }
 
     internal fun ensureRadicalDictLoadedAsync(refreshComposing: Boolean, refreshSymbols: Boolean) {
-        if (RadicalDictIndex.loadedCount.value > 0 || radicalDictLoading) return
+        val radicalDict = com.padkeyext.AppContainer.current.radicalDictIndex
+        if (radicalDict.loadedCount.value > 0 || radicalDictLoading) return
         radicalDictLoading = true
         serviceScope.launch(Dispatchers.IO) {
-            RadicalDictIndex.ensureLoaded(applicationContext)
+            radicalDict.ensureLoaded(applicationContext)
             radicalDictLoading = false
-            if (RadicalDictIndex.loadedCount.value == 0) return@launch
+            if (radicalDict.loadedCount.value == 0) return@launch
             mainHandler.post {
                 if (refreshComposing) {
                     val latest = _uiState.value
@@ -1142,36 +1136,38 @@ class PadKeyImeService : InputMethodService() {
             (state.overlayState.mode == PanelMode.SYMBOL && state.overlayState.activeTabIndex == SymbolRepository.CAT_RADICAL)
 
     internal fun ensureEnglishDictLoadedAsync() {
-        if (EnglishDictIndex.isLoaded() && EnglishBigramIndex.isLoaded()) return
+        val c = com.padkeyext.AppContainer.current
+        if (c.englishDictIndex.isLoaded() && c.englishBigramIndex.isLoaded()) return
         serviceScope.launch(Dispatchers.IO) {
-            if (!EnglishDictIndex.isLoaded()) EnglishDictIndex.ensureLoaded(applicationContext)
-            if (!EnglishBigramIndex.isLoaded()) EnglishBigramIndex.ensureLoaded(applicationContext)
+            if (!c.englishDictIndex.isLoaded()) c.englishDictIndex.ensureLoaded(applicationContext)
+            if (!c.englishBigramIndex.isLoaded()) c.englishBigramIndex.ensureLoaded(applicationContext)
         }
     }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level < ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) return
-        EnglishDictIndex.clearPrefixCache()
-        PinyinLatticeDecoder.clearPrefixCache()
+        val c = com.padkeyext.AppContainer.current
+        c.englishDictIndex.clearPrefixCache()
+        c.pinyinLatticeDecoder.clearPrefixCache()
         val st = _uiState.value
         val s = AppPrefs.settings.value
         val trimEnDict = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
-        val needWork = (st.inputLanguage != InputLanguage.JAPANESE && JapaneseDictIndex.loadedCount.value > 0) ||
-            (!isUsingRadicalIndex(st) && RadicalDictIndex.loadedCount.value > 0) ||
-            (!s.enableTraditionalChinese && ChineseScriptConverter.isLoaded) ||
-            (st.inputLanguage != InputLanguage.ENGLISH && EnglishBigramIndex.isLoaded()) ||
-            (trimEnDict && st.inputLanguage != InputLanguage.ENGLISH && !s.enableMixedCnEnInput && EnglishDictIndex.isLoaded())
+        val needWork = (st.inputLanguage != InputLanguage.JAPANESE && c.japaneseDictIndex.loadedCount.value > 0) ||
+            (!isUsingRadicalIndex(st) && c.radicalDictIndex.loadedCount.value > 0) ||
+            (!s.enableTraditionalChinese && c.chineseScriptConverter.isLoaded) ||
+            (st.inputLanguage != InputLanguage.ENGLISH && c.englishBigramIndex.isLoaded()) ||
+            (trimEnDict && st.inputLanguage != InputLanguage.ENGLISH && !s.enableMixedCnEnInput && c.englishDictIndex.isLoaded())
         if (!needWork) return
         serviceScope.launch(Dispatchers.IO) {
             val latest = _uiState.value
             val latestSettings = AppPrefs.settings.value
-            if (latest.inputLanguage != InputLanguage.JAPANESE && JapaneseDictIndex.loadedCount.value > 0) JapaneseDictIndex.release()
-            if (!isUsingRadicalIndex(latest) && RadicalDictIndex.loadedCount.value > 0) RadicalDictIndex.release()
-            if (!latestSettings.enableTraditionalChinese && ChineseScriptConverter.isLoaded) ChineseScriptConverter.release()
-            if (latest.inputLanguage != InputLanguage.ENGLISH && EnglishBigramIndex.isLoaded()) EnglishBigramIndex.release()
-            if (trimEnDict && latest.inputLanguage != InputLanguage.ENGLISH && !latestSettings.enableMixedCnEnInput && EnglishDictIndex.isLoaded()) {
-                EnglishDictIndex.release()
+            if (latest.inputLanguage != InputLanguage.JAPANESE && c.japaneseDictIndex.loadedCount.value > 0) c.japaneseDictIndex.release()
+            if (!isUsingRadicalIndex(latest) && c.radicalDictIndex.loadedCount.value > 0) c.radicalDictIndex.release()
+            if (!latestSettings.enableTraditionalChinese && c.chineseScriptConverter.isLoaded) c.chineseScriptConverter.release()
+            if (latest.inputLanguage != InputLanguage.ENGLISH && c.englishBigramIndex.isLoaded()) c.englishBigramIndex.release()
+            if (trimEnDict && latest.inputLanguage != InputLanguage.ENGLISH && !latestSettings.enableMixedCnEnInput && c.englishDictIndex.isLoaded()) {
+                c.englishDictIndex.release()
             }
         }
     }

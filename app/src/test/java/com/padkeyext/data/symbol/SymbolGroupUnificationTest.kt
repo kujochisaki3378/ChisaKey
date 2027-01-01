@@ -1,5 +1,6 @@
 package com.padkeyext.data.symbol
 
+import com.padkeyext.AppContainer
 import com.padkeyext.data.pinyin.VModeEngine
 import com.padkeyext.data.prefs.AppPrefs
 import org.junit.After
@@ -16,18 +17,20 @@ import org.junit.Test
  */
 class SymbolGroupUnificationTest {
 
+    private lateinit var container: AppContainer
+    private val store get() = container.customLexiconStore
+    private val appPrefs get() = container.appPrefs
+    private val symbolRepo get() = container.symbolRepository
+
     @Before
     fun setUp() {
-        CustomLexiconStore.clearInMemoryForTest()
-        AppPrefs.resetSymbolGroupOrder()
-        AppPrefs.setSymbolGroupVisible(SymbolGroupKey.builtIn(SymbolRepository.CAT_KANA), true)
+        container = AppContainer.createIsolated()
+        AppContainer.install(container)
     }
 
     @After
     fun tearDown() {
-        CustomLexiconStore.clearInMemoryForTest()
-        AppPrefs.resetSymbolGroupOrder()
-        AppPrefs.setSymbolGroupVisible(SymbolGroupKey.builtIn(SymbolRepository.CAT_KANA), true)
+        store.clearInMemory()
     }
 
     @Test
@@ -85,15 +88,15 @@ class SymbolGroupUnificationTest {
             CustomSymbolRecord(symbol = "(ﾟ∀。)", name = "开心", triggers = listOf("kaixin", "kx"), subGroup = "开心"),
             CustomSymbolRecord(symbol = "Ω", name = "欧姆", triggers = listOf("ohm"), subGroup = "")
         )
-        val tsv = CustomLexiconStore.formatSymbolsTsv(records)
-        val parsed = CustomLexiconStore.parseSymbolText(tsv)
+        val tsv = store.formatSymbolsTsv(records)
+        val parsed = store.parseSymbolText(tsv)
         assertEquals(2, parsed.size)
         assertEquals("开心", parsed[0].subGroup)
         assertEquals("", parsed[1].subGroup)
 
         // Legacy 2-col and 3-col TSV still parse cleanly
         val legacy = "aa\t★\nbb\t☆\t空心星"
-        val legacyParsed = CustomLexiconStore.parseSymbolText(legacy)
+        val legacyParsed = store.parseSymbolText(legacy)
         assertEquals(2, legacyParsed.size)
         assertEquals("", legacyParsed[0].subGroup)
         assertEquals("空心星", legacyParsed[1].name)
@@ -118,8 +121,8 @@ class SymbolGroupUnificationTest {
                 )
             )
         )
-        val tsv = CustomLexiconStore.formatCustomVGroupsTsv(groups)
-        val parsed = CustomLexiconStore.parseCustomVGroupsTsv(tsv)
+        val tsv = store.formatCustomVGroupsTsv(groups)
+        val parsed = store.parseCustomVGroupsTsv(tsv)
         assertEquals(1, parsed.size)
         assertEquals("常用语", parsed[0].title)
         assertFalse(parsed[0].allowDirectSuggest)
@@ -128,7 +131,7 @@ class SymbolGroupUnificationTest {
 
         // Legacy 5-column TSV defaults allowDirectSuggest=true and subGroup=""
         val legacyTsv = "tex\t公式\tal\tAlpha\t\\alpha\n"
-        val legacyParsed = CustomLexiconStore.parseCustomVGroupsTsv(legacyTsv)
+        val legacyParsed = store.parseCustomVGroupsTsv(legacyTsv)
         assertEquals(1, legacyParsed.size)
         assertTrue(legacyParsed[0].allowDirectSuggest)
         assertEquals(listOf("al"), legacyParsed[0].items[0].effectiveTriggers())
@@ -137,8 +140,8 @@ class SymbolGroupUnificationTest {
 
     @Test
     fun searchByGroupKeyVModeAndDirectSuggestHonorUnifiedModel() {
-        CustomLexiconStore.upsertVGroup("m", "常用语", allowDirectSuggest = true)
-        CustomLexiconStore.addVGroupItem(
+        store.upsertVGroup("m", "常用语", allowDirectSuggest = true)
+        store.addVGroupItem(
             "m",
             CustomVGroupItem(
                 content = "name@example.com",
@@ -149,7 +152,7 @@ class SymbolGroupUnificationTest {
             )
         )
 
-        val entries = SymbolRepository.searchByGroupKey("", "custom:m", emptyMap())
+        val entries = symbolRepo.searchByGroupKey("", "custom:m", emptyMap())
         assertEquals(1, entries.size)
         assertEquals("name@example.com", entries[0].symbol)
         assertEquals("联系", entries[0].subGroup)
@@ -157,11 +160,11 @@ class SymbolGroupUnificationTest {
         val vRes = VModeEngine.query("vmworkmail", emptyMap())
         assertTrue(vRes.candidates.any { it.commitText == "name@example.com" && it.annotation.contains("联系") })
 
-        val directOn = SymbolRepository.matchDirectSymbols("workmail", englishMode = false)
+        val directOn = symbolRepo.matchDirectSymbols("workmail", englishMode = false)
         assertTrue(directOn.any { it.symbol == "name@example.com" })
 
-        CustomLexiconStore.setVGroupAllowDirectSuggest("m", false)
-        val directOff = SymbolRepository.matchDirectSymbols("workmail", englishMode = false)
+        store.setVGroupAllowDirectSuggest("m", false)
+        val directOff = symbolRepo.matchDirectSymbols("workmail", englishMode = false)
         assertFalse(directOff.any { it.symbol == "name@example.com" })
     }
 }

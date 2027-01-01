@@ -23,7 +23,13 @@ import org.json.JSONObject
  * Internal Android storage bridge between Room / [CustomLexiconStore] / [AppPrefs]
  * and [SyncLocalState], shared by cloud sync merges and local rollback restores.
  */
-internal object SyncLocalStorageBridge {
+internal class SyncLocalStorageBridge(
+    private val appPrefs: AppPrefs,
+    private val customLexiconStore: CustomLexiconStore,
+    private val pinyinEngineProvider: () -> PinyinEngine,
+    private val pinyinBigramIndex: PinyinBigramIndex,
+    private val englishEngine: EnglishEngine
+) {
 
     suspend fun readLocalState(
         appCtx: Context,
@@ -36,8 +42,8 @@ internal object SyncLocalStorageBridge {
         generalMap: Map<String, Any?>,
         layoutMap: Map<String, Any?>
     ): SyncLocalState {
-        AppPrefs.init(appCtx)
-        CustomLexiconStore.init(appCtx)
+        appPrefs.init(appCtx)
+        customLexiconStore.init(appCtx)
 
         val allWords = database.userWordDao().getAllWords()
         val customWords = allWords.filter { it.isCustom }.map { e ->
@@ -53,12 +59,12 @@ internal object SyncLocalStorageBridge {
             SymbolUsageRecord(it.symbol, it.useCount, it.lastUsedAt)
         }
 
-        val customKaomojis = CustomLexiconStore.customKaomojis.value.map { SyncCustomSymbol.fromRecord(it, fallbackTs) }
-        val customEmojis = CustomLexiconStore.customEmojis.value.map { SyncCustomSymbol.fromRecord(it, fallbackTs) }
-        val customSymbols = CustomLexiconStore.customSymbols.value.map { SyncCustomSymbol.fromRecord(it, fallbackTs) }
-        val customVGroups = CustomLexiconStore.customVGroups.value.map { SyncCustomVGroup.fromRecord(it, fallbackTs) }
+        val customKaomojis = customLexiconStore.customKaomojis.value.map { SyncCustomSymbol.fromRecord(it, fallbackTs) }
+        val customEmojis = customLexiconStore.customEmojis.value.map { SyncCustomSymbol.fromRecord(it, fallbackTs) }
+        val customSymbols = customLexiconStore.customSymbols.value.map { SyncCustomSymbol.fromRecord(it, fallbackTs) }
+        val customVGroups = customLexiconStore.customVGroups.value.map { SyncCustomVGroup.fromRecord(it, fallbackTs) }
 
-        val settings = AppPrefs.settings.value
+        val settings = appPrefs.settings.value
         return SyncLocalState(
             customWords = customWords,
             learnedWords = learnedWords,
@@ -67,11 +73,11 @@ internal object SyncLocalStorageBridge {
             customNextWordRules = settings.customNextWordRules,
             customPersonNames = settings.customPersonNames,
             customKaomojis = customKaomojis,
-            hiddenKaomojis = CustomLexiconStore.hiddenKaomojis.value,
+            hiddenKaomojis = customLexiconStore.hiddenKaomojis.value,
             customEmojis = customEmojis,
-            hiddenEmojis = CustomLexiconStore.hiddenEmojis.value,
+            hiddenEmojis = customLexiconStore.hiddenEmojis.value,
             customSymbols = customSymbols,
-            hiddenSymbols = CustomLexiconStore.hiddenSymbols.value,
+            hiddenSymbols = customLexiconStore.hiddenSymbols.value,
             customVGroups = customVGroups,
             generalSettings = generalMap,
             generalSettingsUpdatedAt = generalUpdatedAt,
@@ -89,8 +95,8 @@ internal object SyncLocalStorageBridge {
         scope: SyncScopeSelection,
         exactRollbackReplace: Boolean
     ) {
-        AppPrefs.init(appCtx)
-        CustomLexiconStore.init(appCtx)
+        appPrefs.init(appCtx)
+        customLexiconStore.init(appCtx)
         val wordDao = database.userWordDao()
 
         if (scope.includeCustomWords) {
@@ -160,22 +166,22 @@ internal object SyncLocalStorageBridge {
             }
 
             if (exactRollbackReplace) {
-                val curRules = AppPrefs.settings.value.customNextWordRules.keys.toList()
+                val curRules = appPrefs.settings.value.customNextWordRules.keys.toList()
                 for (k in curRules) {
-                    if (k !in state.customNextWordRules) AppPrefs.removeCustomNextWordRule(k)
+                    if (k !in state.customNextWordRules) appPrefs.removeCustomNextWordRule(k)
                 }
-                val curNames = AppPrefs.settings.value.customPersonNames.toList()
+                val curNames = appPrefs.settings.value.customPersonNames.toList()
                 val targetNames = state.customPersonNames.toSet()
                 for (n in curNames) {
-                    if (n !in targetNames) AppPrefs.removeCustomPersonName(n)
+                    if (n !in targetNames) appPrefs.removeCustomPersonName(n)
                 }
             }
-            state.customNextWordRules.forEach { (trigger, cands) -> AppPrefs.upsertCustomNextWordRule(trigger, cands) }
-            state.customPersonNames.forEach { AppPrefs.addCustomPersonName(it) }
+            state.customNextWordRules.forEach { (trigger, cands) -> appPrefs.upsertCustomNextWordRule(trigger, cands) }
+            state.customPersonNames.forEach { appPrefs.addCustomPersonName(it) }
         }
 
         if (scope.includeSymbolsAndKaomoji) {
-            CustomLexiconStore.restoreAll(
+            customLexiconStore.restoreAll(
                 customKaomojis = state.customKaomojis.map { it.toCustomSymbolRecord() },
                 hiddenKaomojis = state.hiddenKaomojis,
                 customSymbols = state.customSymbols.map { it.toCustomSymbolRecord() },
@@ -184,13 +190,13 @@ internal object SyncLocalStorageBridge {
                 hiddenEmojis = state.hiddenEmojis
             )
             val targetPrefixes = state.customVGroups.map { it.prefix }.toHashSet()
-            for (oldGroup in CustomLexiconStore.customVGroups.value) {
+            for (oldGroup in customLexiconStore.customVGroups.value) {
                 if (oldGroup.prefix !in targetPrefixes) {
-                    CustomLexiconStore.deleteVGroup(oldGroup.prefix)
+                    customLexiconStore.deleteVGroup(oldGroup.prefix)
                 }
             }
             if (state.customVGroups.isNotEmpty()) {
-                CustomLexiconStore.restoreCustomVGroups(state.customVGroups.map { it.toCustomVGroupRecord() })
+                customLexiconStore.restoreCustomVGroups(state.customVGroups.map { it.toCustomVGroupRecord() })
             }
         }
     }
@@ -202,7 +208,7 @@ internal object SyncLocalStorageBridge {
             includeKaomojiAndSymbols = true, includeLearningHabits = false
         )
         return SyncSettingsSanitizer.sanitizeGeneralSettings(
-            SimpleJson.parseObject(AppPrefs.exportSettingsJson(settings, sel).toString()).orEmpty()
+            SimpleJson.parseObject(appPrefs.exportSettingsJson(settings, sel).toString()).orEmpty()
         )
     }
 
@@ -213,25 +219,25 @@ internal object SyncLocalStorageBridge {
             includeKaomojiAndSymbols = false, includeLearningHabits = false
         )
         return SyncSettingsSanitizer.sanitizeLayoutSettings(
-            SimpleJson.parseObject(AppPrefs.exportSettingsJson(settings, sel).toString()).orEmpty()
+            SimpleJson.parseObject(appPrefs.exportSettingsJson(settings, sel).toString()).orEmpty()
         )
     }
 
     fun applySanitizedSettingsMap(settingsMap: Map<String, Any?>) {
-        val prevTouchOffsets = AppPrefs.settings.value.keyTouchOffsetJson
+        val prevTouchOffsets = appPrefs.settings.value.keyTouchOffsetJson
         val jsonObj = JSONObject(SyncPayloadCodec.toJsonString(settingsMap))
-        AppPrefs.importSettingsJson(jsonObj)
+        appPrefs.importSettingsJson(jsonObj)
         // Double guardrail: keyTouchOffsetJson is strictly device-specific and never overwritten by cloud sync.
-        if (AppPrefs.settings.value.keyTouchOffsetJson != prevTouchOffsets) {
-            AppPrefs.setKeyTouchOffsetJsonSilent(prevTouchOffsets)
+        if (appPrefs.settings.value.keyTouchOffsetJson != prevTouchOffsets) {
+            appPrefs.setKeyTouchOffsetJsonSilent(prevTouchOffsets)
         }
     }
 
     suspend fun refreshLexiconCaches(database: AppDatabase) {
         val refreshedWords = database.userWordDao().getAllWords()
-        PinyinEngine.updateUserWords(refreshedWords)
-        EnglishEngine.updateUserWords(refreshedWords)
-        PinyinBigramIndex.loadUserBigrams(database.userBigramDao().getRecentBigrams())
+        pinyinEngineProvider().updateUserWords(refreshedWords)
+        englishEngine.updateUserWords(refreshedWords)
+        pinyinBigramIndex.loadUserBigrams(database.userBigramDao().getRecentBigrams())
         PinyinLexiconEpoch.bump()
     }
 }

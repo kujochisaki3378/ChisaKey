@@ -1,6 +1,5 @@
 package com.padkeyext.data.prefs
 
-import com.padkeyext.data.pinyin.ClipboardTransientLexicon
 import com.padkeyext.data.symbol.SymbolGroupKey
 import com.padkeyext.data.symbol.SymbolRepository
 
@@ -37,9 +36,14 @@ interface AppPrefsSymbolOps {
     fun togglePinnedSymbol(symbol: String): Boolean
 }
 
-internal class AppPrefsSymbolOpsImpl : AppPrefsSymbolOps {
+internal class AppPrefsSymbolOpsImpl(
+    private val storeProvider: () -> AppPrefsCoreStore,
+    private val onTransientLexiconDisabled: () -> Unit = {
+        com.padkeyext.AppContainer.current.clipboardTransientLexicon.clear()
+    }
+) : AppPrefsSymbolOps {
 
-    private val store: AppPrefsCoreStore get() = AppPrefsCoreStore
+    private val store: AppPrefsCoreStore get() = storeProvider()
 
     override fun setClipboardHotkey(hotkey: TriggerHotkey) = store.persistAndUpdate(
         { putString(KEY_CLIPBOARD_HOTKEY, hotkey.id) },
@@ -61,7 +65,7 @@ internal class AppPrefsSymbolOpsImpl : AppPrefsSymbolOps {
             { putBoolean(KEY_ENABLE_CLIPBOARD_TRANSIENT_LEXICON, enabled) },
             { it.copy(enableClipboardTransientLexicon = enabled) }
         )
-        if (!enabled) ClipboardTransientLexicon.clear()
+        if (!enabled) onTransientLexiconDisabled()
     }
 
     override fun toggleIgnoredPackage(packageName: String) {

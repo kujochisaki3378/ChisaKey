@@ -16,11 +16,13 @@ import java.util.zip.GZIPInputStream
 /**
  * In-memory index over gzipped assets/emoji_dict.bin and assets/kaomoji_dict.bin.
  */
-object SymbolAssetsIndex {
+class SymbolAssetsIndex(
+    private val customLexiconStoreProvider: () -> CustomLexiconStore = {
+        com.padkeyext.AppContainer.current.customLexiconStore
+    }
+) {
 
-    private const val TAG = "PadKeyExtSymAssets"
-    private const val EMOJI_ASSET = "emoji_dict.bin"
-    private const val KAOMOJI_ASSET = "kaomoji_dict.bin"
+    private val customLexiconStore: CustomLexiconStore get() = customLexiconStoreProvider()
 
     private val loadLock = Any()
 
@@ -90,7 +92,7 @@ object SymbolAssetsIndex {
             synchronized(loadLock) {
                 if (!emojiLoaded) {
                     try {
-                        val count = context.assets.open(EMOJI_ASSET).use { loadEmojiFromStream(it) }
+                        val count = context.assets.open(EMOJI_ASSET).use { loadEmojiFromStreamInternal(it) }
                         _emojiCount.value = count
                         Log.i(TAG, "Loaded $count emoji entries")
                     } catch (e: Exception) {
@@ -99,7 +101,7 @@ object SymbolAssetsIndex {
                 }
                 if (!kaomojiLoaded) {
                     try {
-                        val count = context.assets.open(KAOMOJI_ASSET).use { loadKaomojiFromStream(it) }
+                        val count = context.assets.open(KAOMOJI_ASSET).use { loadKaomojiFromStreamInternal(it) }
                         _kaomojiCount.value = count
                         Log.i(TAG, "Loaded $count kaomoji entries")
                     } catch (e: Exception) {
@@ -110,16 +112,16 @@ object SymbolAssetsIndex {
         }
     }
 
-    internal fun loadEmojiFromStreamForTest(inputStream: InputStream) {
-        synchronized(loadLock) {
-            _emojiCount.value = loadEmojiFromStream(inputStream)
-        }
+    fun loadEmojiFromStream(inputStream: InputStream): Int = synchronized(loadLock) {
+        val count = loadEmojiFromStreamInternal(inputStream)
+        _emojiCount.value = count
+        count
     }
 
-    internal fun loadKaomojiFromStreamForTest(inputStream: InputStream) {
-        synchronized(loadLock) {
-            _kaomojiCount.value = loadKaomojiFromStream(inputStream)
-        }
+    fun loadKaomojiFromStream(inputStream: InputStream): Int = synchronized(loadLock) {
+        val count = loadKaomojiFromStreamInternal(inputStream)
+        _kaomojiCount.value = count
+        count
     }
 
     fun setExternalPackEntries(extraEmojis: List<SymbolEntry>, extraKaomojis: List<SymbolEntry>) {
@@ -165,7 +167,7 @@ object SymbolAssetsIndex {
         rebuildLookupMaps()
     }
 
-    private fun loadEmojiFromStream(raw: InputStream): Int {
+    private fun loadEmojiFromStreamInternal(raw: InputStream): Int {
         val list = ArrayList<SymbolEntry>(1700)
         GZIPInputStream(raw).use { gz ->
             BufferedReader(InputStreamReader(gz, Charsets.UTF_8)).use { reader ->
@@ -203,7 +205,7 @@ object SymbolAssetsIndex {
         return emojiEntries.size
     }
 
-    private fun loadKaomojiFromStream(raw: InputStream): Int {
+    private fun loadKaomojiFromStreamInternal(raw: InputStream): Int {
         val list = ArrayList<SymbolEntry>(220)
         GZIPInputStream(raw).use { gz ->
             BufferedReader(InputStreamReader(gz, Charsets.UTF_8)).use { reader ->
@@ -318,7 +320,7 @@ object SymbolAssetsIndex {
     }
 
     fun lookupBySymbol(symbol: String): SymbolEntry? {
-        CustomLexiconStore.customEmojis.value.firstOrNull { it.symbol == symbol }?.let {
+        customLexiconStore.customEmojis.value.firstOrNull { it.symbol == symbol }?.let {
             return SymbolEntry(it.symbol, it.name, SymbolRepository.CAT_EMOJI, it.triggers, emojiGroup = "custom")
         }
         return bySymbolMap[symbol]
@@ -332,13 +334,13 @@ object SymbolAssetsIndex {
         val low = cleanPinyin.lowercase()
         val out = ArrayList<SymbolEntry>(limit)
         val seen = HashSet<String>(limit * 2)
-        for (custom in CustomLexiconStore.matchCustomEmojisForPinyin(low, limit)) {
+        for (custom in customLexiconStore.matchCustomEmojisForPinyin(low, limit)) {
             if (seen.add(custom.symbol)) {
                 out.add(custom)
                 if (out.size >= limit) return out
             }
         }
-        val hidden = CustomLexiconStore.hiddenEmojis.value
+        val hidden = customLexiconStore.hiddenEmojis.value
         val builtIns = pinyinToEmojiMap[low].orEmpty()
         for (entry in builtIns) {
             if (entry.symbol !in hidden && seen.add(entry.symbol)) {
@@ -354,13 +356,13 @@ object SymbolAssetsIndex {
         val low = cleanPinyin.lowercase()
         val out = ArrayList<SymbolEntry>(limit)
         val seen = HashSet<String>(limit * 2)
-        for (custom in CustomLexiconStore.matchCustomKaomojisForPinyin(low, limit)) {
+        for (custom in customLexiconStore.matchCustomKaomojisForPinyin(low, limit)) {
             if (seen.add(custom.symbol)) {
                 out.add(custom)
                 if (out.size >= limit) return out
             }
         }
-        val hidden = CustomLexiconStore.hiddenKaomojis.value
+        val hidden = customLexiconStore.hiddenKaomojis.value
         val builtIns = pinyinToKaomojiMap[low].orEmpty()
         for (entry in builtIns) {
             if (entry.symbol !in hidden && seen.add(entry.symbol)) {
@@ -378,7 +380,7 @@ object SymbolAssetsIndex {
         limit: Int = 24,
         compactLayout: com.padkeyext.data.prefs.ChineseKeyLayout = com.padkeyext.data.prefs.ChineseKeyLayout.QWERTY_26
     ): List<SymbolEntry> {
-        val merged = CustomLexiconStore.mergeEmojiEntries(emojiEntries)
+        val merged = customLexiconStore.mergeEmojiEntries(emojiEntries)
         return searchEntries(merged, query, usageMap, now, limit, compactLayout)
     }
 
@@ -389,7 +391,7 @@ object SymbolAssetsIndex {
         limit: Int = 24,
         compactLayout: com.padkeyext.data.prefs.ChineseKeyLayout = com.padkeyext.data.prefs.ChineseKeyLayout.QWERTY_26
     ): List<SymbolEntry> {
-        val merged = CustomLexiconStore.mergeKaomojiEntries(kaomojiEntries)
+        val merged = customLexiconStore.mergeKaomojiEntries(kaomojiEntries)
         return searchEntries(merged, query, usageMap, now, limit, compactLayout)
     }
 
@@ -476,5 +478,11 @@ object SymbolAssetsIndex {
             if (bestCompact > 0.0) return bestCompact
         }
         return 0.0
+    }
+
+    companion object {
+        private const val TAG = "PadKeyExtSymAssets"
+        private const val EMOJI_ASSET = "emoji_dict.bin"
+        private const val KAOMOJI_ASSET = "kaomoji_dict.bin"
     }
 }

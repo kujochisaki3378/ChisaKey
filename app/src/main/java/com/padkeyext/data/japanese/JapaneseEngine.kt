@@ -15,11 +15,9 @@ data class JapaneseQueryResult(
  * POS-connection-aware Beam Viterbi multi-clause decoding, clause-prefix partial commits,
  * and Hiragana/Katakana fallbacks.
  */
-object JapaneseEngine {
-
-    private const val UNKNOWN_CHAR_COST = 11_000
-    private const val BEAM_WIDTH = 18
-    private const val PER_POS_KEEP = 2
+class JapaneseEngine(
+    private val dictIndex: JapaneseDictIndex = com.padkeyext.AppContainer.current.japaneseDictIndex
+) {
 
     private class PathState(
         val cost: Int,
@@ -52,13 +50,13 @@ object JapaneseEngine {
             }
         }
 
-        val exactMatches = JapaneseDictIndex.lookupExact(commitKana)
+        val exactMatches = dictIndex.lookupExact(commitKana)
         val viterbiPaths = decodeSentenceViterbi(commitKana, topK = 4)
 
         val topExactTotalCost = exactMatches.firstOrNull()?.let { e ->
-            JapaneseDictIndex.connectionCost(0, e.lid.toInt()) +
+            dictIndex.connectionCost(0, e.lid.toInt()) +
                 e.cost +
-                JapaneseDictIndex.connectionCost(e.rid.toInt(), 0)
+                dictIndex.connectionCost(e.rid.toInt(), 0)
         } ?: Int.MAX_VALUE
         val topViterbi = viterbiPaths.firstOrNull()
 
@@ -88,7 +86,7 @@ object JapaneseEngine {
         if (commitKana.length >= 4 && out.size < 20) {
             for (kanaPrefixLen in (commitKana.length - 1) downTo 2) {
                 val prefixKana = commitKana.substring(0, kanaPrefixLen)
-                val prefixEntries = JapaneseDictIndex.lookupExact(prefixKana)
+                val prefixEntries = dictIndex.lookupExact(prefixKana)
                 val topPrefix = prefixEntries.firstOrNull()
                 if (topPrefix != null && topPrefix.surface != prefixKana && topPrefix.cost <= 7800) {
                     val rawConsumed = RomajiConverter.rawLengthForKanaPrefix(rawRomaji, kanaPrefixLen)
@@ -101,14 +99,14 @@ object JapaneseEngine {
         }
 
         // 6. Single-kanji reading table (fills full homophone pages like ち -> 智, 乳, 持, 恥, 致, 遅, 質...)
-        for (kanji in JapaneseDictIndex.lookupSingleKanji(commitKana)) {
+        for (kanji in dictIndex.lookupSingleKanji(commitKana)) {
             if (out.size >= 48) break
             addCandidate(kanji, fullLen)
         }
 
         // 7. Prefix completions when exact/single-kanji matches are sparse
         if (exactMatches.size < 2 && commitKana.length >= 2 && out.size < 48) {
-            for (entry in JapaneseDictIndex.lookupPrefix(commitKana, limit = 8)) {
+            for (entry in dictIndex.lookupPrefix(commitKana, limit = 8)) {
                 if (out.size >= 48) break
                 addCandidate(entry.surface, fullLen)
             }
@@ -140,7 +138,7 @@ object JapaneseEngine {
             val maxLen = minOf(16, n - i)
             for (len in 1..maxLen) {
                 val span = kana.substring(i, i + len)
-                val dictEntries = JapaneseDictIndex.lookupExact(span)
+                val dictEntries = dictIndex.lookupExact(span)
                 val nextBucket = statesAt[i + len]
 
                 if (dictEntries.isNotEmpty()) {
@@ -149,7 +147,7 @@ object JapaneseEngine {
                         val prevRid = prevState.rid.toInt()
                         for (k in 0 until limit) {
                             val entry = dictEntries[k]
-                            val trans = JapaneseDictIndex.connectionCost(prevRid, entry.lid.toInt())
+                            val trans = dictIndex.connectionCost(prevRid, entry.lid.toInt())
                             val nextCost = prevState.cost + trans + entry.cost
                             nextBucket.add(
                                 PathState(
@@ -164,7 +162,7 @@ object JapaneseEngine {
                 } else if (len == 1) {
                     for (prevState in active) {
                         val prevRid = prevState.rid.toInt()
-                        val trans = JapaneseDictIndex.connectionCost(prevRid, 0)
+                        val trans = dictIndex.connectionCost(prevRid, 0)
                         nextBucket.add(
                             PathState(
                                 cost = prevState.cost + trans + UNKNOWN_CHAR_COST,
@@ -182,7 +180,7 @@ object JapaneseEngine {
         if (endStates.isEmpty()) return emptyList()
 
         val finished = endStates.map { st ->
-            val eosCost = st.cost + JapaneseDictIndex.connectionCost(st.rid.toInt(), 0)
+            val eosCost = st.cost + dictIndex.connectionCost(st.rid.toInt(), 0)
             reconstructSurface(st) to eosCost
         }.sortedBy { it.second }
 
@@ -221,5 +219,11 @@ object JapaneseEngine {
         }
         parts.reverse()
         return parts.joinToString("")
+    }
+
+    companion object {
+        private const val UNKNOWN_CHAR_COST = 11_000
+        private const val BEAM_WIDTH = 18
+        private const val PER_POS_KEEP = 2
     }
 }

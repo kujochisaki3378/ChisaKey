@@ -33,17 +33,7 @@ data class JapaneseEntry(
  * + atomic rename, then mapped read-only via `FileChannel.map(READ_ONLY)` (<5ms warm load,
  * ~0 MB JVM heap). Falls back gracefully to in-memory gzip stream load on I/O failure.
  */
-object JapaneseDictIndex {
-
-    private const val TAG = "PadKeyExtJapanese"
-    private const val ASSET_NAME = "japanese_dict.bin"
-    private const val CONN_ASSET_NAME = "japanese_conn.bin"
-    private const val SINGLE_KANJI_ASSET_NAME = "japanese_single_kanji.bin"
-
-    private const val CACHE_DIR_NAME = "dict_cache"
-    private const val CACHE_FILE_NAME = "japanese_dict_v1.ckjd"
-
-    internal const val HEADER_SIZE = JapaneseDictCkjdCodec.HEADER_SIZE
+class JapaneseDictIndex {
 
     private val loadLock = Any()
 
@@ -89,7 +79,7 @@ object JapaneseDictIndex {
                     val assetSize = resolveAssetSize(context, ASSET_NAME)
                     var loadedViaMmap = false
                     try {
-                        val total = loadOrBuildCkjdCache(
+                        val total = loadOrBuildCkjdCacheInternal(
                             cacheFile = cacheFile,
                             openGzipStream = { context.assets.open(ASSET_NAME) },
                             expectedSourceAssetSize = assetSize
@@ -105,7 +95,7 @@ object JapaneseDictIndex {
                         val fallbackStartMs = System.currentTimeMillis()
                         try {
                             val total = context.assets.open(ASSET_NAME).use { raw ->
-                                loadFromStream(raw)
+                                loadFromStreamInternal(raw)
                             }
                             _loadedCount.value = total
                             val elapsed = System.currentTimeMillis() - fallbackStartMs
@@ -119,7 +109,7 @@ object JapaneseDictIndex {
                     val startMs = System.currentTimeMillis()
                     try {
                         val posCount = context.assets.open(CONN_ASSET_NAME).use { raw ->
-                            loadConnectionFromStream(raw)
+                            loadConnectionFromStreamInternal(raw)
                         }
                         val elapsed = System.currentTimeMillis() - startMs
                         Log.i(TAG, "Loaded ${posCount}x$posCount Japanese POS connection matrix in ${elapsed}ms")
@@ -131,7 +121,7 @@ object JapaneseDictIndex {
                     val startMs = System.currentTimeMillis()
                     try {
                         val readings = context.assets.open(SINGLE_KANJI_ASSET_NAME).use { raw ->
-                            loadSingleKanjiFromStream(raw)
+                            loadSingleKanjiFromStreamInternal(raw)
                         }
                         val elapsed = System.currentTimeMillis() - startMs
                         Log.i(TAG, "Loaded $readings Japanese single-kanji readings in ${elapsed}ms")
@@ -173,53 +163,44 @@ object JapaneseDictIndex {
         sourceAssetSize: Int = 0
     ): Int = JapaneseDictCkjdCodec.buildCkjdFile(rawGzipStream, outputFile, sourceAssetSize)
 
-    internal fun loadFromStreamForTest(inputStream: InputStream) {
-        synchronized(loadLock) {
-            val total = loadFromStream(inputStream)
-            _loadedCount.value = total
-        }
+    fun loadFromStream(inputStream: InputStream): Int = synchronized(loadLock) {
+        val total = loadFromStreamInternal(inputStream)
+        _loadedCount.value = total
+        total
     }
 
-    internal fun loadFromCkjdFileForTest(file: File, expectedSourceAssetSize: Int = 0): Int {
-        synchronized(loadLock) {
-            val parsed = JapaneseDictCkjdCodec.tryMapCkjdFile(file, expectedSourceAssetSize)
-                ?: throw IllegalArgumentException("Invalid CKJD file: ${file.absolutePath}")
-            mappedDict = parsed
-            readingMap = emptyMap()
-            sortedReadings = emptyArray()
-            isLoaded = true
-            _loadedCount.value = parsed.entryCount
-            return parsed.entryCount
-        }
+    fun loadFromCkjdFile(file: File, expectedSourceAssetSize: Int = 0): Int = synchronized(loadLock) {
+        val parsed = JapaneseDictCkjdCodec.tryMapCkjdFile(file, expectedSourceAssetSize)
+            ?: throw IllegalArgumentException("Invalid CKJD file: ${file.absolutePath}")
+        mappedDict = parsed
+        readingMap = emptyMap()
+        sortedReadings = emptyArray()
+        isLoaded = true
+        _loadedCount.value = parsed.entryCount
+        parsed.entryCount
     }
 
-    internal fun loadOrBuildCkjdCacheForTest(
+    fun loadOrBuildCkjdCache(
         cacheFile: File,
         openGzipStream: () -> InputStream,
         expectedSourceAssetSize: Int = 0
-    ): Int {
-        synchronized(loadLock) {
-            val total = loadOrBuildCkjdCache(cacheFile, openGzipStream, expectedSourceAssetSize)
-            _loadedCount.value = total
-            return total
-        }
+    ): Int = synchronized(loadLock) {
+        val total = loadOrBuildCkjdCacheInternal(cacheFile, openGzipStream, expectedSourceAssetSize)
+        _loadedCount.value = total
+        total
     }
 
-    internal fun isUsingMappedDictForTest(): Boolean = mappedDict != null
+    val isUsingMappedDict: Boolean get() = mappedDict != null
 
-    internal fun loadConnectionFromStreamForTest(inputStream: InputStream) {
-        synchronized(loadLock) {
-            loadConnectionFromStream(inputStream)
-        }
+    fun loadConnectionFromStream(inputStream: InputStream): Int = synchronized(loadLock) {
+        loadConnectionFromStreamInternal(inputStream)
     }
 
-    internal fun loadSingleKanjiFromStreamForTest(inputStream: InputStream) {
-        synchronized(loadLock) {
-            loadSingleKanjiFromStream(inputStream)
-        }
+    fun loadSingleKanjiFromStream(inputStream: InputStream): Int = synchronized(loadLock) {
+        loadSingleKanjiFromStreamInternal(inputStream)
     }
 
-    private fun loadOrBuildCkjdCache(
+    private fun loadOrBuildCkjdCacheInternal(
         cacheFile: File,
         openGzipStream: () -> InputStream,
         expectedSourceAssetSize: Int
@@ -261,7 +242,7 @@ object JapaneseDictIndex {
         }
     }
 
-    private fun loadFromStream(raw: InputStream): Int {
+    private fun loadFromStreamInternal(raw: InputStream): Int {
         val rMap = HashMap<String, MutableList<JapaneseEntry>>(96_000)
         var total = 0
 
@@ -292,7 +273,7 @@ object JapaneseDictIndex {
         return total
     }
 
-    private fun loadConnectionFromStream(raw: InputStream): Int {
+    private fun loadConnectionFromStreamInternal(raw: InputStream): Int {
         DataInputStream(BufferedInputStream(GZIPInputStream(raw))).use { dis ->
             val p = dis.readUnsignedShort()
             val len = p * p
@@ -307,7 +288,7 @@ object JapaneseDictIndex {
         }
     }
 
-    private fun loadSingleKanjiFromStream(raw: InputStream): Int {
+    private fun loadSingleKanjiFromStreamInternal(raw: InputStream): Int {
         val map = HashMap<String, String>(4_096)
         GZIPInputStream(raw).use { gz ->
             BufferedReader(InputStreamReader(gz, Charsets.UTF_8)).use { reader ->
@@ -395,5 +376,15 @@ object JapaneseDictIndex {
             if (arr[mid] < target) lo = mid + 1 else hi = mid
         }
         return lo
+    }
+
+    companion object {
+        private const val TAG = "PadKeyExtJapanese"
+        private const val ASSET_NAME = "japanese_dict.bin"
+        private const val CONN_ASSET_NAME = "japanese_conn.bin"
+        private const val SINGLE_KANJI_ASSET_NAME = "japanese_single_kanji.bin"
+        private const val CACHE_DIR_NAME = "dict_cache"
+        private const val CACHE_FILE_NAME = "japanese_dict_v1.ckjd"
+        internal const val HEADER_SIZE = JapaneseDictCkjdCodec.HEADER_SIZE
     }
 }

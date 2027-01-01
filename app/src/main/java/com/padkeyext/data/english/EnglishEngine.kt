@@ -1,5 +1,6 @@
 package com.padkeyext.data.english
 
+import com.padkeyext.core.Clock
 import com.padkeyext.data.db.AppDatabase
 import com.padkeyext.data.db.UserWordEntity
 import com.padkeyext.data.pinyin.ComposingDisplayInfo
@@ -24,7 +25,13 @@ data class EnglishQueryResult(
  * Pure-Kotlin English word completion, contraction recovery, email domain completion,
  * weighted QWERTY typo correction, user learning & next-word prediction engine.
  */
-object EnglishEngine {
+class EnglishEngine(
+    private val dictIndex: EnglishDictIndex = com.padkeyext.AppContainer.current.englishDictIndex,
+    private val bigramIndex: EnglishBigramIndex = com.padkeyext.AppContainer.current.englishBigramIndex,
+    private val pinyinBigramIndex: PinyinBigramIndex = com.padkeyext.AppContainer.current.pinyinBigramIndex,
+    private val symbolRepositoryProvider: () -> SymbolRepository = { com.padkeyext.AppContainer.current.symbolRepository },
+    private val clock: Clock = Clock.SYSTEM
+) {
 
     private data class QwertyCoord(val x: Float, val y: Float)
 
@@ -47,143 +54,12 @@ object EnglishEngine {
         val score: Double
     )
 
-    val EMAIL_DOMAINS: List<String> = listOf(
-        "qq.com",
-        "gmail.com",
-        "163.com",
-        "outlook.com",
-        "icloud.com",
-        "foxmail.com",
-        "126.com",
-        "hotmail.com",
-        "live.com",
-        "proton.me",
-        "sina.com",
-        "edu.cn"
-    )
-
     enum class AutoCapMode {
         NONE,
         SENTENCE,
         WORDS,
         ALL_CHARS
     }
-
-    /**
-     * Unambiguous proper nouns (days, months, major languages/regions, and distinctive camel-case
-     * product names) that safely auto-capitalize when `enableAutoCap` is on (keeping raw input at #2).
-     */
-    private val AUTO_PROPER_NOUN_CASING: Map<String, String> = mapOf(
-        // Days of week
-        "monday" to "Monday",
-        "tuesday" to "Tuesday",
-        "wednesday" to "Wednesday",
-        "thursday" to "Thursday",
-        "friday" to "Friday",
-        "saturday" to "Saturday",
-        "sunday" to "Sunday",
-        // Months (skip "may" and "march" because they are common lowercase verbs/nouns!)
-        "january" to "January",
-        "february" to "February",
-        "april" to "April",
-        "june" to "June",
-        "july" to "July",
-        "august" to "August",
-        "september" to "September",
-        "october" to "October",
-        "november" to "November",
-        "december" to "December",
-        // Languages, nationalities & major places
-        "english" to "English",
-        "chinese" to "Chinese",
-        "japanese" to "Japanese",
-        "korean" to "Korean",
-        "french" to "French",
-        "german" to "German",
-        "spanish" to "Spanish",
-        "russian" to "Russian",
-        "america" to "America",
-        "american" to "American",
-        "europe" to "Europe",
-        "european" to "European",
-        "asia" to "Asia",
-        "asian" to "Asian",
-        "beijing" to "Beijing",
-        "shanghai" to "Shanghai",
-        "shenzhen" to "Shenzhen",
-        "guangzhou" to "Guangzhou",
-        "hangzhou" to "Hangzhou",
-        "tokyo" to "Tokyo",
-        "london" to "London",
-        "paris" to "Paris",
-        "california" to "California",
-        // Distinctive camel-case brands/products (never lowercase dev CLI identifiers)
-        "iphone" to "iPhone",
-        "ipad" to "iPad",
-        "ipod" to "iPod",
-        "imac" to "iMac",
-        "macbook" to "MacBook",
-        "macos" to "macOS",
-        "ios" to "iOS",
-        "airpods" to "AirPods",
-        "chatgpt" to "ChatGPT",
-        "openai" to "OpenAI",
-        "youtube" to "YouTube",
-        "linkedin" to "LinkedIn",
-        "whatsapp" to "WhatsApp",
-        "wechat" to "WeChat",
-        "tiktok" to "TikTok",
-        "playstation" to "PlayStation",
-        "xbox" to "Xbox"
-    )
-
-    /**
-     * Secondary proper-noun suggestions for developer/brand terms that are often typed lowercase in
-     * code/CLI (`github`, `kotlin`, `android`, `python`, `chisakey`): kept at #2 so lowercase stays Top-1.
-     */
-    private val SECONDARY_PROPER_NOUN_CASING: Map<String, String> = mapOf(
-        "china" to "China",
-        "japan" to "Japan",
-        "github" to "GitHub",
-        "gitlab" to "GitLab",
-        "google" to "Google",
-        "microsoft" to "Microsoft",
-        "android" to "Android",
-        "windows" to "Windows",
-        "linux" to "Linux",
-        "kotlin" to "Kotlin",
-        "python" to "Python",
-        "javascript" to "JavaScript",
-        "typescript" to "TypeScript",
-        "chisakey" to "ChisaKey"
-    )
-
-    /**
-     * Everyday modern tech terms, file extensions, protocols, and chat acronyms that must NEVER be
-     * auto-corrected away from the user's exact input.
-     */
-    private val PROTECTED_MODERN_WORDS: Set<String> = setOf(
-        // Chat & everyday acronyms
-        "ok", "okay", "lol", "lmao", "rofl", "idk", "tbh", "brb", "btw", "omg", "fyi",
-        "imo", "imho", "irl", "smh", "gg", "wp", "ez", "afk", "dm", "pm", "ty", "thx",
-        "pls", "plz", "np", "nvm", "rn", "tldr", "asap", "diy", "faq", "aka", "eta",
-        "rip", "vip", "wtf", "wth",
-        // Tech, file extensions, protocols & dev tools
-        "json", "yaml", "yml", "toml", "xml", "html", "htm", "css", "scss", "sql",
-        "csv", "tsv", "md", "txt", "pdf", "png", "jpg", "jpeg", "webp", "gif", "svg",
-        "mp3", "mp4", "mkv", "zip", "tar", "gz", "apk", "exe", "dmg", "iso",
-        "api", "sdk", "jdk", "ndk", "cli", "gui", "tui", "ide", "ime", "os", "ios",
-        "ip", "ipv4", "ipv6", "dns", "vpn", "ssh", "ssl", "tls", "http", "https",
-        "tcp", "udp", "url", "uri", "utf", "ascii", "git", "github", "gitlab",
-        "npm", "pnpm", "yarn", "pip", "adb", "wsl", "vm", "llm", "gpt", "ai", "ml",
-        "nlp", "ocr", "cpu", "gpu", "npu", "ram", "rom", "ssd", "hdd", "usb", "hdmi",
-        "wifi", "nfc", "gps", "led", "oled", "hdr", "fps", "dpi", "px", "dp", "sp",
-        "rgb", "hex", "regex", "sudo", "chmod", "grep", "curl", "wget", "bash", "zsh",
-        "kotlin", "java", "python", "rust", "golang", "typescript", "javascript",
-        "react", "vue", "nextjs", "docker", "linux", "ubuntu", "macos", "windows",
-        "android", "chrome", "firefox", "vscode", "figma", "notion", "slack",
-        "discord", "wechat", "alipay", "chisakey"
-    )
 
     private fun isVowel(c: Char): Boolean = c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u'
 
@@ -195,141 +71,6 @@ object EnglishEngine {
             (a == 'f' && b == 'v') || (a == 'v' && b == 'f') ||
             (a == 'g' && b == 'j') || (a == 'j' && b == 'g')
     }
-
-    /**
-     * Unambiguous apostrophe-stripped contractions: not valid everyday English words on their own,
-     * so when auto-correct is enabled they promote safely to Top-1 (with raw input kept at #2).
-     */
-    private val UNAMBIGUOUS_CONTRACTIONS: Map<String, String> = mapOf(
-        "im" to "I'm",
-        "ive" to "I've",
-        "dont" to "don't",
-        "doesnt" to "doesn't",
-        "didnt" to "didn't",
-        "cant" to "can't",
-        "wont" to "won't",
-        "isnt" to "isn't",
-        "arent" to "aren't",
-        "wasnt" to "wasn't",
-        "werent" to "weren't",
-        "havent" to "haven't",
-        "hasnt" to "hasn't",
-        "hadnt" to "hadn't",
-        "wouldnt" to "wouldn't",
-        "couldnt" to "couldn't",
-        "shouldnt" to "shouldn't",
-        "mustnt" to "mustn't",
-        "neednt" to "needn't",
-        "mightnt" to "mightn't",
-        "youre" to "you're",
-        "youve" to "you've",
-        "youll" to "you'll",
-        "youd" to "you'd",
-        "theyre" to "they're",
-        "theyve" to "they've",
-        "theyll" to "they'll",
-        "theyd" to "they'd",
-        "weve" to "we've",
-        "hes" to "he's",
-        "shes" to "she's",
-        "thats" to "that's",
-        "whats" to "what's",
-        "whos" to "who's",
-        "wheres" to "where's",
-        "whens" to "when's",
-        "whys" to "why's",
-        "hows" to "how's",
-        "theres" to "there's",
-        "heres" to "here's",
-        "lets" to "let's",
-        "aint" to "ain't",
-        "itll" to "it'll",
-        "thatll" to "that'll",
-        "oclock" to "o'clock",
-        "yall" to "y'all"
-    )
-
-    /**
-     * Ambiguous contractions whose bare form is also a common real word (`well`, `were`, `its`, `ill`, `id`):
-     * offered right behind Top-1 so real words are never hijacked.
-     */
-    private val AMBIGUOUS_CONTRACTIONS: Map<String, String> = mapOf(
-        "were" to "we're",
-        "well" to "we'll",
-        "ill" to "I'll",
-        "id" to "I'd",
-        "its" to "it's",
-        "hell" to "he'll",
-        "shell" to "she'll",
-        "wed" to "we'd",
-        "shed" to "she'd"
-    )
-
-    private val BUILTIN_NEXT_WORD_SEEDS: Map<String, List<String>> = mapOf(
-        "i" to listOf("am", "have", "think", "know", "will", "would", "can", "don't", "want", "was"),
-        "i'm" to listOf("not", "so", "sorry", "sure", "going", "good", "fine", "just"),
-        "i've" to listOf("been", "got", "never", "already", "seen"),
-        "i'll" to listOf("be", "let", "check", "send", "see", "get"),
-        "you" to listOf("are", "can", "have", "know", "want", "too", "soon", "guys"),
-        "you're" to listOf("welcome", "right", "not", "so", "going"),
-        "thank" to listOf("you", "god"),
-        "thanks" to listOf("for", "so", "a", "again"),
-        "good" to listOf("morning", "night", "afternoon", "evening", "luck", "job", "idea", "point"),
-        "how" to listOf("are", "about", "much", "many", "long", "do", "did", "to"),
-        "see" to listOf("you", "if", "what", "that", "it"),
-        "looking" to listOf("forward", "for", "at", "good"),
-        "look" to listOf("at", "for", "like", "forward"),
-        "have" to listOf("a", "to", "been", "you", "not", "any"),
-        "don't" to listOf("know", "worry", "think", "have", "want", "like", "mind"),
-        "can't" to listOf("wait", "believe", "even", "find", "do"),
-        "can" to listOf("you", "I", "we", "be", "not", "do"),
-        "could" to listOf("you", "be", "have", "not"),
-        "would" to listOf("you", "like", "be", "have", "love"),
-        "should" to listOf("be", "I", "we", "have"),
-        "will" to listOf("be", "you", "have", "do", "let"),
-        "it's" to listOf("a", "not", "okay", "fine", "good", "great", "been"),
-        "that's" to listOf("great", "good", "right", "true", "fine", "why", "awesome"),
-        "there" to listOf("is", "are", "was", "were"),
-        "here" to listOf("is", "are", "you", "we"),
-        "let" to listOf("me", "us", "you", "it"),
-        "let's" to listOf("go", "see", "do", "get", "try"),
-        "happy" to listOf("birthday", "new", "to"),
-        "best" to listOf("regards", "wishes", "way", "of"),
-        "no" to listOf("problem", "worries", "way", "thanks", "one"),
-        "of" to listOf("course", "the", "my", "this", "all"),
-        "in" to listOf("the", "a", "my", "this", "case"),
-        "on" to listOf("the", "my", "it", "time"),
-        "at" to listOf("the", "least", "all", "first"),
-        "for" to listOf("the", "you", "me", "a", "now"),
-        "to" to listOf("be", "do", "the", "get", "go", "see", "you"),
-        "with" to listOf("you", "the", "me", "my", "a"),
-        "are" to listOf("you", "we", "they", "not"),
-        "do" to listOf("you", "not", "it", "that"),
-        "did" to listOf("you", "not", "it", "that"),
-        "going" to listOf("to", "on", "well"),
-        "want" to listOf("to", "a", "some", "it"),
-        "need" to listOf("to", "a", "some", "help"),
-        "used" to listOf("to", "for"),
-        "able" to listOf("to"),
-        "nice" to listOf("to", "job", "work"),
-        "welcome" to listOf("to", "back"),
-        "sorry" to listOf("for", "about", "to", "I"),
-        "please" to listOf("let", "help", "send", "check", "wait"),
-        "just" to listOf("a", "want", "wanted", "let", "now", "in"),
-        "right" to listOf("now", "here", "away"),
-        "as" to listOf("soon", "well", "a"),
-        "so" to listOf("much", "good", "sorry", "far", "many"),
-        "very" to listOf("much", "good", "nice", "well"),
-        "too" to listOf("much", "many", "bad", "late"),
-        "a" to listOf("lot", "good", "few", "little", "bit", "great"),
-        "make" to listOf("sure", "it", "a", "sense"),
-        "take" to listOf("care", "a", "it", "your"),
-        "sounds" to listOf("good", "great", "like"),
-        "got" to listOf("it", "to", "a"),
-        "never" to listOf("mind", "been", "seen"),
-        "by" to listOf("the", "way"),
-        "not" to listOf("sure", "yet", "really", "at", "a")
-    )
 
     // In-memory cache of user-learned English words (code = lowercase, value = Pair(casedWord, useCount))
     private val userWords = ConcurrentHashMap<String, Pair<String, Int>>()
@@ -352,7 +93,7 @@ object EnglishEngine {
         userWords.putAll(next)
     }
 
-    internal fun clearUserWordsForTest() {
+    fun clearUserWords() {
         userWords.clear()
     }
 
@@ -371,7 +112,7 @@ object EnglishEngine {
         val prevKey = prevEnglishWord.trim().lowercase()
         scope.launch(Dispatchers.IO) {
             runCatching {
-                val now = System.currentTimeMillis()
+                val now = clock.nowMs()
                 val dao = database.userWordDao()
                 val existing = dao.findExact(key, trimmed)
                 if (existing != null) {
@@ -396,7 +137,7 @@ object EnglishEngine {
                 }
             }
             if (prevKey.length >= 1 && isAsciiEnglishWord(prevKey)) {
-                PinyinBigramIndex.recordUserEnglishBigram(prevKey, trimmed, scope, database)
+                pinyinBigramIndex.recordUserEnglishBigram(prevKey, trimmed, scope, database)
             }
         }
     }
@@ -502,7 +243,7 @@ object EnglishEngine {
         val seen = HashSet<String>(limit * 2)
 
         // 1. User-learned English bigrams first
-        for ((nextWord, _) in PinyinBigramIndex.lookupUserNextWords(prevLower, limit = limit)) {
+        for ((nextWord, _) in pinyinBigramIndex.lookupUserNextWords(prevLower, limit = limit)) {
             if (isAsciiEnglishWord(nextWord) && seen.add(nextWord.lowercase())) {
                 out.add(ImeCandidate(text = nextWord, commitText = nextWord, consumedLength = 0))
                 if (out.size >= limit) return out
@@ -515,7 +256,7 @@ object EnglishEngine {
             }
         }
         BUILTIN_NEXT_WORD_SEEDS[prevLower]?.forEach(::appendNext)
-        EnglishBigramIndex.lookupNextWords(prevLower)?.forEach(::appendNext)
+        bigramIndex.lookupNextWords(prevLower)?.forEach(::appendNext)
         return out
     }
 
@@ -582,8 +323,8 @@ object EnglishEngine {
             }
         }
 
-        val exactFreq = EnglishDictIndex.frequencyOf(lower)
-        val completions = EnglishDictIndex.lookupPrefix(lower, limit = 16)
+        val exactFreq = dictIndex.frequencyOf(lower)
+        val completions = dictIndex.lookupPrefix(lower, limit = 16)
         val userPrefixHits = userWords.entries
             .filter { it.key.startsWith(lower) }
             .sortedByDescending { it.value.second }
@@ -706,7 +447,7 @@ object EnglishEngine {
             }
         }
 
-        val directSymbols = SymbolRepository.matchDirectSymbols(lower, englishMode = true)
+        val directSymbols = symbolRepositoryProvider().matchDirectSymbols(lower, englishMode = true)
         if (directSymbols.isNotEmpty()) {
             var insertIdx = minOf(2, out.size)
             for (sym in directSymbols.take(2)) {
@@ -763,7 +504,7 @@ object EnglishEngine {
 
         fun checkOneEdit(cand: String, editCost: Double) {
             if (cand == lower) return
-            val freq = EnglishDictIndex.frequencyOf(cand)
+            val freq = dictIndex.frequencyOf(cand)
             if (freq >= minFreq) {
                 record(cand, freq, editCost, extraLen = 0)
             }
@@ -826,7 +567,7 @@ object EnglishEngine {
             val rowCurr = DoubleArray(maxColsCap)
 
             fun scanSlice(prefix2: String) {
-                EnglishDictIndex.forEachInPrefixRange(prefix2, maxScan = 16_000) { word, freq ->
+                dictIndex.forEachInPrefixRange(prefix2, maxScan = 16_000) { word, freq ->
                     if (freq < minFreq || word == lower) return@forEachInPrefixRange
                     val wLen = word.length
                     val canFull2Edit = len >= 5 && abs(wLen - len) <= 2
@@ -923,5 +664,18 @@ object EnglishEngine {
                 .thenByDescending { it.freq }
                 .thenBy { it.word }
         )
+    }
+
+    companion object {
+        val EMAIL_DOMAINS: List<String> get() = ENGLISH_EMAIL_DOMAINS
+        private val AUTO_PROPER_NOUN_CASING get() = ENGLISH_AUTO_PROPER_NOUN_CASING
+        private val SECONDARY_PROPER_NOUN_CASING get() = ENGLISH_SECONDARY_PROPER_NOUN_CASING
+        private val PROTECTED_MODERN_WORDS get() = ENGLISH_PROTECTED_MODERN_WORDS
+        private val UNAMBIGUOUS_CONTRACTIONS get() = ENGLISH_UNAMBIGUOUS_CONTRACTIONS
+        private val AMBIGUOUS_CONTRACTIONS get() = ENGLISH_AMBIGUOUS_CONTRACTIONS
+        private val BUILTIN_NEXT_WORD_SEEDS get() = ENGLISH_BUILTIN_NEXT_WORD_SEEDS
+
+        fun queryEmailCompletions(rawInput: String): List<ImeCandidate> =
+            com.padkeyext.AppContainer.current.englishEngine.queryEmailCompletions(rawInput)
     }
 }

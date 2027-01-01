@@ -20,9 +20,12 @@ internal object PinyinExtraRecall {
 
     fun isUrlTriggerPrefix(raw: String): Boolean = PinyinUrlDetector.isUrlTriggerPrefix(raw)
 
-    fun formatRadicalComposingDisplay(rawInput: String): ComposingDisplayInfo {
+    fun formatRadicalComposingDisplay(
+        rawInput: String,
+        radicalDictIndex: RadicalDictIndex = com.padkeyext.AppContainer.current.radicalDictIndex
+    ): ComposingDisplayInfo {
         val q = rawInput.substring(1)
-        val combined = RadicalDictIndex.parseCombinedQuery(q)
+        val combined = radicalDictIndex.parseCombinedQuery(q)
         val hint = if (combined != null) {
             if (combined.pinyinPart.isNotEmpty()) {
                 "部件 ${combined.radicalPart} · 音 ${combined.pinyinPart}"
@@ -39,10 +42,11 @@ internal object PinyinExtraRecall {
         rawInput: String,
         symbolUsage: Map<String, SymbolUsageEntity>,
         now: Long,
-        settings: PadKeySettings = AppPrefs.settings.value
+        settings: PadKeySettings = AppPrefs.settings.value,
+        radicalDictIndex: RadicalDictIndex = com.padkeyext.AppContainer.current.radicalDictIndex
     ): List<ImeCandidate> {
         val radicalQuery = rawInput.substring(1)
-        val entries = RadicalDictIndex.search(
+        val entries = radicalDictIndex.search(
             query = radicalQuery,
             usageMap = symbolUsage,
             now = now,
@@ -72,7 +76,11 @@ internal object PinyinExtraRecall {
         out: MutableList<ImeCandidate>,
         seen: MutableSet<String>,
         now: Long = System.currentTimeMillis(),
-        isNoLearningField: Boolean = false
+        isNoLearningField: Boolean = false,
+        transientLexicon: ClipboardTransientLexicon = com.padkeyext.AppContainer.current.clipboardTransientLexicon,
+        englishDictIndex: EnglishDictIndex = com.padkeyext.AppContainer.current.englishDictIndex,
+        symbolRepository: SymbolRepository = com.padkeyext.AppContainer.current.symbolRepository,
+        symbolAssetsIndex: SymbolAssetsIndex = com.padkeyext.AppContainer.current.symbolAssetsIndex
     ) {
         fun addUnique(candidate: ImeCandidate): Boolean {
             if (out.size >= 160) return false
@@ -86,7 +94,7 @@ internal object PinyinExtraRecall {
         // 6b. Clipboard transient lexicon: borrow just-copied rare names for a short in-memory window.
         //     Never recalls inside no-learning (password/incognito) fields and respects the setting switch.
         if (settings.enableClipboardTransientLexicon && clean.length >= 3 && !isNoLearningField) {
-            val clipHits = ClipboardTransientLexicon.lookup(clean, nowMs = now, limit = 2)
+            val clipHits = transientLexicon.lookup(clean, nowMs = now, limit = 2)
             if (clipHits.isNotEmpty()) {
                 val isPureAbbr = PinyinSegmenter.segment(clean).all { !PinyinSegmenter.isValidSyllable(it) }
                 var insertIdx = when {
@@ -133,12 +141,12 @@ internal object PinyinExtraRecall {
         }
 
         // 7. Bilingual bonus: valid English word typed in Chinese mode as secondary candidate
-        if (clean.length >= 3 && EnglishDictIndex.isExactWord(clean)) {
+        if (clean.length >= 3 && englishDictIndex.isExactWord(clean)) {
             addUnique(ImeCandidate(text = clean, consumedLength = rawInput.length))
         }
 
         // 8. Direct non-v math / physics / Greek / unit symbol association (respects master switch, category filter, block & demote)
-        val directSymbols = SymbolRepository.matchDirectSymbols(clean, englishMode = false, settings = settings)
+        val directSymbols = symbolRepository.matchDirectSymbols(clean, englishMode = false, settings = settings)
         if (directSymbols.isNotEmpty()) {
             val demotedSet = settings.demotedSuggestSymbols
             // Never insert a direct symbol at slot 0 when Chinese candidates already exist. A raw
@@ -194,7 +202,7 @@ internal object PinyinExtraRecall {
             clean.length >= 2 &&
             !isTwoLetterAbbrev
         ) {
-            val emojiHits = SymbolAssetsIndex.matchEmojisForPinyin(clean, limit = 6)
+            val emojiHits = symbolAssetsIndex.matchEmojisForPinyin(clean, limit = 6)
                 .filter { it.symbol !in settings.blockedSuggestSymbols && it.symbol !in seen }
             if (emojiHits.isNotEmpty()) {
                 val maxEmojis = if (isSingleSyllable) 1 else 2
@@ -280,7 +288,7 @@ internal object PinyinExtraRecall {
             clean.length >= 2 &&
             !isTwoLetterAbbrev
         ) {
-            val kaomojiHits = SymbolAssetsIndex.matchKaomojisForPinyin(clean, limit = 4)
+            val kaomojiHits = symbolAssetsIndex.matchKaomojisForPinyin(clean, limit = 4)
             val minSlot = if (out.isNotEmpty()) 1 else 0
             val defaultSlot = if (isSingleSyllable) 7 else 5
             for (kEntry in kaomojiHits) {

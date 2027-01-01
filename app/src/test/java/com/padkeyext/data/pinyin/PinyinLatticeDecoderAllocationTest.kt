@@ -1,5 +1,6 @@
 package com.padkeyext.data.pinyin
 
+import com.padkeyext.AppContainer
 import com.padkeyext.data.prefs.PadKeySettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -30,18 +31,21 @@ class PinyinLatticeDecoderAllocationTest {
         /** Recorded pre-P1-4 baseline on this exact 15+ char suite: 1,402,523 B (~1369.7 KB/decode). */
         private const val LEGACY_BASELINE_BYTES_PER_DECODE = 1_402_523.0
 
+        private val container = AppContainer.createIsolated()
+
         @JvmStatic
         @BeforeClass
         fun setUpDicts() {
+            AppContainer.install(container)
             fun findAsset(name: String): File = listOf(
                 File("src/main/assets/$name"),
                 File("app/src/main/assets/$name"),
                 File("../app/src/main/assets/$name")
             ).first { it.isFile }
 
-            PinyinDictIndex.loadFromFileForTest(findAsset("pinyin_dict.bin"))
-            PinyinBigramIndex.loadFromFileForTest(findAsset("pinyin_bigram.bin"))
-            PinyinCollocationLm.loadFromFileForTest(findAsset("pinyin_lm.bin"))
+            container.pinyinDictIndex.loadFromFile(findAsset("pinyin_dict.bin"))
+            container.pinyinBigramIndex.loadFromFile(findAsset("pinyin_bigram.bin"))
+            container.collocationLm.loadBuiltInFromFile(findAsset("pinyin_lm.bin"))
         }
 
         private val threadBean: Any by lazy {
@@ -132,17 +136,17 @@ class PinyinLatticeDecoderAllocationTest {
         // Warmup JIT
         repeat(40) { idx ->
             val s = SENTENCES_15PLUS[idx % SENTENCES_15PLUS.size]
-            PinyinLatticeDecoder.clearPrefixCache()
-            val res = PinyinLatticeDecoder.composeLatticeSentencesDetailed(s, options, now = FIXED_NOW)
+            container.pinyinLatticeDecoder.clearPrefixCache()
+            val res = container.pinyinLatticeDecoder.composeLatticeSentencesDetailed(s, options, now = FIXED_NOW)
             assertTrue(res.isNotEmpty())
         }
 
         val iterations = 150
         val sampleOutputs = ArrayList<String>(SENTENCES_15PLUS.size)
         for (s in SENTENCES_15PLUS) {
-            PinyinLatticeDecoder.clearPrefixCache()
+            container.pinyinLatticeDecoder.clearPrefixCache()
             sampleOutputs.add(
-                PinyinLatticeDecoder.composeLatticeSentencesDetailed(s, options, now = FIXED_NOW)
+                container.pinyinLatticeDecoder.composeLatticeSentencesDetailed(s, options, now = FIXED_NOW)
                     .first().text
             )
         }
@@ -152,8 +156,8 @@ class PinyinLatticeDecoderAllocationTest {
         var sink = 0
         for (i in 0 until iterations) {
             val s = SENTENCES_15PLUS[i % SENTENCES_15PLUS.size]
-            PinyinLatticeDecoder.clearPrefixCache()
-            val res = PinyinLatticeDecoder.composeLatticeSentencesDetailed(s, options, now = FIXED_NOW)
+            container.pinyinLatticeDecoder.clearPrefixCache()
+            val res = container.pinyinLatticeDecoder.composeLatticeSentencesDetailed(s, options, now = FIXED_NOW)
             sink += res.size
         }
         val elapsedNs = System.nanoTime() - timeBeforeNs

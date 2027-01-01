@@ -29,27 +29,37 @@ class Wave1DecoderAndBigramTest {
         ).firstOrNull { it.exists() }
             ?: error("Cannot locate $name from ${File(".").absolutePath}")
 
+        private val container = AppContainer.createIsolated()
+
         @JvmStatic
         @BeforeClass
         fun loadRealAssets() {
-            PinyinDictIndex.loadFromFileForTest(locateAsset("pinyin_dict.bin"))
-            PinyinBigramIndex.loadFromFileForTest(locateAsset("pinyin_bigram.bin"))
-            PinyinCollocationLm.loadFromFileForTest(locateAsset("pinyin_lm.bin"))
-            locateAsset("english_dict.bin").inputStream().use { EnglishDictIndex.loadFromStreamForTest(it) }
-            locateAsset("english_bigram.bin").inputStream().use { EnglishBigramIndex.loadFromStreamForTest(it) }
+            AppContainer.install(container)
+            container.pinyinDictIndex.loadFromFile(locateAsset("pinyin_dict.bin"))
+            container.pinyinBigramIndex.loadFromFile(locateAsset("pinyin_bigram.bin"))
+            container.collocationLm.loadBuiltInFromFile(locateAsset("pinyin_lm.bin"))
+            locateAsset("english_dict.bin").inputStream().use { container.englishDictIndex.loadFromStream(it) }
+            locateAsset("english_bigram.bin").inputStream().use { container.englishBigramIndex.loadFromStream(it) }
         }
     }
 
+    private val engine get() = container.pinyinEngine
+    private val extDict get() = container.extensionDictManager
+    private val enBigram get() = container.englishBigramIndex
+    private val enEngine get() = container.englishEngine
+    private val lm get() = container.collocationLm
+
     @Before
     fun resetState() {
-        PinyinEngine.clearAllDemotionsForTest()
-        PinyinBigramIndex.clearUserBigramsForTest()
-        ExtensionDictManager.setEntriesForTest(emptyMap(), emptyMap())
+        AppContainer.install(container)
+        engine.clearAllDemotions()
+        container.pinyinBigramIndex.clearUserBigrams()
+        extDict.setInMemoryEntries(emptyMap(), emptyMap())
     }
 
     @Test
     fun a1_rawInputPrefixEscapeHatchPreservedWhenTypoRewriteFires() {
-        val soliyo = PinyinEngine.queryAll("soliyo", emptyMap(), PadKeySettings()).candidates
+        val soliyo = engine.queryAll("soliyo", emptyMap(), PadKeySettings()).candidates
         val soPrefixIdx = soliyo.indexOfFirst { it.text.length == 1 && it.consumedLength == 2 }
         val sSingleIdx = soliyo.indexOfFirst { it.text.length == 1 && it.consumedLength == 1 }
         assertTrue(
@@ -57,7 +67,7 @@ class Wave1DecoderAndBigramTest {
             soPrefixIdx in 0..12 && sSingleIdx in 0..15
         )
 
-        val haxilei = PinyinEngine.queryAll("haxileisoliyo", emptyMap(), PadKeySettings()).candidates
+        val haxilei = engine.queryAll("haxileisoliyo", emptyMap(), PadKeySettings()).candidates
         val hasRawPrefix = haxilei.take(12).any { it.text == "哈希" || it.text == "哈" }
         assertTrue(
             "Raw prefix words ('哈希'/'哈') must surface promptly in top-12 for 'haxileisoliyo': ${haxilei.take(16).map { it.text }}",
@@ -67,7 +77,7 @@ class Wave1DecoderAndBigramTest {
 
     @Test
     fun a2_invalidRawCarvedOAndNoisyFullLengthSentencesDoNotBuryPrefixWords() {
-        val cands = PinyinEngine.queryAll("dingdonhji", emptyMap(), PadKeySettings()).candidates
+        val cands = engine.queryAll("dingdonhji", emptyMap(), PadKeySettings()).candidates
         val top12 = cands.take(12).map { it.text }
         val dingdongIdx = top12.indexOf("叮咚")
         assertTrue(
@@ -83,7 +93,7 @@ class Wave1DecoderAndBigramTest {
     @Test
     fun a3_exactWholeWordAndCollocatedCompositionBeatUncollocatedFuzzyChar() {
         val settings = PadKeySettings(fuzzyNasal = true)
-        val cands = PinyinEngine.queryAll("tuanyuanzheng", emptyMap(), settings).candidates
+        val cands = engine.queryAll("tuanyuanzheng", emptyMap(), settings).candidates
         val top10 = cands.take(10).map { it.text }
         assertFalse(
             "Fuzzy single-char '团圆真' must not hijack #1 ahead of exact 'zheng' candidates: $top10",
@@ -102,11 +112,11 @@ class Wave1DecoderAndBigramTest {
             "长甸街道" to 10, "张甸街道" to 10, "彰东街道" to 10, "招堤街道" to 10,
             "镇东街道" to 10, "郑店街道" to 10, "重点解读" to 200
         )
-        ExtensionDictManager.setEntriesForTest(
+        extDict.setInMemoryEntries(
             entries = emptyMap(),
             abbrEntries = mapOf("zdjd" to fakeStreets)
         )
-        val cands = PinyinEngine.queryAll("zdjd", emptyMap(), PadKeySettings()).candidates.map { it.text }
+        val cands = engine.queryAll("zdjd", emptyMap(), PadKeySettings()).candidates.map { it.text }
         assertFalse(
             "Pure-initial 'zdjd' must not be flooded by grassroots *街道 ext entries: ${cands.take(20)}",
             cands.take(20).any { it.endsWith("街道") }
@@ -123,12 +133,12 @@ class Wave1DecoderAndBigramTest {
 
         // Direct exact lookup with soft person-name penalty:
         // 1) When a normal everyday word shares the pinyin (e.g. `wangming` -> `网名`), the normal word stays #1.
-        val wm = PinyinEngine.queryAll("wangming", emptyMap(), settings).candidates.map { it.text }
+        val wm = engine.queryAll("wangming", emptyMap(), settings).candidates.map { it.text }
         assertEquals("Everyday word '网名' must beat soft-penalized person names: ${wm.take(8)}", "网名", wm.firstOrNull())
 
         // 2) When no normal whole word exists (e.g. `zhugeliang`), well-known `诸葛亮` beats zero-collocation
         //    Frankenstein glue (`逐个两`, `祝格里昂`) instead of being buried, and uncollocated glue is capped!
-        val zgl = PinyinEngine.queryAll("zhugeliang", emptyMap(), settings).candidates.map { it.text }
+        val zgl = engine.queryAll("zhugeliang", emptyMap(), settings).candidates.map { it.text }
         val zglIdx = zgl.indexOf("诸葛亮")
         assertTrue(
             "Well-known '诸葛亮' must surface promptly (top-5) ahead of Frankenstein glue: idx=$zglIdx, top12=${zgl.take(12)}",
@@ -140,11 +150,11 @@ class Wave1DecoderAndBigramTest {
         )
 
         // Multi-word sentence: filtered person name still stays excluded from sentence DAGs.
-        val sentence = PinyinEngine.queryAll("wohezhugelianghenhao", emptyMap(), settings).candidates.map { it.text }
+        val sentence = engine.queryAll("wohezhugelianghenhao", emptyMap(), settings).candidates.map { it.text }
         assertFalse("Filtered '诸葛亮' must remain excluded from multi-word sentences", sentence.any { it.contains("诸葛亮") })
 
         // Step-4 prefix recall includes enabled ext-dict exact lead matches (e.g. 关羽 in guanyuzhige).
-        val guanyu = PinyinEngine.queryAll("guanyuzhige", emptyMap(), settings).candidates.map { it.text }
+        val guanyu = engine.queryAll("guanyuzhige", emptyMap(), settings).candidates.map { it.text }
         assertTrue(
             "'关羽' should appear in Step-4 prefix candidates of 'guanyuzhige': ${guanyu.take(20)}",
             guanyu.take(24).contains("关羽")
@@ -153,14 +163,14 @@ class Wave1DecoderAndBigramTest {
 
     @Test
     fun englishBigramAssetLoadsAndPredictsNaturalNextWords() {
-        assertTrue("Expected >= 15,000 English bigram triggers", EnglishBigramIndex.triggerCount() >= 15_000)
-        val afterLooking = EnglishEngine.queryNextWordPredictions("I am looking ").map { it.text.lowercase() }
+        assertTrue("Expected >= 15,000 English bigram triggers", enBigram.triggerCount() >= 15_000)
+        val afterLooking = enEngine.queryNextWordPredictions("I am looking ").map { it.text.lowercase() }
         assertTrue("Expected 'for'/'forward' after 'looking': $afterLooking", "for" in afterLooking && "forward" in afterLooking)
 
-        val afterOpen = EnglishEngine.queryNextWordPredictions("This is an open ").map { it.text.lowercase() }
+        val afterOpen = enEngine.queryNextWordPredictions("This is an open ").map { it.text.lowercase() }
         assertTrue("Expected 'source' after 'open': $afterOpen", "source" in afterOpen)
 
-        val afterGood = EnglishEngine.queryNextWordPredictions("good ").map { it.text.lowercase() }
+        val afterGood = enEngine.queryNextWordPredictions("good ").map { it.text.lowercase() }
         assertEquals("Conversational seed 'morning' stays #1 after 'good'", "morning", afterGood.firstOrNull())
     }
 
@@ -197,10 +207,10 @@ class Wave1DecoderAndBigramTest {
         val builtInLm = locateAsset("pinyin_lm.bin")
         assertTrue(
             "Built-in CKBF v1 pinyin_lm.bin must validate > 10M entries",
-            (PinyinCollocationLm.validateExternalLmFile(builtInLm) ?: 0) >= 10_000_000
+            (lm.validateExternalLmFile(builtInLm) ?: 0) >= 10_000_000
         )
-        assertTrue("Built-in CKBF v1 must recall '人工智能' > 17.5", PinyinCollocationLm.lookupScore("人工智能") > 17.5)
-        assertTrue("Built-in CKBF v1 must recall '的$' > 14.0", PinyinCollocationLm.lookupScore("的$") > 14.0)
+        assertTrue("Built-in CKBF v1 must recall '人工智能' > 17.5", lm.lookupScore("人工智能") > 17.5)
+        assertTrue("Built-in CKBF v1 must recall '的$' > 14.0", lm.lookupScore("的$") > 14.0)
 
         // 4. If local wanxiang-lts-zh-hans.gram is present (dev machine), verify live mmap & cleanup
         val localGram = listOf(
@@ -209,18 +219,18 @@ class Wave1DecoderAndBigramTest {
         ).firstOrNull { it.isFile }
         if (localGram != null) {
             try {
-                assertTrue("validateGramFile must accept local wanxiang .gram", (PinyinCollocationLm.validateGramFile(localGram) ?: 0) > 1_000_000)
-                assertTrue(PinyinCollocationLm.loadExternalGram(localGram))
-                assertTrue(PinyinCollocationLm.isExternalGramLoaded())
-                assertTrue("Expected '周边餐馆' > 17.0 in wanxiang .gram", PinyinCollocationLm.lookupScore("周边餐馆") > 17.0)
-                assertTrue("Expected '最佳导演奖' > 20.0 in wanxiang .gram", PinyinCollocationLm.lookupScore("最佳导演奖") > 20.0)
+                assertTrue("validateGramFile must accept local wanxiang .gram", (lm.validateGramFile(localGram) ?: 0) > 1_000_000)
+                assertTrue(lm.loadExternalGram(localGram))
+                assertTrue(lm.isExternalGramLoaded())
+                assertTrue("Expected '周边餐馆' > 17.0 in wanxiang .gram", lm.lookupScore("周边餐馆") > 17.0)
+                assertTrue("Expected '最佳导演奖' > 20.0 in wanxiang .gram", lm.lookupScore("最佳导演奖") > 20.0)
                 assertTrue(
                     "Expected cross-boundary bonus for 周边|餐馆",
-                    PinyinCollocationLm.transitionBonus("周边", "餐馆", isSentenceEnd = false) > 3.5
+                    lm.transitionBonus("周边", "餐馆", isSentenceEnd = false) > 3.5
                 )
             } finally {
-                PinyinCollocationLm.clearExternalGram()
-                assertFalse(PinyinCollocationLm.isExternalGramLoaded())
+                lm.clearExternalGram()
+                assertFalse(lm.isExternalGramLoaded())
             }
         }
     }

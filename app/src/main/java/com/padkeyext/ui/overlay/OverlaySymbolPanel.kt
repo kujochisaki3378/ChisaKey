@@ -102,11 +102,12 @@ internal fun SymbolGridContent(
     val isCustomGroupTab = state.query.isEmpty() && SymbolGroupKey.customPrefixOf(state.activeGroupKey) != null
     val isKaomojiTab = state.query.isEmpty() && !isCustomGroupTab && state.activeGroupKey == SymbolGroupKey.builtIn(SymbolRepository.CAT_KAOMOJI)
     val isEmojiTab = state.query.isEmpty() && !isCustomGroupTab && state.activeGroupKey == SymbolGroupKey.builtIn(SymbolRepository.CAT_EMOJI)
-    val customKaomojis by CustomLexiconStore.customKaomojis.collectAsState()
+    val customLexiconStore = remember { com.padkeyext.AppContainer.current.customLexiconStore }
+    val customKaomojis by customLexiconStore.customKaomojis.collectAsState()
     val customKaomojiSet = remember(customKaomojis) { customKaomojis.map { it.symbol }.toHashSet() }
-    val customEmojis by CustomLexiconStore.customEmojis.collectAsState()
+    val customEmojis by customLexiconStore.customEmojis.collectAsState()
     val customEmojiSet = remember(customEmojis) { customEmojis.map { it.symbol }.toHashSet() }
-    val customGroups by CustomLexiconStore.customVGroups.collectAsState()
+    val customGroups by customLexiconStore.customVGroups.collectAsState()
 
     val baseKaomojiSubTabs = remember { listOf("全部", "常用", "开心", "卖萌", "委屈", "无语", "动作", "自定义") }
     val kaomojiSubTabs = remember(state.symbolItems, isKaomojiTab) {

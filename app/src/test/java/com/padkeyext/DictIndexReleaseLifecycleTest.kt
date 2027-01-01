@@ -24,6 +24,10 @@ import java.util.zip.GZIPOutputStream
  */
 class DictIndexReleaseLifecycleTest {
 
+    private val jaDict = JapaneseDictIndex()
+    private val jaEngine = JapaneseEngine(dictIndex = jaDict)
+    private val radicalDict = RadicalDictIndex()
+
     private fun findAsset(name: String): File = listOf(
         File("src/main/assets/$name"),
         File("app/src/main/assets/$name")
@@ -31,19 +35,19 @@ class DictIndexReleaseLifecycleTest {
 
     private fun loadRealJapaneseAssets() {
         findAsset("japanese_dict.bin").inputStream().use {
-            JapaneseDictIndex.loadFromStreamForTest(it)
+            jaDict.loadFromStream(it)
         }
         findAsset("japanese_conn.bin").inputStream().use {
-            JapaneseDictIndex.loadConnectionFromStreamForTest(it)
+            jaDict.loadConnectionFromStream(it)
         }
         findAsset("japanese_single_kanji.bin").inputStream().use {
-            JapaneseDictIndex.loadSingleKanjiFromStreamForTest(it)
+            jaDict.loadSingleKanjiFromStream(it)
         }
     }
 
     private fun loadRealRadicalAsset() {
         findAsset("radical_pinyin.bin").inputStream().use {
-            RadicalDictIndex.loadFromGzipStreamForTest(it)
+            radicalDict.loadFromGzipStream(it)
         }
     }
 
@@ -66,44 +70,44 @@ class DictIndexReleaseLifecycleTest {
     fun japaneseDictLoadReleaseReloadIsIdempotentAndRestoresQueries() {
         try {
             loadRealJapaneseAssets()
-            val initialCount = JapaneseDictIndex.loadedCount.value
+            val initialCount = jaDict.loadedCount.value
             assertTrue("Expected >= 200k Japanese entries, got $initialCount", initialCount >= 200_000)
-            assertTrue(JapaneseDictIndex.isLoaded())
-            assertTrue(JapaneseDictIndex.lookupExact("にほんご").any { it.surface == "日本語" })
-            assertTrue(JapaneseDictIndex.lookupPrefix("にほん").isNotEmpty())
-            assertTrue(JapaneseDictIndex.lookupSingleKanji("ち").contains("知"))
-            assertTrue(JapaneseEngine.queryAll("nihongo").candidates.any { it.text == "日本語" })
+            assertTrue(jaDict.isLoaded())
+            assertTrue(jaDict.lookupExact("にほんご").any { it.surface == "日本語" })
+            assertTrue(jaDict.lookupPrefix("にほん").isNotEmpty())
+            assertTrue(jaDict.lookupSingleKanji("ち").contains("知"))
+            assertTrue(jaEngine.queryAll("nihongo").candidates.any { it.text == "日本語" })
 
             // First release clears all tables & resets loadedCount/isLoaded
-            JapaneseDictIndex.release()
-            assertEquals(0, JapaneseDictIndex.loadedCount.value)
-            assertFalse(JapaneseDictIndex.isLoaded())
-            assertTrue(JapaneseDictIndex.lookupExact("にほんご").isEmpty())
-            assertTrue(JapaneseDictIndex.lookupPrefix("にほん").isEmpty())
-            assertTrue(JapaneseDictIndex.lookupSingleKanji("ち").isEmpty())
-            assertEquals(0, JapaneseDictIndex.connectionCost(1, 1))
+            jaDict.release()
+            assertEquals(0, jaDict.loadedCount.value)
+            assertFalse(jaDict.isLoaded())
+            assertTrue(jaDict.lookupExact("にほんご").isEmpty())
+            assertTrue(jaDict.lookupPrefix("にほん").isEmpty())
+            assertTrue(jaDict.lookupSingleKanji("ち").isEmpty())
+            assertEquals(0, jaDict.connectionCost(1, 1))
 
             // Second release is idempotent and safe
-            JapaneseDictIndex.release()
-            assertEquals(0, JapaneseDictIndex.loadedCount.value)
-            assertFalse(JapaneseDictIndex.isLoaded())
+            jaDict.release()
+            assertEquals(0, jaDict.loadedCount.value)
+            assertFalse(jaDict.isLoaded())
 
             // Reload restores exact counts and full query functionality (incl. Viterbi POS decoding)
             loadRealJapaneseAssets()
-            assertEquals(initialCount, JapaneseDictIndex.loadedCount.value)
-            assertTrue(JapaneseDictIndex.isLoaded())
-            assertTrue(JapaneseDictIndex.lookupExact("にほんご").any { it.surface == "日本語" })
-            assertTrue(JapaneseDictIndex.lookupPrefix("にほん").isNotEmpty())
-            assertTrue(JapaneseDictIndex.lookupSingleKanji("ち").contains("知"))
-            val reloadedQuery = JapaneseEngine.queryAll("nihongo").candidates.map { it.text }
+            assertEquals(initialCount, jaDict.loadedCount.value)
+            assertTrue(jaDict.isLoaded())
+            assertTrue(jaDict.lookupExact("にほんご").any { it.surface == "日本語" })
+            assertTrue(jaDict.lookupPrefix("にほん").isNotEmpty())
+            assertTrue(jaDict.lookupSingleKanji("ち").contains("知"))
+            val reloadedQuery = jaEngine.queryAll("nihongo").candidates.map { it.text }
             assertTrue("Expected 日本語 after reload, got $reloadedQuery", "日本語" in reloadedQuery)
-            val sentence = JapaneseEngine.queryAll("watashihanihongogasuki").candidates.map { it.text }
+            val sentence = jaEngine.queryAll("watashihanihongogasuki").candidates.map { it.text }
             assertTrue(
                 "Expected 私は日本語が好き in top 2 after reload, got $sentence",
                 sentence.take(2).contains("私は日本語が好き")
             )
         } finally {
-            if (!JapaneseDictIndex.isLoaded()) {
+            if (!jaDict.isLoaded()) {
                 loadRealJapaneseAssets()
             }
         }
@@ -118,47 +122,47 @@ class DictIndexReleaseLifecycleTest {
         )
         try {
             loadRealRadicalAsset()
-            val initialCount = RadicalDictIndex.loadedCount.value
+            val initialCount = radicalDict.loadedCount.value
             assertTrue("Expected >= 100k radical entries, got $initialCount", initialCount >= 100_000)
-            assertTrue(RadicalDictIndex.isLoaded())
-            assertTrue(RadicalDictIndex.lookupPinyin("林").isNotEmpty())
+            assertTrue(radicalDict.isLoaded())
+            assertTrue(radicalDict.lookupPinyin("林").isNotEmpty())
             assertTrue(
-                RadicalDictIndex.search("mumu", emptyMap(), settings = strictSettings)
+                radicalDict.search("mumu", emptyMap(), settings = strictSettings)
                     .any { it.symbol == "林" }
             )
             assertTrue(
-                RadicalDictIndex.search("muvlin", emptyMap(), settings = strictSettings)
+                radicalDict.search("muvlin", emptyMap(), settings = strictSettings)
                     .any { it.symbol == "林" }
             )
 
             // First release clears all tables & resets loadedCount/isLoaded
-            RadicalDictIndex.release()
-            assertEquals(0, RadicalDictIndex.loadedCount.value)
-            assertFalse(RadicalDictIndex.isLoaded())
-            assertEquals("", RadicalDictIndex.lookupPinyin("林"))
-            assertTrue(RadicalDictIndex.search("mumu", emptyMap(), settings = strictSettings).isEmpty())
-            assertTrue(RadicalDictIndex.search("muvlin", emptyMap(), settings = strictSettings).isEmpty())
+            radicalDict.release()
+            assertEquals(0, radicalDict.loadedCount.value)
+            assertFalse(radicalDict.isLoaded())
+            assertEquals("", radicalDict.lookupPinyin("林"))
+            assertTrue(radicalDict.search("mumu", emptyMap(), settings = strictSettings).isEmpty())
+            assertTrue(radicalDict.search("muvlin", emptyMap(), settings = strictSettings).isEmpty())
 
             // Second release is idempotent and safe
-            RadicalDictIndex.release()
-            assertEquals(0, RadicalDictIndex.loadedCount.value)
-            assertFalse(RadicalDictIndex.isLoaded())
+            radicalDict.release()
+            assertEquals(0, radicalDict.loadedCount.value)
+            assertFalse(radicalDict.isLoaded())
 
             // Reload restores exact counts and both radical-only and combined u<部件>v<读音> queries
             loadRealRadicalAsset()
-            assertEquals(initialCount, RadicalDictIndex.loadedCount.value)
-            assertTrue(RadicalDictIndex.isLoaded())
-            assertTrue(RadicalDictIndex.lookupPinyin("林").isNotEmpty())
+            assertEquals(initialCount, radicalDict.loadedCount.value)
+            assertTrue(radicalDict.isLoaded())
+            assertTrue(radicalDict.lookupPinyin("林").isNotEmpty())
             assertTrue(
-                RadicalDictIndex.search("mumu", emptyMap(), settings = strictSettings)
+                radicalDict.search("mumu", emptyMap(), settings = strictSettings)
                     .any { it.symbol == "林" }
             )
             assertTrue(
-                RadicalDictIndex.search("muvlin", emptyMap(), settings = strictSettings)
+                radicalDict.search("muvlin", emptyMap(), settings = strictSettings)
                     .any { it.symbol == "林" }
             )
         } finally {
-            if (!RadicalDictIndex.isLoaded()) {
+            if (!radicalDict.isLoaded()) {
                 loadRealRadicalAsset()
             }
         }
@@ -191,34 +195,34 @@ class DictIndexReleaseLifecycleTest {
                 Callable {
                     startGate.await(5, TimeUnit.SECONDS)
                     repeat(40) {
-                        JapaneseDictIndex.loadFromStreamForTest(ByteArrayInputStream(miniJaDict))
-                        JapaneseDictIndex.loadConnectionFromStreamForTest(ByteArrayInputStream(miniJaConn))
-                        JapaneseDictIndex.loadSingleKanjiFromStreamForTest(ByteArrayInputStream(miniJaSingle))
-                        JapaneseDictIndex.release()
+                        jaDict.loadFromStream(ByteArrayInputStream(miniJaDict))
+                        jaDict.loadConnectionFromStream(ByteArrayInputStream(miniJaConn))
+                        jaDict.loadSingleKanjiFromStream(ByteArrayInputStream(miniJaSingle))
+                        jaDict.release()
                     }
                 },
                 Callable {
                     startGate.await(5, TimeUnit.SECONDS)
                     repeat(200) {
-                        JapaneseDictIndex.lookupExact("にほんご")
-                        JapaneseDictIndex.lookupPrefix("にほん")
-                        JapaneseDictIndex.lookupSingleKanji("ち")
-                        JapaneseDictIndex.connectionCost(1, 1)
+                        jaDict.lookupExact("にほんご")
+                        jaDict.lookupPrefix("にほん")
+                        jaDict.lookupSingleKanji("ち")
+                        jaDict.connectionCost(1, 1)
                     }
                 },
                 Callable {
                     startGate.await(5, TimeUnit.SECONDS)
                     repeat(40) {
-                        RadicalDictIndex.loadFromLinesForTest(miniRadLines.asSequence())
-                        RadicalDictIndex.release()
+                        radicalDict.loadFromLines(miniRadLines.asSequence())
+                        radicalDict.release()
                     }
                 },
                 Callable {
                     startGate.await(5, TimeUnit.SECONDS)
                     repeat(200) {
-                        RadicalDictIndex.search("mumu", emptyMap(), settings = strictSettings)
-                        RadicalDictIndex.search("muvlin", emptyMap(), settings = strictSettings)
-                        RadicalDictIndex.lookupPinyin("林")
+                        radicalDict.search("mumu", emptyMap(), settings = strictSettings)
+                        radicalDict.search("muvlin", emptyMap(), settings = strictSettings)
+                        radicalDict.lookupPinyin("林")
                     }
                 }
             )
@@ -227,17 +231,17 @@ class DictIndexReleaseLifecycleTest {
             futures.forEach { it.get(15, TimeUnit.SECONDS) }
 
             // Final reload after concurrent churn must yield clean, consistent results
-            JapaneseDictIndex.loadFromStreamForTest(ByteArrayInputStream(miniJaDict))
-            JapaneseDictIndex.loadConnectionFromStreamForTest(ByteArrayInputStream(miniJaConn))
-            JapaneseDictIndex.loadSingleKanjiFromStreamForTest(ByteArrayInputStream(miniJaSingle))
-            assertEquals(3, JapaneseDictIndex.loadedCount.value)
-            assertEquals(42, JapaneseDictIndex.connectionCost(1, 1))
-            assertTrue(JapaneseDictIndex.lookupSingleKanji("ち").contains("知"))
+            jaDict.loadFromStream(ByteArrayInputStream(miniJaDict))
+            jaDict.loadConnectionFromStream(ByteArrayInputStream(miniJaConn))
+            jaDict.loadSingleKanjiFromStream(ByteArrayInputStream(miniJaSingle))
+            assertEquals(3, jaDict.loadedCount.value)
+            assertEquals(42, jaDict.connectionCost(1, 1))
+            assertTrue(jaDict.lookupSingleKanji("ち").contains("知"))
 
-            RadicalDictIndex.loadFromLinesForTest(miniRadLines.asSequence())
-            assertEquals(3, RadicalDictIndex.loadedCount.value)
+            radicalDict.loadFromLines(miniRadLines.asSequence())
+            assertEquals(3, radicalDict.loadedCount.value)
             assertTrue(
-                RadicalDictIndex.search("muvlin", emptyMap(), settings = strictSettings)
+                radicalDict.search("muvlin", emptyMap(), settings = strictSettings)
                     .any { it.symbol == "林" }
             )
         } finally {

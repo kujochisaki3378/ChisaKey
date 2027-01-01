@@ -1,8 +1,10 @@
 package com.padkeyext.data.pinyin
 
 import android.content.Context
+import com.padkeyext.data.net.HttpTransport
 import com.padkeyext.data.net.NetworkClient
 import com.padkeyext.data.prefs.AppPrefs
+import com.padkeyext.data.prefs.GithubMirrorRouter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,26 +35,27 @@ data class ExtDictPackStatus(
  * - Native Sogou `.scel` cell-dictionary binary format (zero desktop conversion required!)
  * - Full-code (`lookup`) AND initial-abbreviation (`lookupAbbr`) O(1) indexing up to 450,000 words
  */
-object ExtensionDictManager {
+class ExtensionDictManager(
+    private val httpTransport: HttpTransport = NetworkClient.defaultTransport,
+    private val mirrorRouter: GithubMirrorRouter = GithubMirrorRouter(),
+    private val pinyinDictIndex: PinyinDictIndex = com.padkeyext.AppContainer.current.pinyinDictIndex,
+    private val appPrefs: AppPrefs = com.padkeyext.AppContainer.current.appPrefs,
+    initialAppDir: File? = null,
+    initialCacheDir: File? = null
+) {
 
     val catalog: List<ExtDictPackSpec> = ExtensionDictCatalog.packs
 
-    private const val MAX_ACTIVE_WORDS = ExtensionDictCkedCodec.DEFAULT_MAX_ACTIVE_WORDS
-    internal const val MAX_DOWNLOAD_TEXT_BYTES = ExtensionDictCatalog.MAX_DOWNLOAD_TEXT_BYTES
-    internal const val MAX_PARSED_LINES = ExtensionDictCatalog.MAX_PARSED_LINES
-    internal const val MAX_LINE_LENGTH = ExtensionDictCatalog.MAX_LINE_LENGTH
-    internal const val MAX_PARSED_ENTRIES = ExtensionDictCatalog.MAX_PARSED_ENTRIES
-    private const val CACHE_DIR_NAME = "ext_dict_cache"
     private val reloadLock = Any()
 
     @Volatile
-    private var appDir: File? = null
+    private var appDir: File? = initialAppDir?.apply { mkdirs() }
 
     @Volatile
-    private var cacheDir: File? = null
+    private var cacheDir: File? = initialCacheDir?.apply { mkdirs() }
 
     @Volatile
-    private var initialized = false
+    private var initialized = initialAppDir != null && initialCacheDir != null
 
     @Volatile
     private var mappedExtDict: ExtensionDictCkedCodec.MappedExtDict? = null
@@ -102,7 +105,7 @@ object ExtensionDictManager {
         return map[abbr] ?: emptyList()
     }
 
-    internal fun setEntriesForTest(
+    fun setInMemoryEntries(
         entries: Map<String, List<Pair<String, Int>>>,
         abbrEntries: Map<String, List<Pair<String, Int>>> = emptyMap()
     ) {
@@ -114,26 +117,26 @@ object ExtensionDictManager {
         PinyinLexiconEpoch.bump()
     }
 
-    internal fun initDirsForTest(dictDir: File, ckedCacheDir: File) = synchronized(reloadLock) {
+    fun initDirs(dictDir: File, ckedCacheDir: File) = synchronized(reloadLock) {
         appDir = dictDir.apply { mkdirs() }
         cacheDir = ckedCacheDir.apply { mkdirs() }
         initialized = true
     }
 
-    internal fun resetForTest() = synchronized(reloadLock) {
+    fun reset() = synchronized(reloadLock) {
         appDir = null; cacheDir = null; initialized = false
         mappedExtDict = null; activeCacheFileName = null
         activeWordsByCode = emptyMap(); activeWordsByAbbr = emptyMap()
         _packStatuses.value = emptyMap(); _totalActiveWords.value = 0
     }
 
-    internal fun isUsingMappedDictForTest(): Boolean = mappedExtDict != null
-    internal fun activeCacheFileNameForTest(): String? = activeCacheFileName
+    val isUsingMappedDict: Boolean get() = mappedExtDict != null
+    val activeCacheFileNameSnapshot: String? get() = activeCacheFileName
 
     fun reloadEnabledPacksFromDisk() = synchronized(reloadLock) {
         val dir = appDir ?: return@synchronized
         val cDir = cacheDir ?: File(dir, CACHE_DIR_NAME).apply { mkdirs(); cacheDir = this }
-        val enabledIds = AppPrefs.settings.value.enabledExtDictPacks
+        val enabledIds = appPrefs.settings.value.enabledExtDictPacks
 
         val activeSources = ArrayList<Pair<File, Int>>()
         val activePackSourceIndices = HashMap<String, Int>()
@@ -222,9 +225,9 @@ object ExtensionDictManager {
     }
 
     fun setPackEnabled(packId: String, enabled: Boolean) {
-        val cur = AppPrefs.settings.value.enabledExtDictPacks
+        val cur = appPrefs.settings.value.enabledExtDictPacks
         val next = if (enabled) cur + packId else cur - packId
-        AppPrefs.setEnabledExtDictPacks(next)
+        appPrefs.setEnabledExtDictPacks(next)
         reloadEnabledPacksFromDisk()
     }
 
@@ -233,8 +236,8 @@ object ExtensionDictManager {
         synchronized(reloadLock) {
             File(dir, "$packId.tsv").delete()
         }
-        val cur = AppPrefs.settings.value.enabledExtDictPacks
-        if (packId in cur) AppPrefs.setEnabledExtDictPacks(cur - packId)
+        val cur = appPrefs.settings.value.enabledExtDictPacks
+        if (packId in cur) appPrefs.setEnabledExtDictPacks(cur - packId)
         reloadEnabledPacksFromDisk()
     }
 
@@ -260,7 +263,7 @@ object ExtensionDictManager {
     suspend fun downloadAndInstallPack(context: Context, spec: ExtDictPackSpec): Result<Int> =
         withContext(Dispatchers.IO) {
             runCatching {
-                PinyinDictIndex.ensureLoaded(context)
+                pinyinDictIndex.ensureLoaded(context)
                 val dir = appDir ?: File(context.applicationContext.filesDir, "ext_dicts").apply {
                     mkdirs()
                     appDir = this
@@ -302,8 +305,8 @@ object ExtensionDictManager {
                     }
                 }
 
-                val cur = AppPrefs.settings.value.enabledExtDictPacks
-                AppPrefs.setEnabledExtDictPacks(cur + spec.id)
+                val cur = appPrefs.settings.value.enabledExtDictPacks
+                appPrefs.setEnabledExtDictPacks(cur + spec.id)
                 reloadEnabledPacksFromDisk()
                 writtenCount
             }
@@ -319,7 +322,7 @@ object ExtensionDictManager {
                 if (bytes.size > MAX_DOWNLOAD_TEXT_BYTES) {
                     throw IOException("本地词库体积超过 ${MAX_DOWNLOAD_TEXT_BYTES / (1024 * 1024)} MB 上限，已拒绝导入")
                 }
-                PinyinDictIndex.ensureLoaded(context)
+                pinyinDictIndex.ensureLoaded(context)
                 if (isSogouScelBytes(bytes)) {
                     val parsed = LinkedHashMap<String, Pair<Int, String>>(2048)
                     parseScelBytesInto(bytes, parsed)
@@ -335,7 +338,7 @@ object ExtensionDictManager {
     suspend fun importLocalRimeDictText(context: Context, rawText: String): Result<Int> =
         withContext(Dispatchers.IO) {
             runCatching {
-                PinyinDictIndex.ensureLoaded(context)
+                pinyinDictIndex.ensureLoaded(context)
                 val parsed = LinkedHashMap<String, Pair<Int, String>>(2048)
                 parseRimeOrWordListIntoWithAbbr(rawText, parsed)
                 if (parsed.isEmpty()) error("未解析到有效 Rime / 文本词条")
@@ -491,7 +494,7 @@ object ExtensionDictManager {
     internal fun parseRimeOrWordListInto(
         rawText: String,
         out: MutableMap<String, Int>,
-        charPinyinLookup: (Char) -> String? = { ch -> PinyinDictIndex.lookupPinyinsForChar(ch).firstOrNull() }
+        charPinyinLookup: (Char) -> String? = { ch -> pinyinDictIndex.lookupPinyinsForChar(ch).firstOrNull() }
     ) {
         val withAbbr = LinkedHashMap<String, Pair<Int, String>>(256)
         parseRimeOrWordListIntoWithAbbr(rawText, withAbbr, charPinyinLookup)
@@ -504,7 +507,7 @@ object ExtensionDictManager {
     internal fun parseRimeOrWordListIntoWithAbbr(
         rawText: String,
         out: MutableMap<String, Pair<Int, String>>,
-        charPinyinLookup: (Char) -> String? = { ch -> PinyinDictIndex.lookupPinyinsForChar(ch).firstOrNull() },
+        charPinyinLookup: (Char) -> String? = { ch -> pinyinDictIndex.lookupPinyinsForChar(ch).firstOrNull() },
         maxLines: Int = MAX_PARSED_LINES,
         maxLineLength: Int = MAX_LINE_LENGTH,
         maxEntries: Int = MAX_PARSED_ENTRIES
@@ -645,7 +648,7 @@ object ExtensionDictManager {
     }
 
     internal fun buildMirrorCandidates(urlStr: String): List<String> =
-        com.padkeyext.data.prefs.GithubMirrorRouter.buildUrlCandidates(urlStr)
+        mirrorRouter.buildUrlCandidates(urlStr)
 
     internal fun downloadVerifiedSource(
         source: ExtDictSource,
@@ -676,7 +679,7 @@ object ExtensionDictManager {
         connectTimeoutMs: Int = 8_000,
         readTimeoutMs: Int = 22_000
     ): ByteArray {
-        val resp = NetworkClient.get(
+        val resp = httpTransport.get(
             url = urlStr,
             headers = mapOf("Accept" to "text/plain, */*"),
             maxBytes = maxBytes,
@@ -691,6 +694,21 @@ object ExtensionDictManager {
     }
 
     private fun countLinesFast(file: File): Int = ExtensionDictCkedCodec.countLinesZeroGc(file)
+
+    companion object {
+        private const val MAX_ACTIVE_WORDS = ExtensionDictCkedCodec.DEFAULT_MAX_ACTIVE_WORDS
+        internal const val MAX_DOWNLOAD_TEXT_BYTES = ExtensionDictCatalog.MAX_DOWNLOAD_TEXT_BYTES
+        internal const val MAX_PARSED_LINES = ExtensionDictCatalog.MAX_PARSED_LINES
+        internal const val MAX_LINE_LENGTH = ExtensionDictCatalog.MAX_LINE_LENGTH
+        internal const val MAX_PARSED_ENTRIES = ExtensionDictCatalog.MAX_PARSED_ENTRIES
+        private const val CACHE_DIR_NAME = "ext_dict_cache"
+
+        fun normalizedExtWeight(word: String, rawWeight: Int): Int = when {
+            word.length <= 2 -> rawWeight.coerceIn(1, 500)
+            word.length == 3 -> rawWeight.coerceIn(1, 3_500)
+            else -> rawWeight.coerceIn(1, 6_000)
+        }
+    }
 }
 
 /**

@@ -11,12 +11,14 @@ import kotlinx.coroutines.flow.update
  * Shared backing store for [AppPrefs] and its domain-scoped delegated modules.
  * Every settings mutation flows through [updateSettings] so derived UI slices stay consistent.
  */
-internal object AppPrefsCoreStore {
+internal class AppPrefsCoreStore(initialPrefs: SharedPreferences? = null) {
 
     @Volatile
-    var prefs: SharedPreferences? = null
+    var prefs: SharedPreferences? = initialPrefs
 
-    val _settings = MutableStateFlow(PadKeySettings())
+    val _settings = MutableStateFlow(
+        if (initialPrefs != null) AppPrefsStorage.readSettings(initialPrefs) else PadKeySettings()
+    )
     val settings: StateFlow<PadKeySettings> = _settings.asStateFlow()
 
     val _softKeyboardSettings = MutableStateFlow(_settings.value.toSoftKeyboardSlice())
@@ -83,6 +85,14 @@ internal object AppPrefsCoreStore {
             val sp = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             prefs = sp
             val loaded = AppPrefsStorage.readSettings(sp)
+            updateSettings { loaded }
+        }
+    }
+
+    fun init(sharedPreferences: SharedPreferences) {
+        synchronized(this) {
+            prefs = sharedPreferences
+            val loaded = AppPrefsStorage.readSettings(sharedPreferences)
             updateSettings { loaded }
         }
     }

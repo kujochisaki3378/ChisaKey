@@ -156,21 +156,22 @@ class CoreEngineJvmTest {
 
     @Test
     fun collocationLmAndLatticeDecoderRunInPureJvmWithMockBackend() {
-        // 1. Validate pure ByteBuffer parseMappedGram rejects bad buffer & loads real asset if available
+        // 1. Validate pure ByteBuffer parseMappedGram rejects bad buffer & loads real asset into isolated LM instance
+        val lm = PinyinCollocationLm()
         val badBuf = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN)
-        assertEquals(null, PinyinCollocationLm.parseMappedGram(badBuf))
+        assertEquals(null, lm.parseMappedGram(badBuf))
 
         val assetLm = listOf(
             File("../app/src/main/assets/pinyin_lm.bin"),
             File("app/src/main/assets/pinyin_lm.bin")
         ).firstOrNull { it.isFile }
         if (assetLm != null) {
-            assertTrue(PinyinCollocationLm.loadBuiltInFromSource(FileBinaryBufferSource(assetLm), forceReload = true))
-            assertTrue(PinyinCollocationLm.isLoaded())
-            assertTrue(PinyinCollocationLm.lookupScore("人工智能") > 15.0)
+            assertTrue(lm.loadBuiltInFromSource(FileBinaryBufferSource(assetLm), forceReload = true))
+            assertTrue(lm.isLoaded())
+            assertTrue(lm.lookupScore("人工智能") > 15.0)
         }
 
-        // 2. Pure JVM PinyinLatticeDecoder test with in-memory mock backend + epoch invalidation
+        // 2. Pure JVM PinyinLatticeDecoder test with isolated decoder, in-memory mock backend + epoch invalidation
         val mockDict = mapOf(
             "ni" to listOf("你" to 50_000, "拟" to 10_000),
             "hao" to listOf("好" to 50_000),
@@ -192,15 +193,15 @@ class CoreEngineJvmTest {
             }
         }
 
+        val decoder = PinyinLatticeDecoder(defaultBackend = mockBackend, collocationLm = lm)
         val epochBefore = PinyinLexiconEpoch.current()
-        PinyinLatticeDecoder.invalidatePrefixCache()
+        decoder.invalidatePrefixCache()
         assertTrue(PinyinLexiconEpoch.current() > epochBefore)
 
-        val res = PinyinLatticeDecoder.composeLatticeSentencesDetailed(
+        val res = decoder.composeLatticeSentencesDetailed(
             rawInput = "nihaoshijie",
             options = DecoderOptions(),
-            now = 1_760_000_000_000L,
-            backend = mockBackend
+            now = 1_760_000_000_000L
         )
         assertTrue("Expected non-empty lattice decode output", res.isNotEmpty())
         assertEquals("你好世界", res.first().text)

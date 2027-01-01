@@ -40,9 +40,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.padkeyext.data.pinyin.ExternalGramManager
+import com.padkeyext.AppContainer
 import com.padkeyext.data.pinyin.ExternalLmPackSpec
-import com.padkeyext.data.prefs.GithubMirrorRouter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -54,19 +53,22 @@ import java.util.Locale
 internal fun SettingsExternalGramCard() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val state by ExternalGramManager.state.collectAsState()
+    val container = remember { AppContainer.current }
+    val gramManager = container.externalGramManager
+    val mirrorRouter = container.mirrorRouter
+    val state by gramManager.state.collectAsState()
     var activeJob by remember { mutableStateOf<Job?>(null) }
     var pendingDownloadSpec by remember { mutableStateOf<ExternalLmPackSpec?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showMirrorDialog by remember { mutableStateOf(false) }
-    var customMirrorInput by remember { mutableStateOf(GithubMirrorRouter.getCustomMirrorPrefix()) }
+    var customMirrorInput by remember { mutableStateOf(mirrorRouter.getCustomMirrorPrefix()) }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
-            GithubMirrorRouter.init(context)
-            ExternalGramManager.init(context)
+            mirrorRouter.init(context)
+            gramManager.init(context)
         }
-        customMirrorInput = GithubMirrorRouter.getCustomMirrorPrefix()
+        customMirrorInput = mirrorRouter.getCustomMirrorPrefix()
     }
 
     val importLmLauncher = rememberLauncherForActivityResult(
@@ -80,7 +82,7 @@ internal fun SettingsExternalGramCard() {
                 val input = context.contentResolver.openInputStream(uri)
                     ?: return@withContext Result.failure<Unit>(IllegalStateException("无法打开所选文件"))
                 input.use { stream ->
-                    ExternalGramManager.importFromStream(context, stream, name, size)
+                    gramManager.importFromStream(context, stream, name, size)
                 }
             }
             res.onSuccess {
@@ -108,7 +110,7 @@ internal fun SettingsExternalGramCard() {
                     Text(
                         text = when {
                             state.installed && state.enabled ->
-                                "已启用：${state.displayName}（${ExternalGramManager.formatMb(state.fileSizeBytes)} · 零 GC mmap 生效中）"
+                                "已启用：${state.displayName}（${gramManager.formatMb(state.fileSizeBytes)} · 零 GC mmap 生效中）"
                             state.installed ->
                                 "已安装未启用：${state.displayName}（当前回退内置 22.4 MB Binary Fuse 模型）"
                             else ->
@@ -127,7 +129,7 @@ internal fun SettingsExternalGramCard() {
                         checked = state.enabled,
                         onCheckedChange = { checked ->
                             scope.launch(Dispatchers.IO) {
-                                ExternalGramManager.setEnabled(context, checked)
+                                gramManager.setEnabled(context, checked)
                             }
                         }
                     )
@@ -149,7 +151,7 @@ internal fun SettingsExternalGramCard() {
                         )
                         val pct = (fraction * 100f).toInt()
                         Text(
-                            text = "${ExternalGramManager.formatMb(state.progressBytes)} / ${ExternalGramManager.formatMb(state.totalBytes)} ($pct%)",
+                            text = "${gramManager.formatMb(state.progressBytes)} / ${gramManager.formatMb(state.totalBytes)} ($pct%)",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -162,7 +164,7 @@ internal fun SettingsExternalGramCard() {
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ExternalGramManager.catalog.forEach { spec ->
+                    gramManager.catalog.forEach { spec ->
                         val isCurrentPack = state.installed && state.installedPackId == spec.id
                         val hasPartial = state.partialPackId == spec.id && state.partialBytes > 0L
                         Surface(
@@ -199,7 +201,7 @@ internal fun SettingsExternalGramCard() {
                                         )
                                     } else if (hasPartial) {
                                         Text(
-                                            text = "已缓存 ${ExternalGramManager.formatMb(state.partialBytes)}，点击继续断点续传",
+                                            text = "已缓存 ${gramManager.formatMb(state.partialBytes)}，点击继续断点续传",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary
                                         )
@@ -227,12 +229,12 @@ internal fun SettingsExternalGramCard() {
                         Text(if (state.installed) "导入替换本地 .ckbf / .gram" else "本地导入 .ckbf / .gram")
                     }
                     OutlinedButton(onClick = {
-                        customMirrorInput = GithubMirrorRouter.getCustomMirrorPrefix()
+                        customMirrorInput = mirrorRouter.getCustomMirrorPrefix()
                         showMirrorDialog = true
                     }) {
                         Text(if (customMirrorInput.isNotBlank()) "镜像源（已自定义）" else "国内镜像源设置")
                     }
-                    if (state.installed && ExternalGramManager.catalog.none { it.id == state.installedPackId }) {
+                    if (state.installed && gramManager.catalog.none { it.id == state.installedPackId }) {
                         TextButton(onClick = { showDeleteConfirm = true }) {
                             Text("卸载删除", color = MaterialTheme.colorScheme.error)
                         }
@@ -275,7 +277,7 @@ internal fun SettingsExternalGramCard() {
                     pendingDownloadSpec = null
                     activeJob?.cancel()
                     activeJob = scope.launch {
-                        val res = ExternalGramManager.downloadPack(context, target)
+                        val res = gramManager.downloadPack(context, target)
                         res.onSuccess {
                             Toast.makeText(context, "「${target.title}」已生效", Toast.LENGTH_SHORT).show()
                         }
@@ -298,7 +300,7 @@ internal fun SettingsExternalGramCard() {
                         Locale.US,
                         "将删除 ChisaKey 内部保存的 %s（释放 %s 存储空间），并立即回退至内置 22.4 MB Binary Fuse 语言模型。（不影响手机「下载」目录中的原文件）",
                         state.displayName.ifEmpty { "外挂模型" },
-                        ExternalGramManager.formatMb(state.fileSizeBytes)
+                        gramManager.formatMb(state.fileSizeBytes)
                     )
                 )
             },
@@ -306,7 +308,7 @@ internal fun SettingsExternalGramCard() {
                 Button(onClick = {
                     showDeleteConfirm = false
                     scope.launch(Dispatchers.IO) {
-                        ExternalGramManager.deleteInstalled(context)
+                        gramManager.deleteInstalled(context)
                     }
                 }) { Text("卸载删除") }
             },
@@ -339,8 +341,8 @@ internal fun SettingsExternalGramCard() {
             },
             confirmButton = {
                 Button(onClick = {
-                    GithubMirrorRouter.setCustomMirrorPrefix(context, customMirrorInput)
-                    customMirrorInput = GithubMirrorRouter.getCustomMirrorPrefix()
+                    mirrorRouter.setCustomMirrorPrefix(context, customMirrorInput)
+                    customMirrorInput = mirrorRouter.getCustomMirrorPrefix()
                     showMirrorDialog = false
                     Toast.makeText(
                         context,
@@ -354,7 +356,7 @@ internal fun SettingsExternalGramCard() {
                     if (customMirrorInput.isNotBlank()) {
                         TextButton(onClick = {
                             customMirrorInput = ""
-                            GithubMirrorRouter.setCustomMirrorPrefix(context, "")
+                            mirrorRouter.setCustomMirrorPrefix(context, "")
                             showMirrorDialog = false
                             Toast.makeText(context, "已清空自定义镜像，恢复默认节点", Toast.LENGTH_SHORT).show()
                         }) { Text("清空") }

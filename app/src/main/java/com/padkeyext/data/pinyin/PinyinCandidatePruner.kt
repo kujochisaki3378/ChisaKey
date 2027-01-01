@@ -44,7 +44,7 @@ internal object PinyinCandidatePruner {
         results: List<Pair<String, Double>>,
         isMutatedOrInvalid: Boolean
     ): List<Pair<String, Double>> =
-        PinyinLatticeDecoder.pruneLatticeSentences(results, isMutatedOrInvalid)
+        PinyinLatticeDecoder.defaultInstance.pruneLatticeSentences(results, isMutatedOrInvalid)
 
     /**
      * Emits ranked full-length candidates before Step-4 prefix partials while reserving prompt slots
@@ -128,7 +128,9 @@ internal object PinyinCandidatePruner {
         recordDemotedName: (ImeCandidate) -> Unit,
         flushDemotedBeforeSingleChars: () -> Unit,
         addUnique: (ImeCandidate) -> Boolean,
-        out: List<ImeCandidate>
+        out: List<ImeCandidate>,
+        dictIndex: PinyinDictIndex = com.padkeyext.AppContainer.current.pinyinDictIndex,
+        extensionDictManager: ExtensionDictManager = com.padkeyext.AppContainer.current.extensionDictManager
     ) {
         fun emitPrefixesForSegmentation(
             syllables: List<String>,
@@ -172,7 +174,7 @@ internal object PinyinCandidatePruner {
                         isExactLead -> 10
                         else -> 4
                     }
-                    PinyinDictIndex.lookupFull(subCode).take(leadLimit).forEach { dw ->
+                    dictIndex.lookupFull(subCode).take(leadLimit).forEach { dw ->
                         val cand = ImeCandidate(text = dw.word, consumedLength = subRawLen)
                         if (!isFilteredPersonName(dw.word, dw.weight)) {
                             addUnique(cand)
@@ -181,7 +183,7 @@ internal object PinyinCandidatePruner {
                         }
                     }
                     if (isExactLead && takeCount >= 2) {
-                        ExtensionDictManager.lookup(subCode).take(4).forEach { (extWord, extWeight) ->
+                        extensionDictManager.lookup(subCode).take(4).forEach { (extWord, extWeight) ->
                             val cand = ImeCandidate(text = extWord, consumedLength = subRawLen)
                             if (!isFilteredPersonName(extWord, extWeight)) {
                                 addUnique(cand)
@@ -192,7 +194,7 @@ internal object PinyinCandidatePruner {
                     }
                 }
                 if (takeCount == 1 && leadSyllables[0] == "o") {
-                    PinyinDictIndex.lookupFull("ou").take(24).forEach { dw ->
+                    dictIndex.lookupFull("ou").take(24).forEach { dw ->
                         if (dw.word.length == 1) {
                             addUnique(ImeCandidate(text = dw.word, consumedLength = subRawLen))
                         }
@@ -203,7 +205,7 @@ internal object PinyinCandidatePruner {
                     leadSyllables.any { !PinyinSegmenter.isValidSyllable(it) && PinyinSegmenter.isValidInitial(it) }
                 if (isLeadAbbr) {
                     val leadAbbr = leadSyllables.joinToString("") { it[0].toString() }
-                    PinyinDictIndex.lookupAbbr(leadAbbr).take(10).forEach { dw ->
+                    dictIndex.lookupAbbr(leadAbbr).take(10).forEach { dw ->
                         if (!isFilteredPersonName(dw.word, dw.weight)) {
                             addUnique(ImeCandidate(text = dw.word, consumedLength = subRawLen))
                         }
@@ -214,9 +216,9 @@ internal object PinyinCandidatePruner {
                     PinyinSegmenter.isValidInitial(leadSyllables[0])
                 ) {
                     val initialChars = if (leadSyllables[0].length == 1) {
-                        PinyinDictIndex.lookupInitialSingleCharsRich(leadSyllables[0][0], limit = 24)
+                        dictIndex.lookupInitialSingleCharsRich(leadSyllables[0][0], limit = 24)
                     } else {
-                        PinyinDictIndex.lookupPrefix(leadSyllables[0], limit = 40)
+                        dictIndex.lookupPrefix(leadSyllables[0], limit = 40)
                             .filter { it.word.length == 1 }
                             .take(20)
                     }
@@ -244,14 +246,14 @@ internal object PinyinCandidatePruner {
                 !PinyinSegmenter.isValidSyllable(firstRawPart) &&
                 PinyinSegmenter.isValidInitial(firstRawPart[0].toString())
             ) {
-                PinyinDictIndex.lookupPrefix(firstRawPart, limit = 24)
+                dictIndex.lookupPrefix(firstRawPart, limit = 24)
                     .asSequence()
                     .filter { it.word.length == 1 }
                     .take(8)
                     .forEach { dw ->
                         addUnique(ImeCandidate(text = dw.word, consumedLength = firstRawPart.length.coerceAtMost(rawInput.length)))
                     }
-                PinyinDictIndex.lookupInitialSingleCharsRich(firstRawPart[0], limit = 16).forEach { dw ->
+                dictIndex.lookupInitialSingleCharsRich(firstRawPart[0], limit = 16).forEach { dw ->
                     addUnique(ImeCandidate(text = dw.word, consumedLength = 1))
                 }
             } else {
@@ -270,7 +272,7 @@ internal object PinyinCandidatePruner {
                 out.none { !it.isSymbol && it.text.length >= 2 && it.consumedLength in 2 until rawInput.length }
             ) {
                 val lead2 = clean.substring(0, 2)
-                PinyinDictIndex.lookupAbbr(lead2).take(8).forEach { dw ->
+                dictIndex.lookupAbbr(lead2).take(8).forEach { dw ->
                     if (!isFilteredPersonName(dw.word, dw.weight)) {
                         addUnique(ImeCandidate(text = dw.word, consumedLength = 2))
                     }
@@ -279,9 +281,9 @@ internal object PinyinCandidatePruner {
             val firstChar = clean[0]
             if (out.none { !it.isSymbol && it.text.length == 1 && it.consumedLength == 1 }) {
                 val singleFallback = if (PinyinSegmenter.isValidSyllable(firstChar.toString())) {
-                    PinyinDictIndex.lookupFull(firstChar.toString()).filter { it.word.length == 1 }.take(16)
+                    dictIndex.lookupFull(firstChar.toString()).filter { it.word.length == 1 }.take(16)
                 } else {
-                    PinyinDictIndex.lookupInitialSingleCharsRich(firstChar, limit = 16)
+                    dictIndex.lookupInitialSingleCharsRich(firstChar, limit = 16)
                 }
                 singleFallback.forEach { dw ->
                     addUnique(ImeCandidate(text = dw.word, consumedLength = 1))
@@ -296,7 +298,7 @@ internal object PinyinCandidatePruner {
             for (edge in primaryLattice.edgesFrom[0]) {
                 if (edge.isFullSyllable && edge.end < primaryLattice.length && edge.text != primaryFirstSyl) {
                     val subRawLen = PinyinDisplayFormatter.lengthForFirstSyllables(rawInput, listOf(edge.text), 1)
-                    PinyinDictIndex.lookupFull(edge.text).take(12).forEach { dw ->
+                    dictIndex.lookupFull(edge.text).take(12).forEach { dw ->
                         addUnique(ImeCandidate(text = dw.word, consumedLength = subRawLen))
                     }
                 }

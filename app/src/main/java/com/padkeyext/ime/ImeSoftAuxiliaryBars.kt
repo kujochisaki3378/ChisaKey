@@ -442,7 +442,7 @@ internal fun VModeQuickStrip(
     palette: SoftKbPalette,
     onSelectPrefix: (String) -> Unit
 ) {
-    val customGroups by com.padkeyext.data.symbol.CustomLexiconStore.customVGroups.collectAsState()
+    val customGroups by com.padkeyext.AppContainer.current.customLexiconStore.customVGroups.collectAsState()
     val modes = remember(customGroups) {
         buildList {
             add("颜文字" to "vy")

@@ -37,7 +37,7 @@ interface AppPrefsPinyinOps {
     fun removeCustomPersonName(entry: String)
     fun resolveCustomNextWordCandidates(
         contextText: CharSequence?,
-        rules: Map<String, List<String>> = AppPrefsCoreStore.current().customNextWordRules
+        rules: Map<String, List<String>>? = null
     ): List<String>
     fun setSyncSoftHwInputSettings(sync: Boolean)
     fun setHwNextWordPredictionIndependent(enabled: Boolean)
@@ -50,9 +50,11 @@ interface AppPrefsPinyinOps {
     fun setEnabledExtDictPacks(packIds: Set<String>)
 }
 
-internal class AppPrefsPinyinOpsImpl : AppPrefsPinyinOps {
+internal class AppPrefsPinyinOpsImpl(
+    private val storeProvider: () -> AppPrefsCoreStore
+) : AppPrefsPinyinOps {
 
-    private val store: AppPrefsCoreStore get() = AppPrefsCoreStore
+    private val store: AppPrefsCoreStore get() = storeProvider()
 
     private val fuzzyRetroflexPairIds = setOf("z_zh", "c_ch", "s_sh")
     private val fuzzyNasalPairIds = setOf("an_ang", "en_eng", "in_ing")
@@ -273,8 +275,11 @@ internal class AppPrefsPinyinOpsImpl : AppPrefsPinyinOps {
 
     override fun resolveCustomNextWordCandidates(
         contextText: CharSequence?,
-        rules: Map<String, List<String>>
-    ): List<String> = AppPrefsSerialization.resolveCustomNextWordCandidates(contextText, rules)
+        rules: Map<String, List<String>>?
+    ): List<String> = AppPrefsSerialization.resolveCustomNextWordCandidates(
+        contextText,
+        rules ?: store.current().customNextWordRules
+    )
 
     override fun setSyncSoftHwInputSettings(sync: Boolean) {
         val cur = store.current()

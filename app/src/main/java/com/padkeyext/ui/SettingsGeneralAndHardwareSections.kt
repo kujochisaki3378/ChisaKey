@@ -188,7 +188,7 @@ fun SettingsClipboardAndFormattingSection(
             confirmButton = {
                 TextButton(onClick = {
                     showClearClipboardDialog = false
-                    ClipboardTransientLexicon.clear()
+                    com.padkeyext.AppContainer.current.clipboardTransientLexicon.clear()
                     scope.launch {
                         withContext(Dispatchers.IO) {
                             database.clipDao().clearNonPinned()

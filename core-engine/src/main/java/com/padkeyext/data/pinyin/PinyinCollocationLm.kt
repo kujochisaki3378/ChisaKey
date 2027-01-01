@@ -15,34 +15,9 @@ import java.nio.ByteOrder
  * Android `Context` asset loading lives in `:app` (`PinyinCollocationLm.ensureLoaded(Context)`)
  * via [BinaryBufferSource] and [EngineLog].
  */
-object PinyinCollocationLm {
-
-    private const val TAG = "PadKeyExtCollocLm"
-    const val ASSET_NAME = "pinyin_lm.bin"
-    private const val MAGIC_CKLM = 0x4D4C4B43 // "CKLM" LE
-    private const val MAGIC_CKBF = 0x46424B43 // "CKBF" LE (Binary Fuse 16 Static Retrieval)
-    private const val VERSION_V2 = 2
-    private const val VERSION_BF1 = 1
-    private const val HEADER_SIZE = 32
-    private const val BF_HEADER_SIZE = 96
-    private const val BUCKET_COUNT = 65536
-    private const val GRAM_HEADER_MIN_SIZE = 44
-    private const val GRAM_MAGIC_PREFIX = "Rime::Grammar/1.0"
-
-    // Aligned with wanxiang.schema.yaml (collocation_penalty=-14, non_collocation=-6, rear=-18)
-    const val SCORE_FLOOR = 8.0
-    const val COLLOCATION_SCALE = 0.42
-    /** Higher weight when full 60M+ external `.gram` is mounted (no pruning holes). */
-    const val GRAM_COLLOCATION_SCALE = 0.55
-    const val SENTENCE_END_FLOOR = 10.2
-    const val SENTENCE_END_SCALE = 0.24
-    const val SENTENCE_END_CAP = 1.45
-    private const val WORD_COHERENCE_FLOOR = 12.0
-    private const val WORD_COHERENCE_SCALE = 0.20
-    private const val WORD_COHERENCE_CAP = 1.25
-
-    @Volatile
-    var gramScaleOverrideForTest: Double? = null
+class PinyinCollocationLm(
+    private val gramScaleOverride: Double? = null
+) {
 
     private class MappedLm(
         val buf: ByteBuffer,
@@ -440,9 +415,26 @@ object PinyinCollocationLm {
         }
     }
 
-    fun loadFromFileForTest(file: File) {
-        loadBuiltInFromSource(FileBinaryBufferSource(file), forceReload = true)
-    }
+    /**
+     * Loads the built-in `CKBF v1` / `CKLM v2` model directly from a local [File].
+     */
+    fun loadBuiltInFromFile(file: File, forceReload: Boolean = true): Boolean =
+        loadBuiltInFromSource(FileBinaryBufferSource(file), forceReload = forceReload)
+
+    /**
+     * Creates a lightweight view sharing the currently mounted mmap buffers with an explicit
+     * collocation scale override (useful for offline calibration / A/B evaluation without global mutation).
+     */
+    fun withGramScaleOverride(overrideScale: Double?): PinyinCollocationLm =
+        PinyinCollocationLm(gramScaleOverride = overrideScale).also { copy ->
+            synchronized(loadLock) {
+                copy.mapped = this.mapped
+                copy.mappedBuiltInBf = this.mappedBuiltInBf
+                copy.mappedExternalBf = this.mappedExternalBf
+                copy.mappedGram = this.mappedGram
+                copy.externalGramPath = this.externalGramPath
+            }
+        }
 
     private fun parseMapped(rawBuf: ByteBuffer): MappedLm? {
         val buf = rawBuf.duplicate().order(ByteOrder.LITTLE_ENDIAN)
@@ -571,13 +563,13 @@ object PinyinCollocationLm {
     fun transitionBonus(prevText: String, word: String, isSentenceEnd: Boolean): Double {
         val g = mappedGram
         if (g != null) {
-            return g.transitionBonus(prevText, word, isSentenceEnd, gramScaleOverrideForTest ?: GRAM_COLLOCATION_SCALE)
+            return g.transitionBonus(prevText, word, isSentenceEnd, gramScaleOverride ?: GRAM_COLLOCATION_SCALE)
         }
         val bf = mappedExternalBf ?: mappedBuiltInBf
         if (bf != null) {
             if (word.isEmpty()) return 0.0
             val defaultScale = if (bf.entryCount >= 20_000_000) GRAM_COLLOCATION_SCALE else COLLOCATION_SCALE
-            val scale = gramScaleOverrideForTest ?: defaultScale
+            val scale = gramScaleOverride ?: defaultScale
             var bestCross = 0.0
             val pLen = prevText.length
             val wLen = word.length
@@ -747,5 +739,44 @@ object PinyinCollocationLm {
         val domain = (if (isEnd) 64 else 0) or (s.length and 0x3F)
         h = (h xor domain.toLong()) * 1099511628211L
         return h
+    }
+
+    companion object {
+        private const val TAG = "PadKeyExtCollocLm"
+        const val ASSET_NAME = "pinyin_lm.bin"
+        private const val MAGIC_CKLM = 0x4D4C4B43 // "CKLM" LE
+        private const val MAGIC_CKBF = 0x46424B43 // "CKBF" LE (Binary Fuse 16 Static Retrieval)
+        private const val VERSION_V2 = 2
+        private const val VERSION_BF1 = 1
+        private const val HEADER_SIZE = 32
+        private const val BF_HEADER_SIZE = 96
+        private const val BUCKET_COUNT = 65536
+        private const val GRAM_HEADER_MIN_SIZE = 44
+        private const val GRAM_MAGIC_PREFIX = "Rime::Grammar/1.0"
+
+        // Aligned with wanxiang.schema.yaml (collocation_penalty=-14, non_collocation=-6, rear=-18)
+        const val SCORE_FLOOR = 8.0
+        const val COLLOCATION_SCALE = 0.42
+        /** Higher weight when full 60M+ external `.gram` is mounted (no pruning holes). */
+        const val GRAM_COLLOCATION_SCALE = 0.55
+        const val SENTENCE_END_FLOOR = 10.2
+        const val SENTENCE_END_SCALE = 0.24
+        const val SENTENCE_END_CAP = 1.45
+        private const val WORD_COHERENCE_FLOOR = 12.0
+        private const val WORD_COHERENCE_SCALE = 0.20
+        private const val WORD_COHERENCE_CAP = 1.25
+
+        @Volatile
+        var defaultInstance: PinyinCollocationLm = PinyinCollocationLm()
+
+        fun fromSource(source: BinaryBufferSource, gramScaleOverride: Double? = null): PinyinCollocationLm =
+            PinyinCollocationLm(gramScaleOverride).apply { loadBuiltInFromSource(source, forceReload = true) }
+
+        fun fromFile(file: File, gramScaleOverride: Double? = null): PinyinCollocationLm =
+            fromSource(FileBinaryBufferSource(file), gramScaleOverride)
+
+        fun validateExternalLmFile(file: File): Int? = defaultInstance.validateExternalLmFile(file)
+        fun validateGramFile(file: File): Int? = defaultInstance.validateGramFile(file)
+        fun parseMappedGram(rawBuf: ByteBuffer): MappedRimeGram? = defaultInstance.parseMappedGram(rawBuf)
     }
 }

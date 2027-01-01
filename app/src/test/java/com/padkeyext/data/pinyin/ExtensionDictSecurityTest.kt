@@ -10,14 +10,16 @@ import java.io.IOException
 
 class ExtensionDictSecurityTest {
 
+    private val extDict = ExtensionDictManager()
+
     @Test
     fun catalogPinsEverySourceToImmutableRefWithValidSha256() {
         val hex64 = Regex("^[0-9a-f]{64}$")
         val rawPinnedSha = Regex("^https://raw\\.githubusercontent\\.com/[^/]+/[^/]+/[0-9a-f]{40}/.+$")
         val releasePinnedTag = Regex("^https://github\\.com/[^/]+/[^/]+/releases/download/(?!latest/)[^/]+/.+$")
 
-        assertTrue("Catalog must not be empty", ExtensionDictManager.catalog.isNotEmpty())
-        for (pack in ExtensionDictManager.catalog) {
+        assertTrue("Catalog must not be empty", extDict.catalog.isNotEmpty())
+        for (pack in extDict.catalog) {
             assertTrue("Pack ${pack.id} must declare at least one pinned source", pack.sources.isNotEmpty())
             for (src in pack.sources) {
                 assertTrue(
@@ -49,7 +51,7 @@ class ExtensionDictSecurityTest {
         )
 
         val visited = mutableListOf<String>()
-        val result = ExtensionDictManager.downloadVerifiedSource(
+        val result = extDict.downloadVerifiedSource(
             source = source,
             candidates = listOf("https://bad-mirror.example/test", "https://good-mirror.example/test"),
             fetcher = { url, _ ->
@@ -62,7 +64,7 @@ class ExtensionDictSecurityTest {
 
         // When all mirrors fail SHA-256 verification, must throw IntegrityCheckException
         try {
-            ExtensionDictManager.downloadVerifiedSource(
+            extDict.downloadVerifiedSource(
                 source = source,
                 candidates = listOf("https://bad1.example/test", "https://bad2.example/test"),
                 fetcher = { _, _ -> tamperedBytes }
@@ -92,7 +94,7 @@ class ExtensionDictSecurityTest {
 
         // downloadVerifiedSource rejects oversized bytes even if SHA matches
         try {
-            ExtensionDictManager.downloadVerifiedSource(
+            extDict.downloadVerifiedSource(
                 source = source,
                 candidates = listOf("https://mirror.example/huge"),
                 fetcher = { _, _ -> oversized }
@@ -110,7 +112,7 @@ class ExtensionDictSecurityTest {
         // Excessive line count rejected
         val manyLines = (1..25).joinToString("\n") { "测试词$it\tce shi ci\t100" }
         try {
-            ExtensionDictManager.parseRimeOrWordListIntoWithAbbr(
+            extDict.parseRimeOrWordListIntoWithAbbr(
                 rawText = manyLines,
                 out = out,
                 maxLines = 10,
@@ -125,7 +127,7 @@ class ExtensionDictSecurityTest {
         out.clear()
         val hugeLine = "测试\t" + "a".repeat(300)
         try {
-            ExtensionDictManager.parseRimeOrWordListIntoWithAbbr(
+            extDict.parseRimeOrWordListIntoWithAbbr(
                 rawText = hugeLine,
                 out = out,
                 maxLines = 100,
@@ -138,7 +140,7 @@ class ExtensionDictSecurityTest {
 
         // Normal payload within bounds parses cleanly
         out.clear()
-        ExtensionDictManager.parseRimeOrWordListIntoWithAbbr(
+        extDict.parseRimeOrWordListIntoWithAbbr(
             rawText = "人工智能\tren gong zhi neng\t5000\n量子计算\tliang zi ji suan\t3000\n",
             out = out,
             maxLines = 100,

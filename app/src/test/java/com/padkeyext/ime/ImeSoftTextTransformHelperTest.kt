@@ -1,5 +1,6 @@
 package com.padkeyext.ime
 
+import com.padkeyext.AppContainer
 import com.padkeyext.data.pinyin.ChineseScriptConverter
 import org.junit.Assert.assertEquals
 import org.junit.BeforeClass
@@ -14,6 +15,8 @@ import java.io.File
 class ImeSoftTextTransformHelperTest {
 
     companion object {
+        private val container = AppContainer.createIsolated()
+
         private fun findAsset(name: String): File = listOf(
             File("src/main/assets/$name"),
             File("app/src/main/assets/$name")
@@ -22,7 +25,8 @@ class ImeSoftTextTransformHelperTest {
         @JvmStatic
         @BeforeClass
         fun loadConverter() {
-            findAsset("s2t_dict.bin").inputStream().use { ChineseScriptConverter.loadFromStreamForTest(it) }
+            AppContainer.install(container)
+            findAsset("s2t_dict.bin").inputStream().use { container.chineseScriptConverter.loadFromStream(it) }
         }
     }
 
@@ -130,6 +134,7 @@ class ImeSoftTextTransformHelperTest {
 
     @Test
     fun realBundledConverterTogglesBackAndForth() {
+        AppContainer.install(container)
         val traditional = ImeSoftTextTransformHelper.toggleChineseScriptWithConverter("汉字")
         assertEquals("漢字", traditional)
         assertEquals("汉字", ImeSoftTextTransformHelper.toggleChineseScriptWithConverter(traditional))

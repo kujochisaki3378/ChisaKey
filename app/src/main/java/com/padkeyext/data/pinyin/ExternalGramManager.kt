@@ -2,7 +2,10 @@ package com.padkeyext.data.pinyin
 
 import android.content.Context
 import android.util.Log
+import com.padkeyext.core.Clock
+import com.padkeyext.data.net.HttpTransport
 import com.padkeyext.data.net.NetworkClient
+import com.padkeyext.data.prefs.GithubMirrorRouter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -20,35 +23,6 @@ import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.Locale
 
-data class ExternalLmPackSpec(
-    val id: String,
-    val title: String,
-    val badge: String,
-    val description: String,
-    val fileName: String,
-    val url: String,
-    val approxBytes: Long,
-    val minFreeSpaceBytes: Long,
-    val expectedSha256: String = ""
-)
-
-data class ExternalGramState(
-    val installed: Boolean = false,
-    val enabled: Boolean = false,
-    val installedPackId: String = "",
-    val displayName: String = "",
-    val fileSizeBytes: Long = 0L,
-    val entryCount: Int = 0,
-    val isBusy: Boolean = false,
-    val busyPackId: String = "",
-    val busyAction: String = "",
-    val progressBytes: Long = 0L,
-    val totalBytes: Long = 0L,
-    val partialPackId: String = "",
-    val partialBytes: Long = 0L,
-    val statusMessage: String = ""
-)
-
 /**
  * Manages an optional external Collocation Language Model stored in `filesDir/lm/external.lm`.
  *
@@ -59,23 +33,13 @@ data class ExternalGramState(
  * - Instant zero-GC read-only `mmap` mount, pause/resume toggle, and clean uninstall fallback to
  *   the built-in `22.4 MB` `CKBF v1` model (`10.38M` entries).
  */
-object ExternalGramManager {
-
-    private const val TAG = "PadKeyExtExternalGram"
-    private const val LM_DIR_NAME = "lm"
-    private const val LM_FILE_NAME = "external.lm"
-    private const val VERSIONED_LM_PREFIX = "external_"
-    private const val VERSIONED_LM_SUFFIX = ".lm"
-    private const val LEGACY_GRAM_FILE_NAME = "external.gram"
-    private const val LEGACY_GRAM_TMP_NAME = "external.gram.tmp"
-    private const val IMPORT_TMP_NAME = "external.import.tmp"
-    private const val LM_PART_NAME = "external.lm.part"
-    private const val PART_META_NAME = "external.part.meta"
-    private const val META_FILE_NAME = "external.meta"
-    private const val MIN_IMPORT_BUFFER_BYTES = 32L * 1024L * 1024L
-    private const val MAX_LM_FILE_BYTES = 1_500L * 1024L * 1024L
-    private const val RESUME_OVERLAP_BYTES = 4096L
-    private val CONTENT_RANGE_REGEX = Regex("""^bytes\s+(\d+)-(\d+)/(\d+|\*)$""", RegexOption.IGNORE_CASE)
+class ExternalGramManager(
+    private val httpTransport: HttpTransport = NetworkClient.defaultTransport,
+    private val mirrorRouter: GithubMirrorRouter = GithubMirrorRouter(),
+    private val collocationLm: PinyinCollocationLm = PinyinCollocationLm.defaultInstance,
+    private val clock: Clock = Clock.SYSTEM,
+    private val customLmDir: File? = null
+) {
 
     internal class IntegrityCheckException(message: String) : IOException(message)
 
@@ -94,33 +58,7 @@ object ExternalGramManager {
         val etag: String = ""
     )
 
-    private const val RELEASE_BASE =
-        "https://github.com/kujochisaki3378/ChisaKey/releases/download/models-v1"
-
-    val catalog: List<ExternalLmPackSpec> = listOf(
-        ExternalLmPackSpec(
-            id = "ckbf_60m",
-            title = "轻量增强版（~60 MB）",
-            badge = "推荐",
-            description = "2,776 万条搭配（全量 2/3 字 + 头部 50% 4 字）· 整 App 约 180 MB · 零 GC O(1)",
-            fileName = "chisakey-lm-wanxiang-60m.ckbf",
-            url = "$RELEASE_BASE/chisakey-lm-wanxiang-60m.ckbf",
-            approxBytes = 62_783_584L,
-            minFreeSpaceBytes = 96L * 1024L * 1024L,
-            expectedSha256 = "be212c7549cdf122805817d1a738da1387d35519df2ed01c556b220c9518d2e7"
-        ),
-        ExternalLmPackSpec(
-            id = "ckbf_full",
-            title = "全量满血版（~130 MB）",
-            badge = "最强离线",
-            description = "6,023 万条 100% 全量搭配 · 精度超越 366 MB 原版 .gram、体积省 65% · 整 App 约 245 MB",
-            fileName = "chisakey-lm-wanxiang-full.ckbf",
-            url = "$RELEASE_BASE/chisakey-lm-wanxiang-full.ckbf",
-            approxBytes = 136_314_976L,
-            minFreeSpaceBytes = 180L * 1024L * 1024L,
-            expectedSha256 = "9b167bcce382228aa154edb12989dc2122cb0e8f5e6baee4373c2e9afc886384"
-        )
-    )
+    val catalog: List<ExternalLmPackSpec> get() = CATALOG
 
     private val lock = Any()
 
@@ -128,7 +66,7 @@ object ExternalGramManager {
     val state: StateFlow<ExternalGramState> = _state.asStateFlow()
 
     private fun lmDir(context: Context): File =
-        File(context.applicationContext.filesDir, LM_DIR_NAME).apply { mkdirs() }
+        (customLmDir ?: File(context.applicationContext.filesDir, LM_DIR_NAME)).apply { mkdirs() }
 
     private fun lmFile(context: Context): File = File(lmDir(context), LM_FILE_NAME)
     private fun legacyGramFile(context: Context): File = File(lmDir(context), LEGACY_GRAM_FILE_NAME)
@@ -165,7 +103,7 @@ object ExternalGramManager {
     internal fun isVersionedLmFileName(name: String): Boolean =
         name.startsWith(VERSIONED_LM_PREFIX) && name.endsWith(VERSIONED_LM_SUFFIX)
 
-    internal fun allocateVersionedLmFile(dir: File, nowMs: Long = System.currentTimeMillis()): File {
+    internal fun allocateVersionedLmFile(dir: File, nowMs: Long = clock.nowMs()): File {
         dir.mkdirs()
         var candidate = File(dir, "$VERSIONED_LM_PREFIX$nowMs$VERSIONED_LM_SUFFIX")
         var seq = 1
@@ -181,7 +119,7 @@ object ExternalGramManager {
     }
 
     internal fun cleanupStaleLmFiles(dir: File, activeFileName: String?) {
-        val loadedName = PinyinCollocationLm.externalGramPath()?.let { File(it).name }
+        val loadedName = collocationLm.externalGramPath()?.let { File(it).name }
         dir.listFiles()?.forEach { f ->
             val n = f.name
             if (f.isFile && (n == LM_FILE_NAME || n == LEGACY_GRAM_FILE_NAME || isVersionedLmFileName(n)) &&
@@ -327,32 +265,32 @@ object ExternalGramManager {
             }
             val (partId, partBytes) = readPartialInfo(context)
             if (out.isFile) {
-                val count = PinyinCollocationLm.validateExternalLmFile(out)
+                val count = collocationLm.validateExternalLmFile(out)
                 if (count == null) {
                     Log.w(TAG, "Removing corrupted external LM file: ${out.name}")
-                    PinyinCollocationLm.clearExternalGram()
+                    collocationLm.clearExternalGram()
                     out.delete()
                     mFile.delete()
                     cleanupStaleLmFiles(dir, activeFileName = null)
                     publishIdle(context, installed = false, partialPackId = partId, partialBytes = partBytes)
                 } else {
-                    if (meta.enabled && PinyinCollocationLm.externalGramPath() != out.absolutePath) {
-                        PinyinCollocationLm.loadExternalGram(out)
-                    } else if (!meta.enabled && PinyinCollocationLm.isExternalGramLoaded()) {
-                        PinyinCollocationLm.clearExternalGram()
+                    if (meta.enabled && collocationLm.externalGramPath() != out.absolutePath) {
+                        collocationLm.loadExternalGram(out)
+                    } else if (!meta.enabled && collocationLm.isExternalGramLoaded()) {
+                        collocationLm.clearExternalGram()
                     }
                     cleanupStaleLmFiles(dir, activeFileName = out.name)
                     publishIdle(
                         context = context, installed = true,
-                        enabled = meta.enabled && PinyinCollocationLm.isExternalGramLoaded(),
+                        enabled = meta.enabled && collocationLm.isExternalGramLoaded(),
                         packId = meta.packId, displayName = meta.displayName,
                         fileSizeBytes = out.length(), entryCount = count,
                         partialPackId = partId, partialBytes = partBytes
                     )
                 }
             } else {
-                if (PinyinCollocationLm.isExternalGramLoaded()) {
-                    PinyinCollocationLm.clearExternalGram()
+                if (collocationLm.isExternalGramLoaded()) {
+                    collocationLm.clearExternalGram()
                 }
                 cleanupStaleLmFiles(dir, activeFileName = null)
                 publishIdle(context, installed = false, partialPackId = partId, partialBytes = partBytes)
@@ -371,13 +309,13 @@ object ExternalGramManager {
             val meta = readMeta(mFile)
             val out = resolveActiveLmFile(dir, meta)
             if (!out.isFile) {
-                PinyinCollocationLm.clearExternalGram()
+                collocationLm.clearExternalGram()
                 publishIdle(context, installed = false, statusMessage = "未安装外挂语言模型")
                 return
             }
-            val count = PinyinCollocationLm.validateExternalLmFile(out)
+            val count = collocationLm.validateExternalLmFile(out)
             if (count == null) {
-                PinyinCollocationLm.clearExternalGram()
+                collocationLm.clearExternalGram()
                 out.delete()
                 mFile.delete()
                 publishIdle(context, installed = false, statusMessage = "外挂模型文件损坏，已清理并回退内置模型")
@@ -385,9 +323,9 @@ object ExternalGramManager {
             }
             writeMeta(mFile, meta.displayName, enabled, meta.packId, out.name)
             val active = if (enabled) {
-                PinyinCollocationLm.loadExternalGram(out)
+                collocationLm.loadExternalGram(out)
             } else {
-                PinyinCollocationLm.clearExternalGram()
+                collocationLm.clearExternalGram()
                 false
             }
             publishIdle(
@@ -406,7 +344,7 @@ object ExternalGramManager {
     fun deleteInstalled(context: Context) {
         synchronized(lock) {
             val dir = lmDir(context)
-            PinyinCollocationLm.clearExternalGram()
+            collocationLm.clearExternalGram()
             cleanupStaleLmFiles(dir, activeFileName = null)
             legacyTmpFile(context).delete()
             importTmpFile(context).delete()
@@ -487,12 +425,12 @@ object ExternalGramManager {
                 )
             }
 
-            val candidates = com.padkeyext.data.prefs.GithubMirrorRouter.buildReleaseCandidates(spec.url)
+            val candidates = mirrorRouter.buildReleaseCandidates(spec.url)
             var lastError: Throwable? = null
             try {
                 for ((idx, urlStr) in candidates.withIndex()) {
                     currentCoroutineContext().ensureActive()
-                    val sourceLabel = com.padkeyext.data.prefs.GithubMirrorRouter.sourceLabelForUrl(urlStr)
+                    val sourceLabel = mirrorRouter.sourceLabelForUrl(urlStr)
                     val resumeOffset = if (pFile.isFile) pFile.length() else 0L
                     _state.value = _state.value.copy(
                         isBusy = true,
@@ -633,7 +571,7 @@ object ExternalGramManager {
                 reqHeaders["If-Range"] = partMeta.etag
             }
         }
-        NetworkClient.openStream(
+        httpTransport.openStream(
             url = urlStr,
             headers = reqHeaders,
             connectTimeoutMs = 8_000,
@@ -711,7 +649,7 @@ object ExternalGramManager {
                 }
                 code == 416 && existingLen > 0L -> {
                     // Range not satisfiable -> either already complete or stale partial; let validator check or reset
-                    if (PinyinCollocationLm.validateExternalLmFile(dest) == null) {
+                    if (collocationLm.validateExternalLmFile(dest) == null) {
                         dest.delete()
                         partMetaFile.delete()
                         throw IOException("HTTP 416，已重置断点请重试")
@@ -764,7 +702,7 @@ object ExternalGramManager {
                     throw IOException("文件超过 1.5 GB 上限，已中止")
                 }
                 fos.write(buffer, 0, read)
-                val now = System.currentTimeMillis()
+                val now = clock.nowMs()
                 if (now - lastEmitMs >= 200L) {
                     lastEmitMs = now
                     _state.value = _state.value.copy(
@@ -783,9 +721,9 @@ object ExternalGramManager {
 
     internal fun commitValidatedLmFile(
         dir: File, tmp: File, displayName: String, packId: String,
-        expectedSha256: String = "", nowMs: Long = System.currentTimeMillis()
+        expectedSha256: String = "", nowMs: Long = clock.nowMs()
     ): Pair<File, Int> {
-        val count = PinyinCollocationLm.validateExternalLmFile(tmp)
+        val count = collocationLm.validateExternalLmFile(tmp)
             ?: throw IntegrityCheckException("不是有效的 .ckbf 或 Rime .gram 模型文件，或下载不完整")
         verifyOptionalSha256(tmp, expectedSha256)
         synchronized(lock) {
@@ -797,7 +735,7 @@ object ExternalGramManager {
             val mFile = File(dir, META_FILE_NAME)
             val prevMetaText = if (mFile.isFile) runCatching { mFile.readText(Charsets.UTF_8) }.getOrNull() else null
             writeMeta(mFile, displayName, enabled = true, packId = packId, activeFileName = out.name)
-            if (!PinyinCollocationLm.loadExternalGram(out)) {
+            if (!collocationLm.loadExternalGram(out)) {
                 if (prevMetaText != null) mFile.writeText(prevMetaText, Charsets.UTF_8) else mFile.delete()
                 out.delete()
                 throw IOException("文件头校验通过但 mmap 挂载失败")
@@ -828,11 +766,11 @@ object ExternalGramManager {
             val out = resolveActiveLmFile(dir, meta)
             val (partId, partBytes) = readPartialInfo(context)
             if (out.isFile) {
-                val count = PinyinCollocationLm.validateExternalLmFile(out) ?: 0
+                val count = collocationLm.validateExternalLmFile(out) ?: 0
                 publishIdle(
                     context = context,
                     installed = count > 0,
-                    enabled = meta.enabled && PinyinCollocationLm.isExternalGramLoaded(),
+                    enabled = meta.enabled && collocationLm.isExternalGramLoaded(),
                     packId = meta.packId,
                     displayName = meta.displayName,
                     fileSizeBytes = out.length(),
@@ -891,5 +829,49 @@ object ExternalGramManager {
     internal fun formatMb(bytes: Long): String {
         val mb = bytes / (1024.0 * 1024.0)
         return String.format(java.util.Locale.US, "%.1f MB", mb)
+    }
+
+    companion object {
+        private const val TAG = "PadKeyExtExternalGram"
+        private const val LM_DIR_NAME = "lm"
+        private const val LM_FILE_NAME = "external.lm"
+        private const val VERSIONED_LM_PREFIX = "external_"
+        private const val VERSIONED_LM_SUFFIX = ".lm"
+        private const val LEGACY_GRAM_FILE_NAME = "external.gram"
+        private const val LEGACY_GRAM_TMP_NAME = "external.gram.tmp"
+        private const val IMPORT_TMP_NAME = "external.import.tmp"
+        private const val LM_PART_NAME = "external.lm.part"
+        private const val PART_META_NAME = "external.part.meta"
+        private const val META_FILE_NAME = "external.meta"
+        private const val MIN_IMPORT_BUFFER_BYTES = 32L * 1024L * 1024L
+        private const val MAX_LM_FILE_BYTES = 1_500L * 1024L * 1024L
+        private const val RESUME_OVERLAP_BYTES = 4096L
+        private val CONTENT_RANGE_REGEX = Regex("""^bytes\s+(\d+)-(\d+)/(\d+|\*)$""", RegexOption.IGNORE_CASE)
+        private const val RELEASE_BASE = "https://github.com/kujochisaki3378/ChisaKey/releases/download/models-v1"
+
+        val CATALOG: List<ExternalLmPackSpec> = listOf(
+            ExternalLmPackSpec(
+                id = "ckbf_60m",
+                title = "轻量增强版（~60 MB）",
+                badge = "推荐",
+                description = "2,776 万条搭配（全量 2/3 字 + 头部 50% 4 字）· 整 App 约 180 MB · 零 GC O(1)",
+                fileName = "chisakey-lm-wanxiang-60m.ckbf",
+                url = "$RELEASE_BASE/chisakey-lm-wanxiang-60m.ckbf",
+                approxBytes = 62_783_584L,
+                minFreeSpaceBytes = 96L * 1024L * 1024L,
+                expectedSha256 = "be212c7549cdf122805817d1a738da1387d35519df2ed01c556b220c9518d2e7"
+            ),
+            ExternalLmPackSpec(
+                id = "ckbf_full",
+                title = "全量满血版（~130 MB）",
+                badge = "最强离线",
+                description = "6,023 万条 100% 全量搭配 · 精度超越 366 MB 原版 .gram、体积省 65% · 整 App 约 245 MB",
+                fileName = "chisakey-lm-wanxiang-full.ckbf",
+                url = "$RELEASE_BASE/chisakey-lm-wanxiang-full.ckbf",
+                approxBytes = 136_314_976L,
+                minFreeSpaceBytes = 180L * 1024L * 1024L,
+                expectedSha256 = "9b167bcce382228aa154edb12989dc2122cb0e8f5e6baee4373c2e9afc886384"
+            )
+        )
     }
 }

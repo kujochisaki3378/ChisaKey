@@ -43,11 +43,11 @@ data class CombinedRadicalQuery(
  * Supports exact / prefix / multi-token radical lookup (<5ms), numeric shorthand (`2mu`, `3shui`,
  * `sanmu`, `shuangmu`), fuzzy component spelling, and combined `u<部件>v<读音>` lookup.
  */
-object RadicalDictIndex {
-
-    private const val TAG = "PadKeyExtDict"
-    private const val ASSET_NAME = "radical_pinyin.bin"
-    private const val CACHE_DIR_NAME = "radical_dict_cache"
+class RadicalDictIndex(
+    private val settingsProvider: () -> PadKeySettings = { AppPrefs.settings.value },
+    @Volatile
+    var glyphChecker: ((String) -> Boolean)? = null
+) {
 
     private val loadLock = Any()
 
@@ -59,14 +59,6 @@ object RadicalDictIndex {
 
     @Volatile
     private var activeCacheFileName: String? = null
-
-    /**
-     * Optional injectable glyph renderability checker for unit tests.
-     * When null, Android runtime uses [Paint.hasGlyph] with a bounded LRU cache;
-     * JVM unit tests (where stubbed Paint returns false for basic "一") automatically pass through.
-     */
-    @Volatile
-    var glyphChecker: ((String) -> Boolean)? = null
 
     private val glyphPaintLock = Any()
 
@@ -87,9 +79,6 @@ object RadicalDictIndex {
     val loadedCount: StateFlow<Int> = _loadedCount.asStateFlow()
 
     fun isLoaded(): Boolean = isLoaded
-
-    private val numericRegex = Regex("^([234])([a-z]+)$")
-    private val prefixNumRegex = Regex("^(shuang|san|shan|si|shi)([a-z]+)$")
 
     suspend fun ensureLoaded(context: Context) {
         if (isLoaded) return
@@ -147,24 +136,24 @@ object RadicalDictIndex {
         }
     }
 
-    /** Pure-JVM loader for unit tests (loads gzipped radical_pinyin.bin stream directly). */
-    internal fun loadFromGzipStreamForTest(inputStream: InputStream) {
+    /** Pure-JVM loader for gzipped `radical_pinyin.bin` streams. */
+    fun loadFromGzipStream(inputStream: InputStream) {
         synchronized(loadLock) { loadFromGzipStreamLocked(inputStream) }
     }
 
-    /** Pure-JVM loader for unit tests using raw TSV lines. */
-    internal fun loadFromLinesForTest(lines: Sequence<String>) {
+    /** Pure-JVM loader from raw TSV lines. */
+    fun loadFromLines(lines: Sequence<String>) {
         synchronized(loadLock) { buildIndexFromLines(lines) }
     }
 
-    internal fun loadFromMappedForTest(
+    internal fun loadFromMapped(
         mapped: RadicalDictCkrdCodec.MappedRadicalDict,
         cacheFileName: String? = null
     ) {
         synchronized(loadLock) { mountMappedLocked(mapped, cacheFileName) }
     }
 
-    internal fun loadOrBuildCkrdCacheForTest(
+    fun loadOrBuildCkrdCache(
         cacheDir: File,
         expectedSourceSize: Int = 0,
         openGzipStream: () -> InputStream
@@ -172,9 +161,9 @@ object RadicalDictIndex {
         loadOrBuildCkrdCacheLocked(cacheDir, expectedSourceSize, openGzipStream).recordCount
     }
 
-    internal fun isUsingMappedDictForTest(): Boolean = backend is RadicalDictCkrdCodec.MappedRadicalDict
+    val isUsingMappedDict: Boolean get() = backend is RadicalDictCkrdCodec.MappedRadicalDict
 
-    internal fun activeCacheFileNameForTest(): String? = activeCacheFileName
+    val activeCacheFileNameSnapshot: String? get() = activeCacheFileName
 
     private fun loadOrBuildCkrdCacheLocked(
         cacheDir: File,
@@ -505,7 +494,7 @@ object RadicalDictIndex {
         usageMap: Map<String, SymbolUsageEntity>,
         now: Long = System.currentTimeMillis(),
         maxResults: Int = 48,
-        settings: PadKeySettings = AppPrefs.settings.value,
+        settings: PadKeySettings = settingsProvider(),
         glyphChecker: ((String) -> Boolean)? = null
     ): List<SymbolEntry> {
         if (!isLoaded) return emptyList()
@@ -859,16 +848,36 @@ object RadicalDictIndex {
         return true
     }
 
-    internal fun matchesTokensInOrder(parts: List<String>, tokens: List<String>): Boolean {
-        if (tokens.size > parts.size) return false
-        var pIdx = 0
-        for (token in tokens) {
-            while (pIdx < parts.size && !parts[pIdx].startsWith(token)) {
+    companion object {
+        private const val TAG = "PadKeyExtDict"
+        private const val ASSET_NAME = "radical_pinyin.bin"
+        private const val CACHE_DIR_NAME = "radical_dict_cache"
+        private val numericRegex = Regex("^([234])([a-z]+)$")
+        private val prefixNumRegex = Regex("^(shuang|san|shan|si|shi)([a-z]+)$")
+
+        fun fromGzipStream(inputStream: InputStream): RadicalDictIndex =
+            RadicalDictIndex().apply { loadFromGzipStream(inputStream) }
+
+        fun fromLines(lines: Sequence<String>): RadicalDictIndex =
+            RadicalDictIndex().apply { loadFromLines(lines) }
+
+        fun parseCombinedQuery(rawQuery: String): CombinedRadicalQuery? =
+            com.padkeyext.AppContainer.current.radicalDictIndex.parseCombinedQuery(rawQuery)
+
+        internal fun extractPlainPinyins(tonePinyin: String): List<String> =
+            RadicalDictCkrdCodec.extractPlainPinyins(tonePinyin)
+
+        internal fun matchesTokensInOrder(parts: List<String>, tokens: List<String>): Boolean {
+            if (tokens.size > parts.size) return false
+            var pIdx = 0
+            for (token in tokens) {
+                while (pIdx < parts.size && !parts[pIdx].startsWith(token)) {
+                    pIdx++
+                }
+                if (pIdx >= parts.size) return false
                 pIdx++
             }
-            if (pIdx >= parts.size) return false
-            pIdx++
+            return true
         }
-        return true
     }
 }

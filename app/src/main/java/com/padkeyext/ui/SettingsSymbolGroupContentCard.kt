@@ -44,11 +44,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.padkeyext.data.symbol.CustomLexiconStore
+import com.padkeyext.AppContainer
 import com.padkeyext.data.symbol.CustomSymbolRecord
 import com.padkeyext.data.symbol.CustomVGroupItem
 import com.padkeyext.data.symbol.CustomVGroupRecord
-import com.padkeyext.data.symbol.SymbolAssetsIndex
 import com.padkeyext.data.symbol.SymbolGroupKey
 import com.padkeyext.data.symbol.SymbolRepository
 
@@ -89,14 +88,14 @@ internal fun SettingsSymbolGroupContentCard(
     onGroupDeleted: (String) -> Unit
 ) {
     val context = LocalContext.current
-
-    val customKaomojis by CustomLexiconStore.customKaomojis.collectAsState()
-    val hiddenKaomojis by CustomLexiconStore.hiddenKaomojis.collectAsState()
-    val customEmojis by CustomLexiconStore.customEmojis.collectAsState()
-    val hiddenEmojis by CustomLexiconStore.hiddenEmojis.collectAsState()
-    val customSymbols by CustomLexiconStore.customSymbols.collectAsState()
-    val hiddenSymbols by CustomLexiconStore.hiddenSymbols.collectAsState()
-    val customGroups by CustomLexiconStore.customVGroups.collectAsState()
+    val container = remember { AppContainer.current }
+    val customKaomojis by container.customLexiconStore.customKaomojis.collectAsState()
+    val hiddenKaomojis by container.customLexiconStore.hiddenKaomojis.collectAsState()
+    val customEmojis by container.customLexiconStore.customEmojis.collectAsState()
+    val hiddenEmojis by container.customLexiconStore.hiddenEmojis.collectAsState()
+    val customSymbols by container.customLexiconStore.customSymbols.collectAsState()
+    val hiddenSymbols by container.customLexiconStore.hiddenSymbols.collectAsState()
+    val customGroups by container.customLexiconStore.customVGroups.collectAsState()
 
     val kaomojiKey = SymbolGroupKey.builtIn(SymbolRepository.CAT_KAOMOJI)
     val emojiKey = SymbolGroupKey.builtIn(SymbolRepository.CAT_EMOJI)
@@ -137,8 +136,8 @@ internal fun SettingsSymbolGroupContentCard(
     ) {
         when (effectiveGroupKey) {
             kaomojiKey -> {
-                val builtInSet = SymbolAssetsIndex.kaomojiEntries.map { it.symbol }.toHashSet()
-                CustomLexiconStore.mergeKaomojiEntries(SymbolAssetsIndex.kaomojiEntries).map { e ->
+                val builtInSet = container.symbolAssetsIndex.kaomojiEntries.map { it.symbol }.toHashSet()
+                container.customLexiconStore.mergeKaomojiEntries(container.symbolAssetsIndex.kaomojiEntries).map { e ->
                     UnifiedEntryRow(
                         body = e.symbol,
                         name = e.name.takeUnless { it == e.symbol }.orEmpty(),
@@ -149,8 +148,8 @@ internal fun SettingsSymbolGroupContentCard(
                 }
             }
             emojiKey -> {
-                val builtInSet = SymbolAssetsIndex.emojiEntries.map { it.symbol }.toHashSet()
-                CustomLexiconStore.mergeEmojiEntries(SymbolAssetsIndex.emojiEntries).map { e ->
+                val builtInSet = container.symbolAssetsIndex.emojiEntries.map { it.symbol }.toHashSet()
+                container.customLexiconStore.mergeEmojiEntries(container.symbolAssetsIndex.emojiEntries).map { e ->
                     UnifiedEntryRow(
                         body = e.symbol,
                         name = e.name.takeUnless { it == e.symbol }.orEmpty(),
@@ -163,7 +162,7 @@ internal fun SettingsSymbolGroupContentCard(
             mathKey -> {
                 val builtInPool = SymbolRepository.allSymbols.filter { it.category == SymbolRepository.CAT_MATH }
                 val builtInSet = builtInPool.map { it.symbol }.toHashSet()
-                CustomLexiconStore.mergeCuratedSymbols(builtInPool).map { e ->
+                container.customLexiconStore.mergeCuratedSymbols(builtInPool).map { e ->
                     UnifiedEntryRow(
                         body = e.symbol,
                         name = e.name.takeUnless { it == e.symbol }.orEmpty(),
@@ -224,21 +223,21 @@ internal fun SettingsSymbolGroupContentCard(
     }
 
     fun buildExportContent(): String = when (effectiveGroupKey) {
-        kaomojiKey -> CustomLexiconStore.formatSymbolsTsv(
+        kaomojiKey -> container.customLexiconStore.formatSymbolsTsv(
             allRows.map { CustomSymbolRecord(it.body, it.name.ifEmpty { it.body }, it.triggers, it.subGroup) },
             "# ChisaKey 颜文字 (vy) — 触发词(逗号分隔)<Tab>本体<Tab>名称<Tab>二级分组(可选)"
         )
-        emojiKey -> CustomLexiconStore.formatSymbolsTsv(
+        emojiKey -> container.customLexiconStore.formatSymbolsTsv(
             (if (customEmojis.isNotEmpty()) customEmojis else allRows.take(80).map {
                 CustomSymbolRecord(it.body, it.name.ifEmpty { it.body }, it.triggers, it.subGroup)
             }),
             "# ChisaKey Emoji (vb) — 触发词(逗号分隔)<Tab>本体<Tab>名称<Tab>二级分组(可选)"
         )
-        mathKey -> CustomLexiconStore.formatSymbolsTsv(
+        mathKey -> container.customLexiconStore.formatSymbolsTsv(
             allRows.take(80).map { CustomSymbolRecord(it.body, it.name.ifEmpty { it.body }, it.triggers, it.subGroup) },
             "# ChisaKey 直出符号 (vf) — 触发词(逗号分隔)<Tab>本体<Tab>名称<Tab>二级分组(可选)"
         )
-        else -> activeCustomGroup?.let { CustomLexiconStore.exportVGroupItemsTsv(it.prefix) }.orEmpty()
+        else -> activeCustomGroup?.let { container.customLexiconStore.exportVGroupItemsTsv(it.prefix) }.orEmpty()
     }
 
     fun currentTemplate(): String = when (effectiveGroupKey) {
@@ -250,10 +249,10 @@ internal fun SettingsSymbolGroupContentCard(
 
     fun applyImportRaw(raw: String) {
         val count = when (effectiveGroupKey) {
-            kaomojiKey -> CustomLexiconStore.importCustomKaomojis(raw)
-            emojiKey -> CustomLexiconStore.importCustomEmojis(raw)
-            mathKey -> CustomLexiconStore.importCustomSymbols(raw)
-            else -> activeCustomGroup?.let { CustomLexiconStore.importVGroupItems(it.prefix, raw) } ?: 0
+            kaomojiKey -> container.customLexiconStore.importCustomKaomojis(raw)
+            emojiKey -> container.customLexiconStore.importCustomEmojis(raw)
+            mathKey -> container.customLexiconStore.importCustomSymbols(raw)
+            else -> activeCustomGroup?.let { container.customLexiconStore.importVGroupItems(it.prefix, raw) } ?: 0
         }
         feedback = if (count > 0) "已导入 $count 条到「${groupTitle()}」" else "未解析到有效条目，请检查格式"
     }
@@ -308,10 +307,10 @@ internal fun SettingsSymbolGroupContentCard(
                     return false
                 }
                 if (originalBody != null && originalBody != cleanBody) {
-                    val origBuiltIn = SymbolAssetsIndex.kaomojiEntries.any { it.symbol == originalBody }
-                    CustomLexiconStore.removeOrHideKaomoji(originalBody, origBuiltIn); if (!origBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.KAOMOJI, originalBody)
+                    val origBuiltIn = container.symbolAssetsIndex.kaomojiEntries.any { it.symbol == originalBody }
+                    container.customLexiconStore.removeOrHideKaomoji(originalBody, origBuiltIn); if (!origBuiltIn) container.cloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.KAOMOJI, originalBody)
                 }
-                CustomLexiconStore.upsertCustomKaomoji(
+                container.customLexiconStore.upsertCustomKaomoji(
                     CustomSymbolRecord(cleanBody, name.trim().ifEmpty { cleanBody.lineSequence().firstOrNull().orEmpty() }, trigs, subGroup.trim())
                 )
             }
@@ -321,10 +320,10 @@ internal fun SettingsSymbolGroupContentCard(
                     return false
                 }
                 if (originalBody != null && originalBody != cleanBody) {
-                    val origBuiltIn = SymbolAssetsIndex.emojiEntries.any { it.symbol == originalBody }
-                    CustomLexiconStore.removeOrHideEmoji(originalBody, origBuiltIn); if (!origBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.EMOJI, originalBody)
+                    val origBuiltIn = container.symbolAssetsIndex.emojiEntries.any { it.symbol == originalBody }
+                    container.customLexiconStore.removeOrHideEmoji(originalBody, origBuiltIn); if (!origBuiltIn) container.cloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.EMOJI, originalBody)
                 }
-                CustomLexiconStore.upsertCustomEmoji(
+                container.customLexiconStore.upsertCustomEmoji(
                     CustomSymbolRecord(cleanBody, name.trim().ifEmpty { cleanBody }, trigs, subGroup.trim())
                 )
             }
@@ -335,15 +334,15 @@ internal fun SettingsSymbolGroupContentCard(
                 }
                 if (originalBody != null && originalBody != cleanBody) {
                     val origBuiltIn = SymbolRepository.allSymbols.any { it.symbol == originalBody }
-                    CustomLexiconStore.removeOrHideSymbol(originalBody, origBuiltIn); if (!origBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.SYMBOL, originalBody)
+                    container.customLexiconStore.removeOrHideSymbol(originalBody, origBuiltIn); if (!origBuiltIn) container.cloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.SYMBOL, originalBody)
                 }
-                CustomLexiconStore.upsertCustomSymbol(
+                container.customLexiconStore.upsertCustomSymbol(
                     CustomSymbolRecord(cleanBody, name.trim().ifEmpty { cleanBody }, trigs, subGroup.trim())
                 )
             }
             else -> {
                 val prefix = SymbolGroupKey.customPrefixOf(groupKey) ?: return false
-                CustomLexiconStore.addVGroupItem(
+                container.customLexiconStore.addVGroupItem(
                     rawPrefix = prefix,
                     item = CustomVGroupItem(
                         content = cleanBody,
@@ -464,9 +463,9 @@ internal fun SettingsSymbolGroupContentCard(
                     if (hasChanges) {
                         TextButton(onClick = {
                             when (effectiveGroupKey) {
-                                kaomojiKey -> CustomLexiconStore.resetKaomojiDefaults()
-                                emojiKey -> CustomLexiconStore.resetEmojiDefaults()
-                                mathKey -> CustomLexiconStore.resetSymbolDefaults()
+                                kaomojiKey -> container.customLexiconStore.resetKaomojiDefaults()
+                                emojiKey -> container.customLexiconStore.resetEmojiDefaults()
+                                mathKey -> container.customLexiconStore.resetSymbolDefaults()
                             }
                             feedback = "已恢复「${groupTitle()}」默认词库"
                         }) {
@@ -759,11 +758,11 @@ internal fun SettingsSymbolGroupContentCard(
                                     }) { Text("改") }
                                     TextButton(onClick = {
                                         when (effectiveGroupKey) {
-                                            kaomojiKey -> { CustomLexiconStore.removeOrHideKaomoji(row.body, row.isBuiltIn); if (!row.isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.KAOMOJI, row.body) }
-                                            emojiKey -> { CustomLexiconStore.removeOrHideEmoji(row.body, row.isBuiltIn); if (!row.isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.EMOJI, row.body) }
-                                            mathKey -> { CustomLexiconStore.removeOrHideSymbol(row.body, row.isBuiltIn); if (!row.isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.SYMBOL, row.body) }
+                                            kaomojiKey -> { container.customLexiconStore.removeOrHideKaomoji(row.body, row.isBuiltIn); if (!row.isBuiltIn) container.cloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.KAOMOJI, row.body) }
+                                            emojiKey -> { container.customLexiconStore.removeOrHideEmoji(row.body, row.isBuiltIn); if (!row.isBuiltIn) container.cloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.EMOJI, row.body) }
+                                            mathKey -> { container.customLexiconStore.removeOrHideSymbol(row.body, row.isBuiltIn); if (!row.isBuiltIn) container.cloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.SYMBOL, row.body) }
                                             else -> activeCustomGroup?.let {
-                                                CustomLexiconStore.removeVGroupItem(it.prefix, row.body)
+                                                container.customLexiconStore.removeVGroupItem(it.prefix, row.body)
                                             }
                                         }
                                         feedback = "已移除「${row.body.lineSequence().firstOrNull().orEmpty().take(12)}」"
@@ -864,7 +863,7 @@ internal fun SettingsSymbolGroupContentCard(
             },
             confirmButton = {
                 Button(onClick = {
-                    CustomLexiconStore.upsertVGroup(activeCustomGroup.prefix, titleEdit, allowSuggestEdit)
+                    container.customLexiconStore.upsertVGroup(activeCustomGroup.prefix, titleEdit, allowSuggestEdit)
                     feedback = "已更新分组 v${activeCustomGroup.prefix}"
                     showEditGroupDialog = false
                 }) { Text("保存") }
@@ -884,7 +883,7 @@ internal fun SettingsSymbolGroupContentCard(
             confirmButton = {
                 Button(onClick = {
                     val deletedPrefix = activeCustomGroup.prefix
-                    CustomLexiconStore.deleteVGroup(deletedPrefix); com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.VGROUP, deletedPrefix)
+                    container.customLexiconStore.deleteVGroup(deletedPrefix); container.cloudSyncManager.recordDeletedSymbol(context, com.padkeyext.data.sync.SyncSymbolCategory.VGROUP, deletedPrefix)
                     showDeleteGroupConfirm = false
                     feedback = "已删除分组 v$deletedPrefix"
                     onGroupDeleted(SymbolGroupKey.custom(deletedPrefix))

@@ -111,14 +111,18 @@ class ClipboardRepositoryTest {
         }
     }
 
+    private lateinit var repo: ClipboardRepository
+
     @Before
     fun setUp() {
-        ClipboardRepository.resetTransientStateForTest()
+        repo = ClipboardRepository(
+            transientLexicon = com.padkeyext.data.pinyin.ClipboardTransientLexicon()
+        )
     }
 
     @After
     fun tearDown() {
-        ClipboardRepository.resetTransientStateForTest()
+        // Fresh isolated ClipboardRepository constructed per test
     }
 
     @Test
@@ -126,15 +130,15 @@ class ClipboardRepositoryTest {
         val dao = FakeClipDao()
         val t0 = 10_000L
 
-        ClipboardRepository.recordInternalWrite("internal-text", nowMs = t0)
+        repo.recordInternalWrite("internal-text", nowMs = t0)
 
         assertTrue(
             "Exact-match text within echo window must be flagged as internal loopback",
-            ClipboardRepository.shouldSkipInternalWriteEcho("internal-text", nowMs = t0 + 50L)
+            repo.shouldSkipInternalWriteEcho("internal-text", nowMs = t0 + 50L)
         )
         assertFalse(
             "saveClipboardText must skip identical internal-write loopback text",
-            ClipboardRepository.saveClipboardText(dao, "internal-text", now = t0 + 50L)
+            repo.saveClipboardText(dao, "internal-text", now = t0 + 50L)
         )
         assertEquals(0, dao.insertCount.get())
         assertTrue(dao.getAllClips().isEmpty())
@@ -145,20 +149,20 @@ class ClipboardRepositoryTest {
         val dao = FakeClipDao()
         val t0 = 20_000L
 
-        ClipboardRepository.recordInternalWrite("internal-copy", nowMs = t0)
+        repo.recordInternalWrite("internal-copy", nowMs = t0)
 
         // Different text copied only 50ms later (well inside both 100ms and legacy 600ms cooldown)
         assertFalse(
             "Different text must NOT be treated as an internal loopback echo",
-            ClipboardRepository.shouldSkipInternalWriteEcho("user-fresh-copy", nowMs = t0 + 50L)
+            repo.shouldSkipInternalWriteEcho("user-fresh-copy", nowMs = t0 + 50L)
         )
         assertTrue(
             "Different text copied within 100ms must be persisted normally",
-            ClipboardRepository.saveClipboardText(dao, "user-fresh-copy", now = t0 + 50L)
+            repo.saveClipboardText(dao, "user-fresh-copy", now = t0 + 50L)
         )
         assertTrue(
             "Another different text copied at 90ms must also be persisted normally",
-            ClipboardRepository.saveClipboardText(dao, "user-second-copy", now = t0 + 90L)
+            repo.saveClipboardText(dao, "user-second-copy", now = t0 + 90L)
         )
 
         val stored = dao.getAllClips().map { it.text }
@@ -171,18 +175,18 @@ class ClipboardRepositoryTest {
         val dao = FakeClipDao()
         val t0 = 30_000L
 
-        ClipboardRepository.recordInternalWrite("reusable-text", nowMs = t0)
-        assertFalse(ClipboardRepository.saveClipboardText(dao, "reusable-text", now = t0 + 100L))
+        repo.recordInternalWrite("reusable-text", nowMs = t0)
+        assertFalse(repo.saveClipboardText(dao, "reusable-text", now = t0 + 100L))
 
         val afterWindow = t0 + ClipboardRepository.INTERNAL_WRITE_ECHO_WINDOW_MS + 1L
-        assertFalse(ClipboardRepository.shouldSkipInternalWriteEcho("reusable-text", nowMs = afterWindow))
-        assertTrue(ClipboardRepository.saveClipboardText(dao, "reusable-text", now = afterWindow))
+        assertFalse(repo.shouldSkipInternalWriteEcho("reusable-text", nowMs = afterWindow))
+        assertTrue(repo.saveClipboardText(dao, "reusable-text", now = afterWindow))
 
         // After a different external copy is saved, the stale internal write marker is cleared.
         val t1 = afterWindow + 5_000L
-        ClipboardRepository.recordInternalWrite("alpha", nowMs = t1)
-        assertTrue(ClipboardRepository.saveClipboardText(dao, "beta", now = t1 + 40L))
-        assertTrue(ClipboardRepository.saveClipboardText(dao, "alpha", now = t1 + 80L))
+        repo.recordInternalWrite("alpha", nowMs = t1)
+        assertTrue(repo.saveClipboardText(dao, "beta", now = t1 + 40L))
+        assertTrue(repo.saveClipboardText(dao, "alpha", now = t1 + 80L))
 
         val stored = dao.getAllClips().map { it.text }
         assertEquals(listOf("alpha", "beta", "reusable-text"), stored)
@@ -194,9 +198,9 @@ class ClipboardRepositoryTest {
         val t0 = 40_000L
 
         val results = listOf(
-            async(Dispatchers.Default) { ClipboardRepository.saveClipboardText(dao, "shared-clip", now = t0) },
-            async(Dispatchers.Default) { ClipboardRepository.saveClipboardText(dao, "shared-clip", now = t0 + 15L) },
-            async(Dispatchers.Default) { ClipboardRepository.saveClipboardText(dao, "shared-clip", now = t0 + 30L) }
+            async(Dispatchers.Default) { repo.saveClipboardText(dao, "shared-clip", now = t0) },
+            async(Dispatchers.Default) { repo.saveClipboardText(dao, "shared-clip", now = t0 + 15L) },
+            async(Dispatchers.Default) { repo.saveClipboardText(dao, "shared-clip", now = t0 + 30L) }
         ).awaitAll()
 
         assertEquals("Exactly one concurrent service save should write Room DB", 1, results.count { it })
@@ -204,12 +208,12 @@ class ClipboardRepositoryTest {
         assertEquals(0, dao.updateCount.get())
 
         // Different text within 100ms is NOT deduplicated.
-        assertTrue(ClipboardRepository.saveClipboardText(dao, "different-clip", now = t0 + 50L))
+        assertTrue(repo.saveClipboardText(dao, "different-clip", now = t0 + 50L))
         assertEquals(2, dao.insertCount.get())
 
         // Invalidating a deleted clip allows immediate re-copy even inside DUPLICATE_SAVE_WINDOW_MS.
-        ClipboardRepository.invalidateRecentSavedText("different-clip")
-        assertTrue(ClipboardRepository.saveClipboardText(dao, "different-clip", now = t0 + 80L))
+        repo.invalidateRecentSavedText("different-clip")
+        assertTrue(repo.saveClipboardText(dao, "different-clip", now = t0 + 80L))
         assertEquals(1, dao.updateCount.get())
     }
 
@@ -218,14 +222,14 @@ class ClipboardRepositoryTest {
         val dao = FakeClipDao()
         val t0 = 45_000L
 
-        assertTrue(ClipboardRepository.saveClipboardText(dao, "out-of-order-clip", now = t0 + 30L))
+        assertTrue(repo.saveClipboardText(dao, "out-of-order-clip", now = t0 + 30L))
         assertFalse(
             "Earlier timestamp arriving after a newer save within window must still deduplicate",
-            ClipboardRepository.saveClipboardText(dao, "out-of-order-clip", now = t0)
+            repo.saveClipboardText(dao, "out-of-order-clip", now = t0)
         )
         assertFalse(
             "Subsequent arrival within window must still see intact lastSavedClip",
-            ClipboardRepository.saveClipboardText(dao, "out-of-order-clip", now = t0 + 15L)
+            repo.saveClipboardText(dao, "out-of-order-clip", now = t0 + 15L)
         )
         assertEquals(1, dao.insertCount.get())
         assertEquals(0, dao.updateCount.get())
@@ -236,11 +240,11 @@ class ClipboardRepositoryTest {
         val dao = FakeClipDao()
         val t0 = 50_000L
 
-        ClipboardRepository.recordInternalWrite("failed-write", nowMs = t0)
-        ClipboardRepository.clearInternalWriteRecord("failed-write")
+        repo.recordInternalWrite("failed-write", nowMs = t0)
+        repo.clearInternalWriteRecord("failed-write")
 
-        assertFalse(ClipboardRepository.shouldSkipInternalWriteEcho("failed-write", nowMs = t0 + 10L))
-        assertTrue(ClipboardRepository.saveClipboardText(dao, "failed-write", now = t0 + 10L))
+        assertFalse(repo.shouldSkipInternalWriteEcho("failed-write", nowMs = t0 + 10L))
+        assertTrue(repo.saveClipboardText(dao, "failed-write", now = t0 + 10L))
         assertEquals(1, dao.insertCount.get())
     }
 }

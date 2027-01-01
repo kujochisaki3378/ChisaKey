@@ -227,9 +227,11 @@ object T9PinyinEngine {
 
     private val syllableWeightCache = java.util.concurrent.ConcurrentHashMap<String, Int>(512)
 
+    private val c: com.padkeyext.AppContainer get() = com.padkeyext.AppContainer.current
+
     private fun syllableBaseWeight(syl: String): Int {
         syllableWeightCache[syl]?.let { return it }
-        val w = PinyinDictIndex.lookupTopWeight(syl).coerceAtLeast(1)
+        val w = c.pinyinDictIndex.lookupTopWeight(syl).coerceAtLeast(1)
         if (w > 1) syllableWeightCache[syl] = w
         return w
     }
@@ -281,11 +283,11 @@ object T9PinyinEngine {
             ?: return T9QueryResult(emptyList(), "", emptyList(), "", emptyList())
         val edgesFrom = buildCompactSyllableLattice(input, profile)
         val normCtx = if (settings.enableTraditionalChinese) {
-            ChineseScriptConverter.toSimplifiedForContext(contextBeforeCursor)
+            c.chineseScriptConverter.toSimplifiedForContext(contextBeforeCursor)
         } else {
             contextBeforeCursor
         }
-        val (contextWord, secondaryContextWord) = PinyinBigramIndex.extractContextAnchors(normCtx)
+        val (contextWord, secondaryContextWord) = c.pinyinBigramIndex.extractContextAnchors(normCtx)
         val wordEdgesFrom = buildCompactWordEdges(input, edgesFrom, settings, now, contextWord)
         val beams = runCompactBeamSearch(input, wordEdgesFrom, contextWord, secondaryContextWord)
         return assembleCompactCandidates(input, beams, settings, rawKeys, layout, profile)
@@ -444,7 +446,7 @@ object T9PinyinEngine {
             settings.hidePersonNameCandidates &&
                 word !in customPersonNameSet &&
                 ChinesePersonNameFilter.isLikelyPersonName(word, weight)
-        val hasLm = PinyinCollocationLm.isLoaded()
+        val hasLm = c.pinyinCollocationLm.isLoaded()
         val wordEdgesFrom = Array<List<SpanWord>>(n) { emptyList() }
         val pathBuf = ArrayList<List<T9Edge>>(96)
         val dfsAcc = ArrayList<T9Edge>(4)
@@ -487,21 +489,21 @@ object T9PinyinEngine {
                         maxCombos = if (len <= 2) 6 else 8
                     )
                     for ((code, fuzzyPenalty) in fuzzyCombos) {
-                        PinyinEngine.lookupUserWords(code).forEach { uw ->
-                            val demote = PinyinEngine.demotionPenalty(code, uw.word, now)
-                            val sc = PinyinEngine.userChunkScore(uw, now, fuzzyPenalty + demote)
+                        c.pinyinEngine.lookupUserWords(code).forEach { uw ->
+                            val demote = c.pinyinEngine.demotionPenalty(code, uw.word, now)
+                            val sc = c.pinyinEngine.userChunkScore(uw, now, fuzzyPenalty + demote)
                             record(end, uw.word, pyJoined, sc)
                         }
-                        ExtensionDictManager.lookup(code).take(6).forEach { (extWord, extWeight) ->
+                        c.extensionDictManager.lookup(code).take(6).forEach { (extWord, extWeight) ->
                             if (extWord.length == len) {
                                 if (!isFilteredName(extWord, extWeight) && (len >= 3 || (i == 0 && end == n))) {
                                     val normWt = ExtensionDictManager.normalizedExtWeight(extWord, extWeight)
-                                    val demote = PinyinEngine.demotionPenalty(code, extWord, now)
-                                    val sc = PinyinEngine.dictChunkScore(
+                                    val demote = c.pinyinEngine.demotionPenalty(code, extWord, now)
+                                    val sc = c.pinyinEngine.dictChunkScore(
                                         normWt,
                                         fuzzyPenalty + demote,
                                         exactMultiSyllableBonus = false
-                                    ) + if (hasLm && len in 3..4) PinyinCollocationLm.wordCoherenceBonus(extWord) else 0.0
+                                    ) + if (hasLm && len in 3..4) c.pinyinCollocationLm.wordCoherenceBonus(extWord) else 0.0
                                     record(end, extWord, pyJoined, sc)
                                 }
                             }
@@ -511,47 +513,47 @@ object T9PinyinEngine {
                             fuzzyPenalty == 0.0 -> 6
                             else -> 4
                         }
-                        PinyinDictIndex.lookupFull(code)
+                        c.pinyinDictIndex.lookupFull(code)
                             .asSequence()
                             .filter { it.syllableCount == len && !isFilteredName(it.word, it.weight) }
                             .take(limit)
                             .forEach { dw ->
-                                val demote = PinyinEngine.demotionPenalty(code, dw.word, now)
-                                val sc = PinyinEngine.dictChunkScore(
+                                val demote = c.pinyinEngine.demotionPenalty(code, dw.word, now)
+                                val sc = c.pinyinEngine.dictChunkScore(
                                     dw.weight,
                                     fuzzyPenalty + demote,
                                     exactMultiSyllableBonus = dw.syllableCount >= 2 && fuzzyPenalty == 0.0
                                 ) + if (hasLm && dw.syllableCount in 3..4 && fuzzyPenalty == 0.0) {
-                                    PinyinCollocationLm.wordCoherenceBonus(dw.word)
+                                    c.pinyinCollocationLm.wordCoherenceBonus(dw.word)
                                 } else 0.0
                                 record(end, dw.word, pyJoined, sc)
                             }
                     }
                 } else if (allInit && len in 2..4 && i == 0 && end == n) {
                     val abbr = buildString(len) { path.forEach { append(it.syllable[0]) } }
-                    PinyinDictIndex.lookupAbbr(abbr).take(6).forEach { dw ->
+                    c.pinyinDictIndex.lookupAbbr(abbr).take(6).forEach { dw ->
                         if (isFilteredName(dw.word, dw.weight)) return@forEach
-                        val demote = PinyinEngine.demotionPenalty(abbr, dw.word, now)
-                        val sc = PinyinEngine.dictChunkScore(dw.weight, -2.2 + demote)
+                        val demote = c.pinyinEngine.demotionPenalty(abbr, dw.word, now)
+                        val sc = c.pinyinEngine.dictChunkScore(dw.weight, -2.2 + demote)
                         record(end, dw.word, pyJoined, sc)
                     }
-                    ExtensionDictManager.lookupAbbr(abbr).take(3).forEach { (extWord, extWeight) ->
+                    c.extensionDictManager.lookupAbbr(abbr).take(3).forEach { (extWord, extWeight) ->
                         if (isFilteredName(extWord, extWeight)) return@forEach
                         val normWt = ExtensionDictManager.normalizedExtWeight(extWord, extWeight)
-                        val sc = PinyinEngine.dictChunkScore(normWt, -2.0)
+                        val sc = c.pinyinEngine.dictChunkScore(normWt, -2.0)
                         record(end, extWord, pyJoined, sc)
                     }
                 } else if (len == 1 && path[0].isInitial) {
                     val initPenalty = if (end == n) -3.1 else -4.6
                     val singleLimit = if (n == 1) 120 else 4
                     val list = if (n == 1) {
-                        PinyinDictIndex.lookupInitialSingleCharsRich(path[0].syllable[0], limit = singleLimit)
+                        c.pinyinDictIndex.lookupInitialSingleCharsRich(path[0].syllable[0], limit = singleLimit)
                     } else {
-                        PinyinDictIndex.lookupInitialSingleChars(path[0].syllable[0], limit = singleLimit)
+                        c.pinyinDictIndex.lookupInitialSingleChars(path[0].syllable[0], limit = singleLimit)
                     }
                     list.forEach { dw ->
-                        val demote = PinyinEngine.demotionPenalty(path[0].syllable, dw.word, now)
-                        val sc = PinyinEngine.dictChunkScore(dw.weight, initPenalty + demote)
+                        val demote = c.pinyinEngine.demotionPenalty(path[0].syllable, dw.word, now)
+                        val sc = c.pinyinEngine.dictChunkScore(dw.weight, initPenalty + demote)
                         record(end, dw.word, pyJoined, sc)
                     }
                 }
@@ -645,7 +647,7 @@ object T9PinyinEngine {
         secondaryContextWord: String
     ): Array<MutableList<BeamNode>> {
         val n = input.n
-        val hasLm = PinyinCollocationLm.isLoaded()
+        val hasLm = c.pinyinCollocationLm.isLoaded()
         val beams = Array<MutableList<BeamNode>>(n + 1) { ArrayList() }
         beams[0].add(BeamNode(text = "", pinyinPath = "", lastWord = contextWord, score = 0.0))
 
@@ -671,12 +673,12 @@ object T9PinyinEngine {
                     val bg = if (edge.word.isEmpty()) {
                         0.0
                     } else if (pos == 0) {
-                        PinyinBigramIndex.contextualBigramBonus(contextWord, secondaryContextWord, edge.word)
+                        c.pinyinBigramIndex.contextualBigramBonus(contextWord, secondaryContextWord, edge.word)
                     } else if (st.lastWord.isNotEmpty()) {
-                        PinyinBigramIndex.bigramBonus(st.lastWord, edge.word)
+                        c.pinyinBigramIndex.bigramBonus(st.lastWord, edge.word)
                     } else 0.0
                     val lm = if (hasLm && edge.word.isNotEmpty()) {
-                        PinyinCollocationLm.transitionBonus(lmPrev, edge.word, isSentenceEnd = (edge.end == n))
+                        c.pinyinCollocationLm.transitionBonus(lmPrev, edge.word, isSentenceEnd = (edge.end == n))
                     } else 0.0
                     val nextPy = if (st.pinyinPath.isEmpty()) edge.pinyinPath else "${st.pinyinPath}'${edge.pinyinPath}"
                     val nextList = beams[edge.end]
@@ -751,7 +753,7 @@ object T9PinyinEngine {
             }
         }
         if (bestPyClean.length >= 4) {
-            ExtensionDictManager.lookup(bestPyClean).take(4).forEach { (extWord, _) ->
+            c.extensionDictManager.lookup(bestPyClean).take(4).forEach { (extWord, _) ->
                 if (extWord.length >= 5) addCand(extWord, rawKeys.length)
             }
         }
@@ -763,7 +765,7 @@ object T9PinyinEngine {
         if (validLockedNames.size >= 2 && lockOffset in 2 until n) {
             val lockedCode = validLockedNames.joinToString("")
             val lockedRawLen = rawLenForCleanTokens(rawKeys, lockOffset, profile)
-            PinyinDictIndex.lookupFull(lockedCode).take(16).forEach { dw ->
+            c.pinyinDictIndex.lookupFull(lockedCode).take(16).forEach { dw ->
                 if (!isFilteredName(dw.word, dw.weight)) addCand(dw.word, lockedRawLen)
             }
         }
@@ -785,7 +787,7 @@ object T9PinyinEngine {
                 else -> 32
             }
             var addedForSyl = 0
-            for (dw in PinyinDictIndex.lookupFull(syl)) {
+            for (dw in c.pinyinDictIndex.lookupFull(syl)) {
                 if (dw.syllableCount == 1) {
                     addCand(dw.word, consumedRaw)
                     addedForSyl++
@@ -795,7 +797,7 @@ object T9PinyinEngine {
             if (charLimit < 150) {
                 val fuzzyLeads = PinyinFuzzyCorrector.expandSyllable(syl, settings).drop(1).take(3)
                 for ((fSyl, _) in fuzzyLeads) {
-                    PinyinDictIndex.lookupFull(fSyl).take(8).forEach { dw ->
+                    c.pinyinDictIndex.lookupFull(fSyl).take(8).forEach { dw ->
                         if (dw.syllableCount == 1) addCand(dw.word, consumedRaw)
                     }
                 }
@@ -811,7 +813,7 @@ object T9PinyinEngine {
                 .take(4)
                 .toList()
             for (syl in matchedSyls) {
-                PinyinDictIndex.lookupFull(syl).take(10).forEach { dw ->
+                c.pinyinDictIndex.lookupFull(syl).take(10).forEach { dw ->
                     if (dw.syllableCount == 1) addCand(dw.word, rawKeys.length)
                 }
             }
@@ -841,7 +843,7 @@ object T9PinyinEngine {
         }
 
         return T9QueryResult(
-            candidates = ChineseScriptConverter.convertCandidates(out, settings.enableTraditionalChinese),
+            candidates = c.chineseScriptConverter.convertCandidates(out, settings.enableTraditionalChinese),
             displayPinyin = bestPinyin,
             syllableOptions = syllableChips,
             bestPinyin = bestPinyin,

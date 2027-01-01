@@ -1,5 +1,6 @@
 package com.padkeyext.data.pinyin
 
+import com.padkeyext.AppContainer
 import com.padkeyext.data.prefs.PadKeySettings
 import com.padkeyext.data.symbol.SymbolAssetsIndex
 import com.padkeyext.data.symbol.SymbolRepository
@@ -14,35 +15,41 @@ import java.io.File
 class VModeAndExtrasTest {
 
     companion object {
+        private val container = AppContainer.createIsolated()
+
         @JvmStatic
         @BeforeClass
         fun setUpAssets() {
+            AppContainer.install(container)
             val pinyinFile = listOf(
                 File("src/main/assets/pinyin_dict.bin"),
                 File("app/src/main/assets/pinyin_dict.bin")
             ).first { it.exists() }
-            pinyinFile.inputStream().use { PinyinDictIndex.loadFromStreamForTest(it) }
+            pinyinFile.inputStream().use { container.pinyinDictIndex.loadFromStream(it) }
 
             val emojiFile = listOf(
                 File("src/main/assets/emoji_dict.bin"),
                 File("app/src/main/assets/emoji_dict.bin")
             ).first { it.exists() }
-            emojiFile.inputStream().use { SymbolAssetsIndex.loadEmojiFromStreamForTest(it) }
+            emojiFile.inputStream().use { container.symbolAssetsIndex.loadEmojiFromStream(it) }
 
             val kaomojiFile = listOf(
                 File("src/main/assets/kaomoji_dict.bin"),
                 File("app/src/main/assets/kaomoji_dict.bin")
             ).first { it.exists() }
-            kaomojiFile.inputStream().use { SymbolAssetsIndex.loadKaomojiFromStreamForTest(it) }
+            kaomojiFile.inputStream().use { container.symbolAssetsIndex.loadKaomojiFromStream(it) }
         }
     }
 
+    private val assets get() = container.symbolAssetsIndex
+    private val engine get() = container.pinyinEngine
+
     @Test
     fun emojiAndKaomojiAssetsLoadExpectedEntries() {
-        assertTrue(SymbolAssetsIndex.emojiCount.value >= 300)
-        assertEquals(196, SymbolAssetsIndex.kaomojiCount.value)
+        assertTrue(assets.emojiCount.value >= 300)
+        assertEquals(196, assets.kaomojiCount.value)
 
-        val kaomojiEntries = SymbolAssetsIndex.kaomojiEntries
+        val kaomojiEntries = assets.kaomojiEntries
         assertTrue(kaomojiEntries.all { it.aliases.isNotEmpty() })
         assertTrue(kaomojiEntries.none { "yanwenzi" in it.aliases })
         assertTrue(kaomojiEntries.all { it.name.isNotBlank() && it.name != it.symbol })
@@ -53,9 +60,9 @@ class VModeAndExtrasTest {
         assertTrue("\u200B" in kaomojiValues)
         assertTrue(kaomojiEntries.any { it.name == "举高高" && it.symbol.contains('\n') })
         assertTrue(kaomojiEntries.any { it.name == "望po石" && it.symbol.contains('\n') })
-        assertEquals("偷看", SymbolAssetsIndex.lookupBySymbol("|∀ﾟ")?.name)
-        assertEquals("喝茶", SymbolAssetsIndex.lookupBySymbol("( ´_ゝ`)旦")?.name)
-        assertEquals("QB", SymbolAssetsIndex.lookupBySymbol("/( ◕‿‿◕ )\\")?.name)
+        assertEquals("偷看", assets.lookupBySymbol("|∀ﾟ")?.name)
+        assertEquals("喝茶", assets.lookupBySymbol("( ´_ゝ`)旦")?.name)
+        assertEquals("QB", assets.lookupBySymbol("/( ◕‿‿◕ )\\")?.name)
     }
 
     @Test
@@ -169,7 +176,7 @@ class VModeAndExtrasTest {
         assertFalse(PinyinEngine.isUrlTriggerPrefix("nihao"))
         assertFalse(PinyinEngine.isUrlOrEmailRaw("nihao"))
 
-        val kaixinCands = PinyinEngine.queryCandidates(
+        val kaixinCands = engine.queryCandidates(
             rawInput = "kaixin",
             symbolUsage = emptyMap(),
             settings = PadKeySettings(enablePinyinEmoji = true)
@@ -205,11 +212,11 @@ class VModeAndExtrasTest {
             enablePinyinEmoji = true,
             enableDirectSymbolSuggest = true
         )
-        val allEmojiSymbols = SymbolAssetsIndex.emojiEntries.map { it.symbol }.toSet()
-        val allKaomojiSymbols = SymbolAssetsIndex.kaomojiEntries.map { it.symbol }.toSet()
+        val allEmojiSymbols = assets.emojiEntries.map { it.symbol }.toSet()
+        val allKaomojiSymbols = assets.kaomojiEntries.map { it.symbol }.toSet()
 
         // 1. Single-syllable `miao`: common chars stay in top 7, no multiline ASCII art, <= 1 emoji anchored right after `喵`
-        val miaoCands = PinyinEngine.queryCandidates("miao", emptyMap(), settings)
+        val miaoCands = engine.queryCandidates("miao", emptyMap(), settings)
         val miaoTop7 = miaoCands.take(7).map { it.text }
         for (expectedChar in listOf("秒", "苗", "妙", "庙", "描", "喵")) {
             assertTrue("Expected '$expectedChar' in top 7 for 'miao', got $miaoTop7", expectedChar in miaoTop7)
@@ -230,7 +237,7 @@ class VModeAndExtrasTest {
         )
 
         // 2. Multi-syllable `kaixin`: emoji anchored right after `开心` (anchorIdx + 1) and no spam duplicates
-        val kaixinCands = PinyinEngine.queryCandidates("kaixin", emptyMap(), settings)
+        val kaixinCands = engine.queryCandidates("kaixin", emptyMap(), settings)
         val kaixinIdx = kaixinCands.indexOfFirst { !it.isSymbol && it.text == "开心" }
         assertTrue("Expected '开心' in 'kaixin' candidates", kaixinIdx >= 0)
         val nextAfterKaixin = kaixinCands.getOrNull(kaixinIdx + 1)
@@ -242,7 +249,7 @@ class VModeAndExtrasTest {
         assertEquals("Expected only 1 emoji anchored to '开心', got ${kaixinEmojis.map { it.text }}", 1, kaixinEmojis.size)
 
         // 2b. Multi-syllable `yezi`: distinct words `叶子` and `椰子` each anchor their own emoji
-        val yeziCands = PinyinEngine.queryCandidates("yezi", emptyMap(), settings)
+        val yeziCands = engine.queryCandidates("yezi", emptyMap(), settings)
         val yeziCoconutIdx = yeziCands.indexOfFirst { !it.isSymbol && it.text == "椰子" }
         val yeziLeafIdx = yeziCands.indexOfFirst { !it.isSymbol && it.text == "叶子" }
         assertTrue("Expected both 椰子 and 叶子 in yezi candidates", yeziCoconutIdx >= 0 && yeziLeafIdx >= 0)
@@ -251,18 +258,18 @@ class VModeAndExtrasTest {
 
         // 3. 2-letter non-syllable abbreviations (`my`, `gg`, `dx`, `wx`, `xh`, `lb`) must not emit Emoji or Kaomoji
         for (abbr in listOf("my", "gg", "dx", "wx", "xh", "lb")) {
-            val abbrCands = PinyinEngine.queryCandidates(abbr, emptyMap(), settings)
+            val abbrCands = engine.queryCandidates(abbr, emptyMap(), settings)
             val leaked = abbrCands.filter { it.isSymbol && (it.commitText in allEmojiSymbols || it.commitText in allKaomojiSymbols) }
             assertTrue("2-letter abbrev '$abbr' must not emit emoji/kaomoji, got ${leaked.map { it.text }}", leaked.isEmpty())
         }
         // Valid 2-letter syllable `ye` still emits `✌️` anchored after `耶`
-        val yeCands = PinyinEngine.queryCandidates("ye", emptyMap(), settings)
+        val yeCands = engine.queryCandidates("ye", emptyMap(), settings)
         val yeIdx = yeCands.indexOfFirst { !it.isSymbol && it.text == "耶" }
         assertTrue("Expected '耶' in 'ye' candidates", yeIdx >= 0)
         assertEquals("Expected ✌️ right after '耶'", "✌️", yeCands.getOrNull(yeIdx + 1)?.commitText)
 
         // 4. Dedicated multi-syllable trigger `cuigengmiao` still recalls multiline ASCII art with compact display label
-        val cgmCands = PinyinEngine.queryCandidates("cuigengmiao", emptyMap(), settings)
+        val cgmCands = engine.queryCandidates("cuigengmiao", emptyMap(), settings)
         val cgmArt = cgmCands.firstOrNull { it.isSymbol && it.commitText.contains('\n') }
         assertTrue("Expected multiline ASCII art for 'cuigengmiao', got ${cgmCands.take(10).map { it.text }}", cgmArt != null)
         assertTrue("Display text should be compact '[画]...' label, got '${cgmArt!!.text}'", cgmArt.text.startsWith("[画]"))

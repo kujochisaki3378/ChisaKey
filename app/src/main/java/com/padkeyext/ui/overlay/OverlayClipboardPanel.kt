@@ -705,7 +705,7 @@ private fun ClipboardTokenizerSection(
     fillAvailableHeight: Boolean = true
 ) {
     val tokens = remember(text) {
-        SmartInputHelper.tokenizeForClipboard(text, PinyinDictIndex::containsWord)
+        SmartInputHelper.tokenizeForClipboard(text, com.padkeyext.AppContainer.current.pinyinDictIndex::containsWord)
     }
     val scrollState = rememberScrollState()
     val view = LocalView.current

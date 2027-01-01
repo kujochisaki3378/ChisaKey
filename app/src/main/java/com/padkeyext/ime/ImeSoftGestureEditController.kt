@@ -647,7 +647,7 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
             return
         }
         val span = SmartInputHelper.computeSwipeDeleteLength(
-            text.subSequence(0, anchor), steps, session.snapshotRecentCommits(), PinyinBigramIndex::containsWord
+            text.subSequence(0, anchor), steps, session.snapshotRecentCommits(), com.padkeyext.AppContainer.current.pinyinBigramIndex::containsWord
         )
         val start = (anchor - span).coerceAtLeast(0)
         ic.setSelection(start, anchor)
@@ -718,7 +718,7 @@ internal class ImeSoftGestureEditController(private val service: PadKeyImeServic
         // Fallback when getExtractedText wasn't supported
         val before = ic.getTextBeforeCursor(32, 0) ?: return
         val span = SmartInputHelper.computeSwipeDeleteLength(
-            before, steps, session.snapshotRecentCommits(), PinyinBigramIndex::containsWord
+            before, steps, session.snapshotRecentCommits(), com.padkeyext.AppContainer.current.pinyinBigramIndex::containsWord
         )
         if (span > 0) {
             val deleted = before.subSequence(before.length - span, before.length).toString()

@@ -48,15 +48,16 @@ import kotlinx.coroutines.withContext
 internal fun SettingsSymbolPacksCard() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val statuses by SymbolPackManager.packStatuses.collectAsState()
-    val activeTotal by SymbolPackManager.totalInstalledActive.collectAsState()
+    val packManager = remember { com.padkeyext.AppContainer.current.symbolPackManager }
+    val statuses by packManager.packStatuses.collectAsState()
+    val activeTotal by packManager.totalInstalledActive.collectAsState()
 
     var busyPackId by remember { mutableStateOf<String?>(null) }
     var statusMessage by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
-            SymbolPackManager.init(context)
+            packManager.init(context)
         }
     }
 
@@ -65,7 +66,7 @@ internal fun SettingsSymbolPacksCard() {
         busyPackId = spec.id
         statusMessage = "正在通过国内 CDN 下载「${spec.title}」..."
         scope.launch {
-            val res = SymbolPackManager.downloadAndInstallPack(context, spec)
+            val res = packManager.downloadAndInstallPack(context, spec)
             busyPackId = null
             res.fold(
                 onSuccess = { count ->
@@ -79,7 +80,7 @@ internal fun SettingsSymbolPacksCard() {
         }
     }
 
-    val allDownloaded = SymbolPackManager.catalog.all { statuses[it.id]?.downloaded == true }
+    val allDownloaded = packManager.catalog.all { statuses[it.id]?.downloaded == true }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -116,11 +117,11 @@ internal fun SettingsSymbolPacksCard() {
                         scope.launch {
                             var okCount = 0
                             var failMsg = ""
-                            for (spec in SymbolPackManager.catalog) {
+                            for (spec in packManager.catalog) {
                                 if (statuses[spec.id]?.downloaded == true) continue
                                 busyPackId = spec.id
                                 statusMessage = "正在下载「${spec.title}」..."
-                                val res = SymbolPackManager.downloadAndInstallPack(context, spec)
+                                val res = packManager.downloadAndInstallPack(context, spec)
                                 res.onSuccess { okCount++ }.onFailure { failMsg = it.message ?: "网络异常" }
                             }
                             busyPackId = null
@@ -141,7 +142,7 @@ internal fun SettingsSymbolPacksCard() {
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SymbolPackManager.catalog.forEach { spec ->
+                packManager.catalog.forEach { spec ->
                     val st = statuses[spec.id]
                     val downloaded = st?.downloaded == true
                     val enabled = st?.enabled == true
@@ -210,7 +211,7 @@ internal fun SettingsSymbolPacksCard() {
                                         enabled = busyPackId == null,
                                         onCheckedChange = { checked ->
                                             scope.launch(Dispatchers.IO) {
-                                                SymbolPackManager.setPackEnabled(context, spec.id, checked)
+                                                packManager.setPackEnabled(context, spec.id, checked)
                                             }
                                             statusMessage = if (checked) {
                                                 "已启用「${spec.title}」"
@@ -223,7 +224,7 @@ internal fun SettingsSymbolPacksCard() {
                                         enabled = busyPackId == null,
                                         onClick = {
                                             scope.launch(Dispatchers.IO) {
-                                                SymbolPackManager.deletePack(context, spec.id)
+                                                packManager.deletePack(context, spec.id)
                                             }
                                             statusMessage = "已删除「${spec.title}」"
                                         }

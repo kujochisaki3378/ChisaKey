@@ -1,5 +1,6 @@
 package com.padkeyext.data.prefs
 
+import com.padkeyext.data.net.HttpTransport
 import com.padkeyext.data.net.NetworkClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -36,60 +37,16 @@ data class AppReleaseInfo(
  * 2. Falls back to GitHub Releases API (`api.github.com`) if all signed static mirrors fail.
  * 3. Returns both direct GitHub APK URL and verified proxy-free mirror download URLs.
  */
-object AppUpdateChecker {
-
-    private const val REPO_OWNER = "kujochisaki3378"
-    private const val REPO_NAME = "ChisaKey"
-    private const val MANIFEST_PATH = "docs/latest_version.json"
-    private const val LATEST_RELEASE_API = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
-    private const val FALLBACK_RELEASES_PAGE = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
-    private const val REPO_PATH_PREFIX = "/$REPO_OWNER/$REPO_NAME/"
-    private const val MAX_RESPONSE_BYTES = 512 * 1024
-    internal const val EXPECTED_SIG_ALG = "ES256"
-
-    /**
-     * Read-only X.509 SubjectPublicKeyInfo (SPKI) Base64 public key for verifying
-     * `docs/latest_version.json` ECDSA P-256 (`SHA256withECDSA`) signatures.
-     *
-     * Generate a local key pair (private key stays strictly outside Git) via:
-     *   `py scripts/sign_manifest.py --keygen <local_secret_dir>`
-     * and paste the printed SPKI Base64 string here before cutting a production release.
-     */
-    internal const val MANIFEST_PUBLIC_KEY_SPKI_B64 =
-        "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEXmiPvpuJksmUY2EvmqZnLagi1CeC8/lkSYBNqjv+uqkrzDZt6+x7uRcTUu9ofq4U7Mh1k0gdwMmLtfqmmSJjyA=="
-
-    private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
-    private val EXCLUDED_SIG_KEYS = setOf("signature", "sig_alg")
-
-    private val TRUSTED_DIRECT_HOSTS: Set<String> = setOf("github.com")
-
-    private val TRUSTED_MIRROR_HOSTS: Set<String> = GithubMirrorRouter.RELEASE_MIRROR_PREFIXES
-        .mapNotNull { runCatching { URI(it).host?.lowercase(Locale.ROOT) }.getOrNull() }
-        .toSet()
-
-    internal fun isTrustedDirectGithubUrl(urlStr: String): Boolean {
-        val trimmed = urlStr.trim()
-        if (trimmed.isEmpty()) return false
-        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
-        if (!uri.scheme.equals("https", ignoreCase = true)) return false
-        if (uri.userInfo != null) return false
-        if (uri.port != -1 && uri.port != 443) return false
-        val host = uri.host?.lowercase(Locale.ROOT) ?: return false
-        if (host !in TRUSTED_DIRECT_HOSTS) return false
-        val rawPath = uri.rawPath ?: return false
-        if (!rawPath.startsWith(REPO_PATH_PREFIX, ignoreCase = true)) return false
-        val lowerPath = rawPath.lowercase(Locale.ROOT)
-        if (".." in lowerPath || "\\" in lowerPath || "%2e" in lowerPath || "%2f" in lowerPath || "%5c" in lowerPath) {
-            return false
-        }
-        return true
-    }
+class AppUpdateChecker(
+    private val httpTransport: HttpTransport = NetworkClient.defaultTransport,
+    private val mirrorRouter: GithubMirrorRouter = GithubMirrorRouter()
+) {
 
     internal fun isTrustedMirrorUrl(urlStr: String): Boolean {
         val trimmed = urlStr.trim()
         if (trimmed.isEmpty()) return false
         if (isTrustedDirectGithubUrl(trimmed)) return true
-        val customPrefix = GithubMirrorRouter.getCustomMirrorPrefix()
+        val customPrefix = mirrorRouter.getCustomMirrorPrefix()
         if (customPrefix.isNotEmpty() && trimmed.startsWith(customPrefix)) {
             return isTrustedDirectGithubUrl(trimmed.removePrefix(customPrefix))
         }
@@ -120,7 +77,7 @@ object AppUpdateChecker {
                 var lastErr: Throwable? = null
 
                 // Tier 1: real-time proxy-free mirrors + jsDelivr @latest (every candidate MUST pass ES256 signature verification)
-                val manifestCandidates = GithubMirrorRouter.buildFreshManifestCandidates(
+                val manifestCandidates = mirrorRouter.buildFreshManifestCandidates(
                     owner = REPO_OWNER,
                     repo = REPO_NAME,
                     branch = "main",
@@ -132,7 +89,7 @@ object AppUpdateChecker {
                         parseStaticManifest(
                             body = body,
                             currentVersionName = currentVersionName,
-                            sourceLabel = GithubMirrorRouter.sourceLabelForUrl(url),
+                            sourceLabel = mirrorRouter.sourceLabelForUrl(url),
                             publicKeySpkiB64 = publicKeySpkiB64
                         )
                     }
@@ -220,8 +177,8 @@ object AppUpdateChecker {
         if (rawMirrorApk.isNotEmpty() && !isTrustedMirrorUrl(rawMirrorApk)) {
             throw IllegalArgumentException("更新清单中的 mirror_apk_url 不在可信镜像域名白名单内")
         }
-        val mirrorApk = rawMirrorApk.ifBlank { GithubMirrorRouter.primaryMirrorUrl(directApkUrl) }
-        val backupMirrorApk = GithubMirrorRouter.backupMirrorUrl(directApkUrl)
+        val mirrorApk = rawMirrorApk.ifBlank { mirrorRouter.primaryMirrorUrl(directApkUrl) }
+        val backupMirrorApk = mirrorRouter.backupMirrorUrl(directApkUrl)
 
         return AppReleaseInfo(
             latestVersion = rawVer,
@@ -377,8 +334,8 @@ object AppUpdateChecker {
             releaseNotes = notes,
             apkDownloadUrl = effectiveApkUrl,
             releasePageUrl = htmlUrl,
-            mirrorApkDownloadUrl = GithubMirrorRouter.primaryMirrorUrl(effectiveApkUrl),
-            backupMirrorApkUrl = GithubMirrorRouter.backupMirrorUrl(effectiveApkUrl),
+            mirrorApkDownloadUrl = mirrorRouter.primaryMirrorUrl(effectiveApkUrl),
+            backupMirrorApkUrl = mirrorRouter.backupMirrorUrl(effectiveApkUrl),
             sourceLabel = "GitHub API"
         )
     }
@@ -390,7 +347,7 @@ object AppUpdateChecker {
         readTimeoutMs: Int,
         accept: String = "application/json, text/plain, */*"
     ): String {
-        val resp = NetworkClient.get(
+        val resp = httpTransport.get(
             url = urlStr,
             headers = mapOf(
                 "User-Agent" to "ChisaKey/$currentVersionName",
@@ -406,53 +363,100 @@ object AppUpdateChecker {
         return resp.bodyAsText()
     }
 
-    internal fun isNewerVersion(remote: String, local: String): Boolean {
-        val r = parseVersion(remote)
-        val l = parseVersion(local)
-        val coreLen = maxOf(r.numbers.size, l.numbers.size)
-        for (i in 0 until coreLen) {
-            val rv = r.numbers.getOrElse(i) { 0 }
-            val lv = l.numbers.getOrElse(i) { 0 }
-            if (rv != lv) return rv > lv
-        }
-        if (r.preRelease.isEmpty() && l.preRelease.isEmpty()) return false
-        if (r.preRelease.isEmpty()) return true
-        if (l.preRelease.isEmpty()) return false
-        val tokenCount = maxOf(r.preRelease.size, l.preRelease.size)
-        for (i in 0 until tokenCount) {
-            val rt = r.preRelease.getOrNull(i) ?: return false
-            val lt = l.preRelease.getOrNull(i) ?: return true
-            val cmp = comparePreReleaseToken(rt, lt)
-            if (cmp != 0) return cmp > 0
-        }
-        return false
-    }
+    companion object {
+        private const val REPO_OWNER = "kujochisaki3378"
+        private const val REPO_NAME = "ChisaKey"
+        private const val MANIFEST_PATH = "docs/latest_version.json"
+        private const val LATEST_RELEASE_API = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
+        private const val FALLBACK_RELEASES_PAGE = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
+        private const val REPO_PATH_PREFIX = "/$REPO_OWNER/$REPO_NAME/"
+        private const val MAX_RESPONSE_BYTES = 512 * 1024
+        internal const val EXPECTED_SIG_ALG = "ES256"
 
-    private data class ParsedVersion(val numbers: List<Int>, val preRelease: List<String>)
+        /**
+         * Read-only X.509 SubjectPublicKeyInfo (SPKI) Base64 public key for verifying
+         * `docs/latest_version.json` ECDSA P-256 (`SHA256withECDSA`) signatures.
+         *
+         * Generate a local key pair (private key stays strictly outside Git) via:
+         *   `py scripts/sign_manifest.py --keygen <local_secret_dir>`
+         * and paste the printed SPKI Base64 string here before cutting a production release.
+         */
+        internal const val MANIFEST_PUBLIC_KEY_SPKI_B64 =
+            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEXmiPvpuJksmUY2EvmqZnLagi1CeC8/lkSYBNqjv+uqkrzDZt6+x7uRcTUu9ofq4U7Mh1k0gdwMmLtfqmmSJjyA=="
 
-    private fun parseVersion(raw: String): ParsedVersion {
-        val clean = raw.trim().removePrefix("v").removePrefix("V").trim()
-        val dash = clean.indexOf('-')
-        val core = if (dash >= 0) clean.substring(0, dash) else clean
-        val preRelease = if (dash >= 0) {
-            clean.substring(dash + 1).split('.').map { it.trim() }.filter { it.isNotEmpty() }
-        } else {
-            emptyList()
+        private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
+        private val EXCLUDED_SIG_KEYS = setOf("signature", "sig_alg")
+        private val TRUSTED_DIRECT_HOSTS: Set<String> = setOf("github.com")
+        private val TRUSTED_MIRROR_HOSTS: Set<String> = GithubMirrorRouter.RELEASE_MIRROR_PREFIXES
+            .mapNotNull { runCatching { URI(it).host?.lowercase(Locale.ROOT) }.getOrNull() }
+            .toSet()
+
+        internal fun isTrustedDirectGithubUrl(urlStr: String): Boolean {
+            val trimmed = urlStr.trim()
+            if (trimmed.isEmpty()) return false
+            val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+            if (!uri.scheme.equals("https", ignoreCase = true)) return false
+            if (uri.userInfo != null) return false
+            if (uri.port != -1 && uri.port != 443) return false
+            val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+            if (host !in TRUSTED_DIRECT_HOSTS) return false
+            val rawPath = uri.rawPath ?: return false
+            if (!rawPath.startsWith(REPO_PATH_PREFIX, ignoreCase = true)) return false
+            val lowerPath = rawPath.lowercase(Locale.ROOT)
+            if (".." in lowerPath || "\\" in lowerPath || "%2e" in lowerPath || "%2f" in lowerPath || "%5c" in lowerPath) {
+                return false
+            }
+            return true
         }
-        return ParsedVersion(
-            numbers = core.split('.').mapNotNull { it.trim().toIntOrNull() },
-            preRelease = preRelease
-        )
-    }
 
-    private fun comparePreReleaseToken(a: String, b: String): Int {
-        val an = a.toIntOrNull()
-        val bn = b.toIntOrNull()
-        return when {
-            an != null && bn != null -> an.compareTo(bn)
-            an != null -> -1
-            bn != null -> 1
-            else -> a.compareTo(b)
+        internal fun isNewerVersion(remote: String, local: String): Boolean {
+            val r = parseVersion(remote)
+            val l = parseVersion(local)
+            val coreLen = maxOf(r.numbers.size, l.numbers.size)
+            for (i in 0 until coreLen) {
+                val rv = r.numbers.getOrElse(i) { 0 }
+                val lv = l.numbers.getOrElse(i) { 0 }
+                if (rv != lv) return rv > lv
+            }
+            if (r.preRelease.isEmpty() && l.preRelease.isEmpty()) return false
+            if (r.preRelease.isEmpty()) return true
+            if (l.preRelease.isEmpty()) return false
+            val tokenCount = maxOf(r.preRelease.size, l.preRelease.size)
+            for (i in 0 until tokenCount) {
+                val rt = r.preRelease.getOrNull(i) ?: return false
+                val lt = l.preRelease.getOrNull(i) ?: return true
+                val cmp = comparePreReleaseToken(rt, lt)
+                if (cmp != 0) return cmp > 0
+            }
+            return false
+        }
+
+        private data class ParsedVersion(val numbers: List<Int>, val preRelease: List<String>)
+
+        private fun parseVersion(raw: String): ParsedVersion {
+            val clean = raw.trim().removePrefix("v").removePrefix("V").trim()
+            val dash = clean.indexOf('-')
+            val core = if (dash >= 0) clean.substring(0, dash) else clean
+            val preRelease = if (dash >= 0) {
+                clean.substring(dash + 1).split('.').map { it.trim() }.filter { it.isNotEmpty() }
+            } else {
+                emptyList()
+            }
+            return ParsedVersion(
+                numbers = core.split('.').mapNotNull { it.trim().toIntOrNull() },
+                preRelease = preRelease
+            )
+        }
+
+        private fun comparePreReleaseToken(a: String, b: String): Int {
+            val an = a.toIntOrNull()
+            val bn = b.toIntOrNull()
+            return when {
+                an != null && bn != null -> an.compareTo(bn)
+                an != null -> -1
+                bn != null -> 1
+                else -> a.compareTo(b)
+            }
         }
     }
 }

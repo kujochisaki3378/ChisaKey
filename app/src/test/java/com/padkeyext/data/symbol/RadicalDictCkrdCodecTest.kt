@@ -23,6 +23,8 @@ import java.util.zip.GZIPOutputStream
 
 class RadicalDictCkrdCodecTest {
 
+    private val radicalDict = RadicalDictIndex()
+
     private val strictSettings = PadKeySettings(
         fuzzyRetroflex = false,
         fuzzyNasal = false,
@@ -48,8 +50,8 @@ class RadicalDictCkrdCodecTest {
 
     @After
     fun tearDown() {
-        RadicalDictIndex.glyphChecker = null
-        RadicalDictIndex.release()
+        radicalDict.glyphChecker = null
+        radicalDict.release()
     }
 
     @Test
@@ -61,13 +63,13 @@ class RadicalDictCkrdCodecTest {
             val ckrdFile = File(tmpDir, "radical_real_v1.ckrd")
 
             // 1. Capture ground truth from in-memory gzip loader
-            asset.inputStream().use { RadicalDictIndex.loadFromGzipStreamForTest(it) }
-            assertFalse(RadicalDictIndex.isUsingMappedDictForTest())
-            val memCount = RadicalDictIndex.loadedCount.value
+            asset.inputStream().use { radicalDict.loadFromGzipStream(it) }
+            assertFalse(radicalDict.isUsingMappedDict)
+            val memCount = radicalDict.loadedCount.value
             assertTrue("Expected >130K radical records, got $memCount", memCount > 130_000)
 
             val pinyinProbeChars = listOf("林", "淋", "焚", "爨", "蠿", "河", "打", "病", "好", "绿", "𢘃", "不存在")
-            val expectedPinyins = pinyinProbeChars.associateWith { RadicalDictIndex.lookupPinyin(it) }
+            val expectedPinyins = pinyinProbeChars.associateWith { radicalDict.lookupPinyin(it) }
 
             val queryCases = listOf(
                 "linhuo" to strictSettings,
@@ -87,7 +89,7 @@ class RadicalDictCkrdCodecTest {
                 "muvli" to strictSettings
             )
             val expectedSearchResults = queryCases.map { (q, s) ->
-                RadicalDictIndex.search(q, emptyMap(), settings = s)
+                radicalDict.search(q, emptyMap(), settings = s)
             }
 
             // 2. Compile real radical_pinyin.bin -> CKRD v1 & openMapped
@@ -109,29 +111,29 @@ class RadicalDictCkrdCodecTest {
             assertEquals(listOf("lin", "ling"), linPrefixKeys)
 
             // 3. Mount mapped CKRD into RadicalDictIndex & assert 100% parity
-            RadicalDictIndex.loadFromMappedForTest(mapped, ckrdFile.name)
-            assertTrue(RadicalDictIndex.isUsingMappedDictForTest())
-            assertEquals(memCount, RadicalDictIndex.loadedCount.value)
+            radicalDict.loadFromMapped(mapped, ckrdFile.name)
+            assertTrue(radicalDict.isUsingMappedDict)
+            assertEquals(memCount, radicalDict.loadedCount.value)
 
             for ((ch, expPy) in expectedPinyins) {
-                assertEquals("lookupPinyin mismatch for '$ch'", expPy, RadicalDictIndex.lookupPinyin(ch))
+                assertEquals("lookupPinyin mismatch for '$ch'", expPy, radicalDict.lookupPinyin(ch))
             }
-            assertTrue(RadicalDictIndex.lookupPinyin("林").isNotEmpty())
-            assertEquals("", RadicalDictIndex.lookupPinyin("不存在"))
+            assertTrue(radicalDict.lookupPinyin("林").isNotEmpty())
+            assertEquals("", radicalDict.lookupPinyin("不存在"))
 
             for (i in queryCases.indices) {
                 val (q, s) = queryCases[i]
-                val actual = RadicalDictIndex.search(q, emptyMap(), settings = s)
+                val actual = radicalDict.search(q, emptyMap(), settings = s)
                 assertEquals("Search parity mismatch for query='$q' fuzzy=${s.fuzzyNasal}", expectedSearchResults[i], actual)
             }
 
             // Explicit sanity checks on key queries
-            val linHuoSyms = RadicalDictIndex.search("linhuo", emptyMap(), settings = strictSettings).map { it.symbol }
+            val linHuoSyms = radicalDict.search("linhuo", emptyMap(), settings = strictSettings).map { it.symbol }
             assertEquals("焚", linHuoSyms.firstOrNull())
             assertTrue("爨" in linHuoSyms.take(15))
-            assertTrue("爨" in RadicalDictIndex.search("xingmu", emptyMap(), settings = fuzzyAllSettings).take(10).map { it.symbol })
-            assertTrue("蠿" in RadicalDictIndex.search("2chong", emptyMap(), settings = strictSettings).map { it.symbol })
-            assertTrue("林" in RadicalDictIndex.search("muvlin", emptyMap(), settings = strictSettings).take(10).map { it.symbol })
+            assertTrue("爨" in radicalDict.search("xingmu", emptyMap(), settings = fuzzyAllSettings).take(10).map { it.symbol })
+            assertTrue("蠿" in radicalDict.search("2chong", emptyMap(), settings = strictSettings).map { it.symbol })
+            assertTrue("林" in radicalDict.search("muvlin", emptyMap(), settings = strictSettings).take(10).map { it.symbol })
         } finally {
             cleanupTempDir(tmpDir)
         }
@@ -244,45 +246,45 @@ class RadicalDictCkrdCodecTest {
             assertTrue(stale.exists())
 
             // Cold start compiles and mounts CKRD mmap
-            val count1 = RadicalDictIndex.loadOrBuildCkrdCacheForTest(cacheDir, gzV1.size) { gzV1.inputStream() }
+            val count1 = radicalDict.loadOrBuildCkrdCache(cacheDir, gzV1.size) { gzV1.inputStream() }
             assertEquals(6, count1)
-            assertTrue(RadicalDictIndex.isLoaded())
-            assertTrue(RadicalDictIndex.isUsingMappedDictForTest())
-            assertEquals(6, RadicalDictIndex.loadedCount.value)
-            val firstCacheName = RadicalDictIndex.activeCacheFileNameForTest()
+            assertTrue(radicalDict.isLoaded())
+            assertTrue(radicalDict.isUsingMappedDict)
+            assertEquals(6, radicalDict.loadedCount.value)
+            val firstCacheName = radicalDict.activeCacheFileNameSnapshot
             assertNotNull(firstCacheName)
             assertFalse("Stale cache file should be cleaned up", stale.exists())
 
             // release() clears state cleanly and queries safely return empty
-            RadicalDictIndex.release()
-            assertFalse(RadicalDictIndex.isLoaded())
-            assertFalse(RadicalDictIndex.isUsingMappedDictForTest())
-            assertEquals(0, RadicalDictIndex.loadedCount.value)
-            assertNull(RadicalDictIndex.activeCacheFileNameForTest())
-            assertTrue(RadicalDictIndex.search("linhuo", emptyMap(), settings = strictSettings).isEmpty())
-            assertEquals("", RadicalDictIndex.lookupPinyin("林"))
+            radicalDict.release()
+            assertFalse(radicalDict.isLoaded())
+            assertFalse(radicalDict.isUsingMappedDict)
+            assertEquals(0, radicalDict.loadedCount.value)
+            assertNull(radicalDict.activeCacheFileNameSnapshot)
+            assertTrue(radicalDict.search("linhuo", emptyMap(), settings = strictSettings).isEmpty())
+            assertEquals("", radicalDict.lookupPinyin("林"))
 
             // Warm reload after release() reuses existing valid CKRD without invoking gzip stream
             var streamOpens = 0
-            val count2 = RadicalDictIndex.loadOrBuildCkrdCacheForTest(cacheDir, gzV1.size) {
+            val count2 = radicalDict.loadOrBuildCkrdCache(cacheDir, gzV1.size) {
                 streamOpens++
                 gzV1.inputStream()
             }
             assertEquals(6, count2)
             assertEquals("Warm reload should hit existing CKRD cache without recompiling", 0, streamOpens)
-            assertEquals(firstCacheName, RadicalDictIndex.activeCacheFileNameForTest())
-            assertTrue(RadicalDictIndex.isUsingMappedDictForTest())
-            assertEquals("lín", RadicalDictIndex.lookupPinyin("林"))
-            assertEquals("焚", RadicalDictIndex.search("linhuo", emptyMap(), settings = strictSettings).firstOrNull()?.symbol)
+            assertEquals(firstCacheName, radicalDict.activeCacheFileNameSnapshot)
+            assertTrue(radicalDict.isUsingMappedDict)
+            assertEquals("lín", radicalDict.lookupPinyin("林"))
+            assertEquals("焚", radicalDict.search("linhuo", emptyMap(), settings = strictSettings).firstOrNull()?.symbol)
 
             // Source size change allocates a new versioned file (anti-SIGBUS)
             val gzV2 = gzipBytes(sampleV1 + "森\tmu'mu'mu\t950\tsēn\n")
-            val count3 = RadicalDictIndex.loadOrBuildCkrdCacheForTest(cacheDir, gzV2.size) { gzV2.inputStream() }
+            val count3 = radicalDict.loadOrBuildCkrdCache(cacheDir, gzV2.size) { gzV2.inputStream() }
             assertEquals(7, count3)
-            val secondCacheName = RadicalDictIndex.activeCacheFileNameForTest()
+            val secondCacheName = radicalDict.activeCacheFileNameSnapshot
             assertNotNull(secondCacheName)
             assertNotEquals("Updated source must allocate new versioned cache filename", firstCacheName, secondCacheName)
-            assertEquals("sēn", RadicalDictIndex.lookupPinyin("森"))
+            assertEquals("sēn", radicalDict.lookupPinyin("森"))
 
             // Concurrent thread-safe queries over ByteBuffer.duplicate()
             val gate = CountDownLatch(1)
@@ -290,15 +292,15 @@ class RadicalDictCkrdCodecTest {
                 executor.submit(Callable {
                     gate.await(5, TimeUnit.SECONDS)
                     repeat(200) { iter ->
-                        assertEquals("lín", RadicalDictIndex.lookupPinyin("林"))
-                        assertEquals("cuàn", RadicalDictIndex.lookupPinyin("爨"))
+                        assertEquals("lín", radicalDict.lookupPinyin("林"))
+                        assertEquals("cuàn", radicalDict.lookupPinyin("爨"))
                         val q = when (iter % 4) {
                             0 -> "linhuo"
                             1 -> "2chong"
                             2 -> "muvlin"
                             else -> "xingmu"
                         }
-                        val res = RadicalDictIndex.search(q, emptyMap(), settings = strictSettings)
+                        val res = radicalDict.search(q, emptyMap(), settings = strictSettings)
                         assertTrue("Expected non-empty result for $q", res.isNotEmpty())
                     }
                 })
@@ -307,7 +309,7 @@ class RadicalDictCkrdCodecTest {
             futures.forEach { it.get(15, TimeUnit.SECONDS) }
         } finally {
             executor.shutdownNow()
-            RadicalDictIndex.release()
+            radicalDict.release()
             cleanupTempDir(tmpDir)
         }
     }

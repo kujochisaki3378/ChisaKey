@@ -62,44 +62,60 @@ import java.io.IOException
 class AuditFixesTest {
 
     companion object {
+        private val container = AppContainer.createIsolated()
+
         @JvmStatic
         @BeforeClass
         fun loadRealMmapAssets() {
+            AppContainer.install(container)
             val dictFile = listOf(
                 File("src/main/assets/pinyin_dict.bin"),
                 File("app/src/main/assets/pinyin_dict.bin")
             ).firstOrNull { it.exists() }
                 ?: error("Cannot locate pinyin_dict.bin from ${File(".").absolutePath}")
-            PinyinDictIndex.loadFromFileForTest(dictFile)
+            container.pinyinDictIndex.loadFromFile(dictFile)
 
             val bigramFile = listOf(
                 File("src/main/assets/pinyin_bigram.bin"),
                 File("app/src/main/assets/pinyin_bigram.bin")
             ).firstOrNull { it.exists() }
                 ?: error("Cannot locate pinyin_bigram.bin from ${File(".").absolutePath}")
-            PinyinBigramIndex.loadFromFileForTest(bigramFile)
+            container.pinyinBigramIndex.loadFromFile(bigramFile)
 
             val lmFile = listOf(
                 File("src/main/assets/pinyin_lm.bin"),
                 File("app/src/main/assets/pinyin_lm.bin")
             ).firstOrNull { it.exists() }
             if (lmFile != null) {
-                com.padkeyext.data.pinyin.PinyinCollocationLm.loadFromFileForTest(lmFile)
+                container.collocationLm.loadBuiltInFromFile(lmFile)
             }
         }
     }
 
+    private val dict get() = container.pinyinDictIndex
+    private val bigram get() = container.pinyinBigramIndex
+    private val engine get() = container.pinyinEngine
+    private val t9Engine get() = container.t9PinyinEngine
+    private val extDict get() = container.extensionDictManager
+    private val lexiconStore get() = container.customLexiconStore
+    private val symbolAssets get() = container.symbolAssetsIndex
+    private val symbolRepo get() = container.symbolRepository
+    private val enDict get() = container.englishDictIndex
+    private val enEngine get() = container.englishEngine
+    private val clipRepo get() = container.clipboardRepository
+
     @Before
     fun resetSessionState() {
-        PinyinEngine.clearAllDemotionsForTest()
-        PinyinBigramIndex.clearUserBigramsForTest()
+        AppContainer.install(container)
+        engine.clearAllDemotions()
+        bigram.clearUserBigrams()
     }
 
     private fun query26(code: String, settings: PadKeySettings = PadKeySettings()): List<String> =
-        PinyinEngine.queryAll(code, emptyMap(), settings).candidates.map { it.text }
+        engine.queryAll(code, emptyMap(), settings).candidates.map { it.text }
 
     private fun queryT9(code: String, settings: PadKeySettings = PadKeySettings()): List<String> =
-        T9PinyinEngine.query(T9PinyinEngine.pinyinToT9Digits(code), settings = settings).candidates.map { it.text }
+        t9Engine.query(T9PinyinEngine.pinyinToT9Digits(code), settings = settings).candidates.map { it.text }
 
     // ---------------------------------------------------------------- A2
 
@@ -164,7 +180,7 @@ class AuditFixesTest {
             "yilixiangshihui" to "一力降十会"
         )
         val present = cases.filter { (code, word) ->
-            PinyinDictIndex.lookupFull(code).any { it.word == word && it.syllableCount in 5..6 }
+            dict.lookupFull(code).any { it.word == word && it.syllableCount in 5..6 }
         }
         assertTrue(
             "Real pinyin_dict.bin must contain 5-6 syllable main-dict entries",
@@ -184,10 +200,10 @@ class AuditFixesTest {
         // 诸葛亮 is a real low-weight dict entry classified as a person name.
         assertNotNull(
             "Real dict should contain 诸葛亮",
-            PinyinDictIndex.lookupFull("zhugeliang").firstOrNull { it.word == "诸葛亮" }
+            dict.lookupFull("zhugeliang").firstOrNull { it.word == "诸葛亮" }
         )
         val sentenceInput = "wohezhugelianghenhao"
-        val whitelisted = PinyinEngine.queryAll(
+        val whitelisted = engine.queryAll(
             sentenceInput,
             emptyMap(),
             PadKeySettings(
@@ -200,7 +216,7 @@ class AuditFixesTest {
             whitelisted.any { it.contains("诸葛亮") }
         )
 
-        val filtered = PinyinEngine.queryAll(
+        val filtered = engine.queryAll(
             sentenceInput,
             emptyMap(),
             PadKeySettings(hidePersonNameCandidates = true, customPersonNames = emptyList())
@@ -217,7 +233,7 @@ class AuditFixesTest {
     fun t9PersonNameFilterAndBackspaceDemotionParity() {
         // Person-name filter parity with the 26-key engine.
         val zhugeliang = T9PinyinEngine.pinyinToT9Digits("zhugeliang")
-        val filterOn = T9PinyinEngine.query(
+        val filterOn = t9Engine.query(
             zhugeliang,
             settings = PadKeySettings(hidePersonNameCandidates = true)
         ).candidates.map { it.text }
@@ -232,7 +248,7 @@ class AuditFixesTest {
         assertEquals("王位 should be 26-key top-1 before demotion: ${before26.take(5)}", "王位", before26.firstOrNull())
         assertEquals("王位 should be T9 top-1 before demotion: ${beforeT9.take(5)}", "王位", beforeT9.firstOrNull())
 
-        PinyinEngine.recordBackspaceDemotion("wangwei", "王位")
+        engine.recordBackspaceDemotion("wangwei", "王位")
 
         val after26 = query26("wangwei")
         val afterT9 = queryT9("wangwei")
@@ -348,7 +364,7 @@ class AuditFixesTest {
         val clips = listOf(older, newer, pinned)
 
         // Empty query: pinned first, then updatedAt descending. Queue order is 1-based, 0 = absent.
-        val all = ClipboardRepository.buildFilteredClipItems(
+        val all = clipRepo.buildFilteredClipItems(
             cachedClips = clips,
             query = "",
             tabIndex = 0,
@@ -367,7 +383,7 @@ class AuditFixesTest {
         )
 
         // Query matching stays case-insensitive (and trims) while pinned-first survives filtering.
-        val filtered = ClipboardRepository.buildFilteredClipItems(
+        val filtered = clipRepo.buildFilteredClipItems(
             cachedClips = clips,
             query = " ALPHA ",
             tabIndex = 0,
@@ -386,7 +402,7 @@ class AuditFixesTest {
         assertFalse("No filtered row may be reported as pinned", filtered.any { it.isPinned })
 
         // tabIndex == 1 is the pinned-only tab.
-        val pinnedTab = ClipboardRepository.buildFilteredClipItems(
+        val pinnedTab = clipRepo.buildFilteredClipItems(
             cachedClips = clips,
             query = "",
             tabIndex = 1,
@@ -396,7 +412,7 @@ class AuditFixesTest {
         assertEquals("Pin tab must contain only pinned rows", listOf(3L), pinnedTab.map { it.id })
         assertTrue(
             "Pin tab stays pinned-only even when the query matches unpinned rows",
-            ClipboardRepository.buildFilteredClipItems(
+            clipRepo.buildFilteredClipItems(
                 cachedClips = clips,
                 query = "alpha",
                 tabIndex = 1,
@@ -451,7 +467,7 @@ class AuditFixesTest {
         codeMap["meili"] = mutableListOf("镁粒" to 100)
         codeMap["fulilian"] = mutableListOf("芙莉莲" to 2_000)
         try {
-            ExtensionDictManager.setEntriesForTest(codeMap, HashMap())
+            extDict.setInMemoryEntries(codeMap, HashMap())
 
             val meili = query26("meili")
             assertEquals(
@@ -468,25 +484,25 @@ class AuditFixesTest {
                 fulilian.firstOrNull()
             )
         } finally {
-            ExtensionDictManager.setEntriesForTest(emptyMap(), emptyMap())
+            extDict.setInMemoryEntries(emptyMap(), emptyMap())
         }
     }
 
     @Test
     fun dualAnchorContextExtractionFollowsFunctionWord() {
-        val (primary, secondary) = PinyinBigramIndex.extractContextAnchors("那天广州的")
+        val (primary, secondary) = bigram.extractContextAnchors("那天广州的")
         assertEquals("Primary anchor should be the trailing function char", "的", primary)
         assertEquals("Secondary anchor should be the word before it", "广州", secondary)
 
-        assertEquals("" to "", PinyinBigramIndex.extractContextAnchors(null))
-        val (_, nonFunctionSecondary) = PinyinBigramIndex.extractContextAnchors("今天天气")
+        assertEquals("" to "", bigram.extractContextAnchors(null))
+        val (_, nonFunctionSecondary) = bigram.extractContextAnchors("今天天气")
         assertTrue("Non-function trailing word must not produce a secondary anchor", nonFunctionSecondary.isEmpty())
     }
 
     @Test
     fun singleClickLearningOfLowFrequencyCharDoesNotBeatCommonChar() {
         try {
-            PinyinEngine.updateUserWords(
+            engine.updateUserWords(
                 listOf(
                     UserWordEntity(
                         code = "jian",
@@ -505,13 +521,13 @@ class AuditFixesTest {
                 cands.firstOrNull()
             )
         } finally {
-            PinyinEngine.updateUserWords(emptyList())
+            engine.updateUserWords(emptyList())
         }
     }
 
     @Test
     fun pureInitialPartialSelectionAndSymbolSlotGating() {
-        val sm = PinyinEngine.queryAll("sm", emptyMap(), PadKeySettings()).candidates
+        val sm = engine.queryAll("sm", emptyMap(), PadKeySettings()).candidates
         val smTop = sm.firstOrNull() ?: error("No candidates for 'sm'")
         assertFalse(
             "Top-1 for 'sm' must be a Chinese word, not a direct-symbol alias: ${sm.take(8).map { it.text }}",
@@ -522,7 +538,7 @@ class AuditFixesTest {
             sm.any { it.consumedLength == 1 && it.text.length == 1 && !it.isSymbol }
         )
 
-        val smf = PinyinEngine.queryAll("smf", emptyMap(), PadKeySettings()).candidates
+        val smf = engine.queryAll("smf", emptyMap(), PadKeySettings()).candidates
         assertTrue(
             "'smf' must expose consumedLength=2 prefix words: ${smf.take(16).map { it.text to it.consumedLength }}",
             smf.any { it.consumedLength == 2 && it.text.length >= 2 && !it.isSymbol }
@@ -708,12 +724,12 @@ class AuditFixesTest {
         assertEquals(6, PinyinEngine.nextSyllableCursor(raw, 8, forward = false, shuangpinScheme = scheme))
 
         // queryAll respects shuangpinDisplayRawKeys while keeping identical decoded candidates
-        val fullDisplayResult = PinyinEngine.queryAll(
+        val fullDisplayResult = engine.queryAll(
             rawInput = raw,
             symbolUsage = emptyMap(),
             settings = PadKeySettings(shuangpinScheme = scheme, shuangpinDisplayRawKeys = false)
         )
-        val rawKeyDisplayResult = PinyinEngine.queryAll(
+        val rawKeyDisplayResult = engine.queryAll(
             rawInput = raw,
             symbolUsage = emptyMap(),
             settings = PadKeySettings(shuangpinScheme = scheme, shuangpinDisplayRawKeys = true)
@@ -738,35 +754,35 @@ class AuditFixesTest {
         ).firstOrNull { it.exists() }
             ?: error("Cannot locate emoji_dict.bin from ${File(".").absolutePath}")
 
-        CustomLexiconStore.clearInMemoryForTest()
+        lexiconStore.clearInMemory()
         try {
-            emojiFile.inputStream().use { SymbolAssetsIndex.loadEmojiFromStreamForTest(it) }
-            val loaded = SymbolAssetsIndex.emojiEntries
+            emojiFile.inputStream().use { symbolAssets.loadEmojiFromStream(it) }
+            val loaded = symbolAssets.emojiEntries
             assertTrue("Expanded emoji_dict.bin must contain >= 1400 emojis, got ${loaded.size}", loaded.size >= 1400)
 
             val groups = loaded.map { it.emojiGroup }.filter { it.isNotEmpty() }.toSet()
             assertTrue("Must populate all 8 Unicode emoji groups: $groups", groups.containsAll(setOf("smileys", "people", "animals", "food", "travel", "activities", "objects", "symbols")))
 
             // Hand-curated aliases remain intact
-            assertEquals("😊", SymbolAssetsIndex.matchEmojiForPinyin("kaixin")?.symbol)
-            assertEquals("😂", SymbolAssetsIndex.matchEmojiForPinyin("xiaoku")?.symbol)
-            assertEquals("🐶", SymbolAssetsIndex.matchEmojiForPinyin("goutou")?.symbol)
+            assertEquals("😊", symbolAssets.matchEmojiForPinyin("kaixin")?.symbol)
+            assertEquals("😂", symbolAssets.matchEmojiForPinyin("xiaoku")?.symbol)
+            assertEquals("🐶", symbolAssets.matchEmojiForPinyin("goutou")?.symbol)
 
             // User can optionally add custom Emoji with custom trigger and it merges into search + pinyin match
-            CustomLexiconStore.upsertCustomEmoji(
+            lexiconStore.upsertCustomEmoji(
                 CustomSymbolRecord(symbol = "🍉✨", name = "超级吃瓜", triggers = listOf("chaojichigua", "cjcg"))
             )
-            assertEquals("🍉✨", SymbolAssetsIndex.matchEmojiForPinyin("chaojichigua")?.symbol)
-            val panelEntries = SymbolRepository.search("", SymbolRepository.CAT_EMOJI, emptyMap())
+            assertEquals("🍉✨", symbolAssets.matchEmojiForPinyin("chaojichigua")?.symbol)
+            val panelEntries = symbolRepo.search("", SymbolRepository.CAT_EMOJI, emptyMap())
             assertEquals("Custom emoji must surface at top of CAT_EMOJI", "🍉✨", panelEntries.firstOrNull()?.symbol)
 
             // Hiding a built-in emoji excludes it from match and panel until reset
-            CustomLexiconStore.removeOrHideEmoji("🐶", isBuiltIn = true)
-            assertTrue("Hidden built-in emoji must not match pinyin", SymbolAssetsIndex.matchEmojiForPinyin("goutou") == null)
-            CustomLexiconStore.resetEmojiDefaults()
-            assertEquals("🐶", SymbolAssetsIndex.matchEmojiForPinyin("goutou")?.symbol)
+            lexiconStore.removeOrHideEmoji("🐶", isBuiltIn = true)
+            assertTrue("Hidden built-in emoji must not match pinyin", symbolAssets.matchEmojiForPinyin("goutou") == null)
+            lexiconStore.resetEmojiDefaults()
+            assertEquals("🐶", symbolAssets.matchEmojiForPinyin("goutou")?.symbol)
         } finally {
-            CustomLexiconStore.clearInMemoryForTest()
+            lexiconStore.clearInMemory()
         }
     }
 
@@ -805,16 +821,16 @@ class AuditFixesTest {
 
     @Test
     fun customLexiconRestoreAllPreservesOrReplacesCustomEmojis() {
-        CustomLexiconStore.clearInMemoryForTest()
+        lexiconStore.clearInMemory()
         try {
             val initialEmoji = CustomSymbolRecord(symbol = "🧋✨", name = "快乐水", triggers = listOf("kuaileshui"))
-            CustomLexiconStore.upsertCustomEmoji(initialEmoji)
-            CustomLexiconStore.removeOrHideEmoji("🐶", isBuiltIn = true)
-            assertEquals(listOf(initialEmoji), CustomLexiconStore.customEmojis.value)
-            assertEquals(setOf("🐶"), CustomLexiconStore.hiddenEmojis.value)
+            lexiconStore.upsertCustomEmoji(initialEmoji)
+            lexiconStore.removeOrHideEmoji("🐶", isBuiltIn = true)
+            assertEquals(listOf(initialEmoji), lexiconStore.customEmojis.value)
+            assertEquals(setOf("🐶"), lexiconStore.hiddenEmojis.value)
 
             // Legacy backup without emoji keys passes null -> existing custom/hidden emojis must be preserved.
-            CustomLexiconStore.restoreAll(
+            lexiconStore.restoreAll(
                 customKaomojis = emptyList(),
                 hiddenKaomojis = emptySet(),
                 customSymbols = emptyList(),
@@ -825,17 +841,17 @@ class AuditFixesTest {
             assertEquals(
                 "Legacy backup restore (null emoji section) must preserve existing custom emojis",
                 listOf(initialEmoji),
-                CustomLexiconStore.customEmojis.value
+                lexiconStore.customEmojis.value
             )
             assertEquals(
                 "Legacy backup restore (null emoji section) must preserve existing hidden emojis",
                 setOf("🐶"),
-                CustomLexiconStore.hiddenEmojis.value
+                lexiconStore.hiddenEmojis.value
             )
 
             // v1.7.2 backup with explicit emoji lists replaces both custom & hidden emojis cleanly.
             val restoredEmoji = CustomSymbolRecord(symbol = "🦊🔥", name = "火狐", triggers = listOf("huohu"))
-            CustomLexiconStore.restoreAll(
+            lexiconStore.restoreAll(
                 customKaomojis = emptyList(),
                 hiddenKaomojis = emptySet(),
                 customSymbols = emptyList(),
@@ -843,10 +859,10 @@ class AuditFixesTest {
                 customEmojis = listOf(restoredEmoji),
                 hiddenEmojis = setOf("😂")
             )
-            assertEquals(listOf(restoredEmoji), CustomLexiconStore.customEmojis.value)
-            assertEquals(setOf("😂"), CustomLexiconStore.hiddenEmojis.value)
+            assertEquals(listOf(restoredEmoji), lexiconStore.customEmojis.value)
+            assertEquals(setOf("😂"), lexiconStore.hiddenEmojis.value)
         } finally {
-            CustomLexiconStore.clearInMemoryForTest()
+            lexiconStore.clearInMemory()
         }
     }
 
@@ -950,7 +966,7 @@ class AuditFixesTest {
     fun universalWordImporterSupportsSogouBaiduRimeGboardAndJson() {
         // 1. UTF-8 BOM + ChisaKey TSV (2-col & 3-col) + Gboard locale tag
         val tsvRaw = "\uFEFF# comment\nck\tChisaKey\nyx\tname@example.com\t95000\ngb\tGboard词典\tzh-CN\nbadline\n"
-        val tsvSummary = CustomLexiconStore.parseWordTextDetailed(tsvRaw)
+        val tsvSummary = lexiconStore.parseWordTextDetailed(tsvRaw)
         assertEquals(3, tsvSummary.records.size)
         assertEquals(1, tsvSummary.skippedLines)
         assertEquals("ck" to "ChisaKey", tsvSummary.records[0].code to tsvSummary.records[0].word)
@@ -960,7 +976,7 @@ class AuditFixesTest {
 
         // 2. Sogou (code,pos=word) + Baidu/QQ (pos,code=word & code=word)
         val phraseRaw = "; sogou ini comment\n[Custom]\nyx,1=a@b.com\n2,dz=上海市徐汇区\nhw=Hello World"
-        val phraseSummary = CustomLexiconStore.parseWordTextDetailed(phraseRaw)
+        val phraseSummary = lexiconStore.parseWordTextDetailed(phraseRaw)
         assertEquals(3, phraseSummary.records.size)
         assertEquals("yx" to 90_000, phraseSummary.records[0].code to phraseSummary.records[0].weight)
         assertEquals("a@b.com", phraseSummary.records[0].word)
@@ -977,7 +993,7 @@ class AuditFixesTest {
             千纱键盘	qiān shā jiàn pán;ab	5200
             绿色	lv se	1800
         """.trimIndent()
-        val rimeSummary = CustomLexiconStore.parseWordTextDetailed(rimeRaw)
+        val rimeSummary = lexiconStore.parseWordTextDetailed(rimeRaw)
         assertEquals("Rime 词库", rimeSummary.detectedFormat)
         assertEquals(2, rimeSummary.records.size)
         assertEquals("qianshajianpan" to "千纱键盘", rimeSummary.records[0].code to rimeSummary.records[0].word)
@@ -986,7 +1002,7 @@ class AuditFixesTest {
 
         // 4. JSON wrapped object + array
         val jsonWrapped = """{"customWords":[{"code":"qq1","word":"123456","weight":88000}]}"""
-        val jsonRecs = CustomLexiconStore.parseWordText(jsonWrapped)
+        val jsonRecs = lexiconStore.parseWordText(jsonWrapped)
         assertEquals(1, jsonRecs.size)
         assertEquals("qq1", jsonRecs[0].code)
         assertEquals("123456", jsonRecs[0].word)
@@ -1060,58 +1076,58 @@ class AuditFixesTest {
             File("app/src/main/assets/english_dict.bin")
         ).firstOrNull { it.exists() }
             ?: error("Cannot locate english_dict.bin")
-        engFile.inputStream().use { EnglishDictIndex.loadFromStreamForTest(it) }
+        engFile.inputStream().use { enDict.loadFromStream(it) }
 
         // 1. Standalone "i" & unambiguous contractions promote to Top-1 when auto-correct is ON, preserving raw at #2
-        val iOn = EnglishEngine.queryAll("i", enableAutoCorrect = true).candidates.map { it.text }
+        val iOn = enEngine.queryAll("i", enableAutoCorrect = true).candidates.map { it.text }
         assertEquals("I", iOn.firstOrNull())
         assertTrue("i" in iOn)
-        val iOff = EnglishEngine.queryAll("i", enableAutoCorrect = false).candidates.map { it.text }
+        val iOff = enEngine.queryAll("i", enableAutoCorrect = false).candidates.map { it.text }
         assertEquals("i", iOff.firstOrNull())
 
-        val dont = EnglishEngine.queryAll("dont", enableAutoCorrect = true).candidates.map { it.text }
+        val dont = enEngine.queryAll("dont", enableAutoCorrect = true).candidates.map { it.text }
         assertEquals("don't", dont.firstOrNull())
         assertEquals("dont", dont.getOrNull(1))
-        val imCap = EnglishEngine.queryAll("Im", enableAutoCorrect = true).candidates.map { it.text }
+        val imCap = enEngine.queryAll("Im", enableAutoCorrect = true).candidates.map { it.text }
         assertEquals("I'm", imCap.firstOrNull())
 
         // Ambiguous real word ("well", "were") must NOT be hijacked at Top-1, while contraction appears right behind
-        val well = EnglishEngine.queryAll("well", enableAutoCorrect = true).candidates.map { it.text }
+        val well = enEngine.queryAll("well", enableAutoCorrect = true).candidates.map { it.text }
         assertEquals("well", well.firstOrNull())
         assertTrue("we'll" in well)
 
         // 2. High-confidence typo promotes to Top-1 when auto-correct ON, keeps raw at #2
-        val teh = EnglishEngine.queryAll("teh", enableAutoCorrect = true).candidates.map { it.text }
+        val teh = enEngine.queryAll("teh", enableAutoCorrect = true).candidates.map { it.text }
         assertEquals("the", teh.firstOrNull())
         assertEquals("teh", teh.getOrNull(1))
-        val tehOff = EnglishEngine.queryAll("teh", enableAutoCorrect = false).candidates.map { it.text }
+        val tehOff = enEngine.queryAll("teh", enableAutoCorrect = false).candidates.map { it.text }
         assertEquals("teh", tehOff.firstOrNull())
 
         // 3. Email domain completions work in BOTH EnglishEngine and PinyinEngine
-        val emailEn = EnglishEngine.queryAll("alice@").candidates.map { it.text }
+        val emailEn = enEngine.queryAll("alice@").candidates.map { it.text }
         assertTrue("alice@qq.com" in emailEn)
         assertTrue("alice@gmail.com" in emailEn)
-        val emailFilter = EnglishEngine.queryAll("alice@g").candidates.map { it.text }
+        val emailFilter = enEngine.queryAll("alice@g").candidates.map { it.text }
         assertEquals("alice@gmail.com", emailFilter.firstOrNull())
-        val emailZh = PinyinEngine.queryAll("bob@16", emptyMap(), PadKeySettings()).candidates.map { it.text }
+        val emailZh = engine.queryAll("bob@16", emptyMap(), PadKeySettings()).candidates.map { it.text }
         assertEquals("bob@163.com", emailZh.firstOrNull())
 
         // 4. Sentence-start auto-capitalization rules
-        assertTrue(EnglishEngine.shouldAutoCapitalize(""))
-        assertTrue(EnglishEngine.shouldAutoCapitalize("Hello. "))
-        assertTrue(EnglishEngine.shouldAutoCapitalize("Really? "))
-        assertTrue(EnglishEngine.shouldAutoCapitalize("Line1\n"))
-        assertFalse(EnglishEngine.shouldAutoCapitalize("Hello, "))
-        assertFalse(EnglishEngine.shouldAutoCapitalize("Hello"))
+        assertTrue(enEngine.shouldAutoCapitalize(""))
+        assertTrue(enEngine.shouldAutoCapitalize("Hello. "))
+        assertTrue(enEngine.shouldAutoCapitalize("Really? "))
+        assertTrue(enEngine.shouldAutoCapitalize("Line1\n"))
+        assertFalse(enEngine.shouldAutoCapitalize("Hello, "))
+        assertFalse(enEngine.shouldAutoCapitalize("Hello"))
 
         // 5. Built-in & user-learned English next-word predictions
-        val thankPreds = EnglishEngine.queryNextWordPredictions("Thank ").map { it.text }
+        val thankPreds = enEngine.queryNextWordPredictions("Thank ").map { it.text }
         assertEquals("you", thankPreds.firstOrNull())
-        val goodPreds = EnglishEngine.queryNextWordPredictions("Good ").map { it.text }
+        val goodPreds = enEngine.queryNextWordPredictions("Good ").map { it.text }
         assertTrue("morning" in goodPreds)
 
-        PinyinBigramIndex.recordUserEnglishBigram("chisakey", "rocks")
-        val customEnPreds = EnglishEngine.queryNextWordPredictions("ChisaKey ").map { it.text }
+        bigram.recordUserEnglishBigram("chisakey", "rocks")
+        val customEnPreds = enEngine.queryNextWordPredictions("ChisaKey ").map { it.text }
         assertEquals("rocks", customEnPreds.firstOrNull())
     }
 
@@ -1126,24 +1142,24 @@ class AuditFixesTest {
             File("app/src/main/assets/kaomoji_dict.bin")
         ).firstOrNull { it.exists() } ?: error("Cannot locate kaomoji_dict.bin")
 
-        CustomLexiconStore.clearInMemoryForTest()
+        lexiconStore.clearInMemory()
         try {
-            emojiFile.inputStream().use { SymbolAssetsIndex.loadEmojiFromStreamForTest(it) }
-            kaomojiFile.inputStream().use { SymbolAssetsIndex.loadKaomojiFromStreamForTest(it) }
+            emojiFile.inputStream().use { symbolAssets.loadEmojiFromStream(it) }
+            kaomojiFile.inputStream().use { symbolAssets.loadKaomojiFromStream(it) }
 
             // #6a: 2-letter emoji alias `ye` -> ✌️ and multi-emoji `yezi` -> both 🥥 & 🍃
-            val yeEmojis = SymbolAssetsIndex.matchEmojisForPinyin("ye").map { it.symbol }
+            val yeEmojis = symbolAssets.matchEmojisForPinyin("ye").map { it.symbol }
             assertTrue("Expected ✌️ for 'ye', got $yeEmojis", "✌️" in yeEmojis)
-            val yeziEmojis = SymbolAssetsIndex.matchEmojisForPinyin("yezi").map { it.symbol }
+            val yeziEmojis = symbolAssets.matchEmojisForPinyin("yezi").map { it.symbol }
             assertTrue("Expected 🍃 in yezi matches, got $yeziEmojis", "🍃" in yeziEmojis)
             assertTrue("Expected 🥥 in yezi matches, got $yeziEmojis", "🥥" in yeziEmojis)
 
             // #6b: Kaomoji direct pinyin recall `qidai` -> (*ﾟ∀ﾟ*) respecting CAT_KAOMOJI whitelist & never hijacking Top-1
-            val qidaiOn = PinyinEngine.queryAll("qidai", emptyMap(), PadKeySettings()).candidates
+            val qidaiOn = engine.queryAll("qidai", emptyMap(), PadKeySettings()).candidates
             assertTrue("qidai must recall kaomoji when enabled", qidaiOn.any { it.text == "(*ﾟ∀ﾟ*)" })
             assertFalse("Kaomoji must never hijack Top-1", qidaiOn.firstOrNull()?.isSymbol == true)
 
-            val qidaiOff = PinyinEngine.queryAll(
+            val qidaiOff = engine.queryAll(
                 "qidai",
                 emptyMap(),
                 PadKeySettings(disabledSymbolSuggestCategories = setOf(SymbolRepository.CAT_KAOMOJI))
@@ -1152,16 +1168,16 @@ class AuditFixesTest {
 
             // #7: Custom multiline ASCII art displays its custom name in Frequent & Pinned tabs
             val asciiArt = "  /\\_/\\\n ( o.o )\n  > ^ <"
-            CustomLexiconStore.upsertCustomKaomoji(
+            lexiconStore.upsertCustomKaomoji(
                 CustomSymbolRecord(symbol = asciiArt, name = "小猫咪字符画", triggers = listOf("xiaomao"))
             )
-            val frequent = SymbolRepository.getFrequentSymbols(
+            val frequent = symbolRepo.getFrequentSymbols(
                 usageMap = mapOf(asciiArt to SymbolUsageEntity(asciiArt, useCount = 3, lastUsedAt = System.currentTimeMillis())),
                 pinnedSymbols = emptyList()
             )
             assertEquals("小猫咪字符画", frequent.firstOrNull { it.symbol == asciiArt }?.name)
 
-            val pinned = SymbolRepository.getFrequentSymbols(
+            val pinned = symbolRepo.getFrequentSymbols(
                 usageMap = emptyMap(),
                 pinnedSymbols = listOf(asciiArt)
             )
@@ -1174,7 +1190,7 @@ class AuditFixesTest {
             assertEquals(SymbolRepository.CAT_EMOJI, normalized[1])
             assertEquals(SymbolRepository.categories.indices.toSet(), normalized.toSet())
         } finally {
-            CustomLexiconStore.clearInMemoryForTest()
+            lexiconStore.clearInMemory()
         }
     }
 
@@ -1204,26 +1220,26 @@ class AuditFixesTest {
             File("src/main/assets/english_dict.bin"),
             File("app/src/main/assets/english_dict.bin")
         ).firstOrNull { it.exists() } ?: error("Cannot locate english_dict.bin")
-        engFile.inputStream().use { EnglishDictIndex.loadFromStreamForTest(it) }
+        engFile.inputStream().use { enDict.loadFromStream(it) }
 
-        val mon = EnglishEngine.queryAll("monday", enableAutoCorrect = true, enableAutoCap = true).candidates.map { it.text }
+        val mon = enEngine.queryAll("monday", enableAutoCorrect = true, enableAutoCap = true).candidates.map { it.text }
         assertEquals("Monday", mon.firstOrNull())
         assertEquals("monday", mon.getOrNull(1))
-        val monOff = EnglishEngine.queryAll("monday", enableAutoCorrect = true, enableAutoCap = false).candidates.map { it.text }
+        val monOff = enEngine.queryAll("monday", enableAutoCorrect = true, enableAutoCap = false).candidates.map { it.text }
         assertEquals("monday", monOff.firstOrNull())
 
-        val iphone = EnglishEngine.queryAll("iphone", enableAutoCorrect = true, enableAutoCap = true).candidates.map { it.text }
+        val iphone = enEngine.queryAll("iphone", enableAutoCorrect = true, enableAutoCap = true).candidates.map { it.text }
         assertEquals("iPhone", iphone.firstOrNull())
         assertEquals("iphone", iphone.getOrNull(1))
 
-        val gh = EnglishEngine.queryAll("github", enableAutoCorrect = true, enableAutoCap = true).candidates.map { it.text }
+        val gh = enEngine.queryAll("github", enableAutoCorrect = true, enableAutoCap = true).candidates.map { it.text }
         assertEquals("github", gh.firstOrNull())
         assertEquals("GitHub", gh.getOrNull(1))
 
         // 3. AutoCapMode (SENTENCE / WORDS / ALL_CHARS / NONE)
-        assertTrue(EnglishEngine.shouldAutoCapitalize("john ", EnglishEngine.AutoCapMode.WORDS))
-        assertFalse(EnglishEngine.shouldAutoCapitalize("john ", EnglishEngine.AutoCapMode.SENTENCE))
-        assertTrue(EnglishEngine.shouldAutoCapitalize("abc", EnglishEngine.AutoCapMode.ALL_CHARS))
-        assertFalse(EnglishEngine.shouldAutoCapitalize("", EnglishEngine.AutoCapMode.NONE))
+        assertTrue(enEngine.shouldAutoCapitalize("john ", EnglishEngine.AutoCapMode.WORDS))
+        assertFalse(enEngine.shouldAutoCapitalize("john ", EnglishEngine.AutoCapMode.SENTENCE))
+        assertTrue(enEngine.shouldAutoCapitalize("abc", EnglishEngine.AutoCapMode.ALL_CHARS))
+        assertFalse(enEngine.shouldAutoCapitalize("", EnglishEngine.AutoCapMode.NONE))
     }
 }

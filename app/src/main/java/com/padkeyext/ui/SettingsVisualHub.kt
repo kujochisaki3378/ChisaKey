@@ -64,8 +64,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
-import com.padkeyext.data.pinyin.ExtensionDictManager
-import com.padkeyext.data.symbol.CustomLexiconStore
+import com.padkeyext.AppContainer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -694,8 +693,9 @@ fun InteractiveKeyboardSettingsMap(
 internal fun SettingsExtDictPacksCard() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val statuses by ExtensionDictManager.packStatuses.collectAsState()
-    val totalExtWords by ExtensionDictManager.totalActiveWords.collectAsState()
+    val extDict = remember { AppContainer.current.extensionDictManager }
+    val statuses by extDict.packStatuses.collectAsState()
+    val totalExtWords by extDict.totalActiveWords.collectAsState()
     var selectedCategory by remember { mutableStateOf("全部") }
     var expanded by remember { mutableStateOf(false) }
     var busyPackId by remember { mutableStateOf<String?>(null) }
@@ -705,7 +705,7 @@ internal fun SettingsExtDictPacksCard() {
 
     fun refreshLocalImportedCount() {
         scope.launch {
-            localImportedCount = withContext(Dispatchers.IO) { ExtensionDictManager.localCustomWordCount() }
+            localImportedCount = withContext(Dispatchers.IO) { extDict.localCustomWordCount() }
         }
     }
     LaunchedEffect(Unit) { refreshLocalImportedCount() }
@@ -721,11 +721,11 @@ internal fun SettingsExtDictPacksCard() {
                 val bytes = context.contentResolver.openInputStream(uri)
                     ?.use { it.readBytes() }
                     ?: error("无法读取文件")
-                val isScel = ExtensionDictManager.isSogouScelBytes(bytes)
-                val count = ExtensionDictManager.importLocalDictBytes(context, bytes).getOrThrow()
+                val isScel = extDict.isSogouScelBytes(bytes)
+                val count = extDict.importLocalDictBytes(context, bytes).getOrThrow()
                 count to isScel
             }
-            val newLocalCount = ExtensionDictManager.localCustomWordCount()
+            val newLocalCount = extDict.localCustomWordCount()
             withContext(Dispatchers.Main) {
                 busyPackId = null
                 localImportedCount = newLocalCount
@@ -742,8 +742,8 @@ internal fun SettingsExtDictPacksCard() {
 
     val categories = remember { listOf("全部", "理工学科", "医学健康", "动漫游戏", "热词百科") }
     val filteredPacks = remember(selectedCategory) {
-        if (selectedCategory == "全部") ExtensionDictManager.catalog
-        else ExtensionDictManager.catalog.filter { it.category == selectedCategory }
+        if (selectedCategory == "全部") extDict.catalog
+        else extDict.catalog.filter { it.category == selectedCategory }
     }
 
     val enabledPackCount = remember(statuses) { statuses.values.count { it.downloaded && it.enabled } }
@@ -857,7 +857,7 @@ internal fun SettingsExtDictPacksCard() {
                                                 checked = st.enabled,
                                                 onCheckedChange = { enabled ->
                                                     scope.launch(Dispatchers.IO) {
-                                                        ExtensionDictManager.setPackEnabled(pack.id, enabled)
+                                                        extDict.setPackEnabled(pack.id, enabled)
                                                     }
                                                 }
                                             )
@@ -865,7 +865,7 @@ internal fun SettingsExtDictPacksCard() {
                                                 enabled = busyPackId == null,
                                                 onClick = {
                                                     scope.launch(Dispatchers.IO) {
-                                                        ExtensionDictManager.deletePack(pack.id)
+                                                        extDict.deletePack(pack.id)
                                                     }
                                                     statusMsg = "已删除「${pack.title}」"
                                                 }
@@ -878,7 +878,7 @@ internal fun SettingsExtDictPacksCard() {
                                                 busyPackId = pack.id
                                                 statusMsg = "正在下载并编译「${pack.title}」..."
                                                 scope.launch {
-                                                    val res = ExtensionDictManager.downloadAndInstallPack(context, pack)
+                                                    val res = extDict.downloadAndInstallPack(context, pack)
                                                     busyPackId = null
                                                     statusMsg = res.fold(
                                                         onSuccess = { n -> "「${pack.title}」安装成功（$n 词已启用）" },
@@ -906,7 +906,7 @@ internal fun SettingsExtDictPacksCard() {
                 Button(onClick = {
                     showClearLocalDialog = false
                     scope.launch {
-                        withContext(Dispatchers.IO) { ExtensionDictManager.clearLocalCustomDict() }
+                        withContext(Dispatchers.IO) { extDict.clearLocalCustomDict() }
                         localImportedCount = 0
                         statusMsg = "已清空本地导入词库"
                         Toast.makeText(context, "已清空本地导入词库", Toast.LENGTH_SHORT).show()

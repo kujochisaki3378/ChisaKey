@@ -8,7 +8,7 @@ import java.nio.channels.FileChannel
 /**
  * Platform-neutral read-only [ByteBuffer] provider for zero-GC mmap binary dictionaries and
  * language models. `:app` supplies Android `AssetManager`/`FileChannel.map` implementations,
- * while pure JVM tests supply [FileBinaryBufferSource] or in-memory buffers directly.
+ * while pure JVM tests supply [FileBinaryBufferSource] or [ByteArrayBinaryBufferSource] directly.
  */
 fun interface BinaryBufferSource {
     fun openReadOnlyBuffer(): ByteBuffer?
@@ -23,4 +23,9 @@ class FileBinaryBufferSource(private val file: File) : BinaryBufferSource {
             fis.channel.map(FileChannel.MapMode.READ_ONLY, 0, len)
         }
     }
+}
+
+class ByteArrayBinaryBufferSource(private val bytes: ByteArray) : BinaryBufferSource {
+    override fun openReadOnlyBuffer(): ByteBuffer? =
+        if (bytes.isEmpty()) null else ByteBuffer.wrap(bytes).asReadOnlyBuffer()
 }

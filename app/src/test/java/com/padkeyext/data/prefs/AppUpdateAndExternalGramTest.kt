@@ -29,6 +29,11 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class AppUpdateAndExternalGramTest {
 
+    private val mirrorRouter = GithubMirrorRouter()
+    private val collocationLm = PinyinCollocationLm()
+    private val updateChecker = AppUpdateChecker(mirrorRouter = mirrorRouter)
+    private val gramManager = ExternalGramManager(mirrorRouter = mirrorRouter, collocationLm = collocationLm)
+
     private fun generateTestEcKeyPair(): KeyPair {
         val kpg = KeyPairGenerator.getInstance("EC")
         kpg.initialize(ECGenParameterSpec("secp256r1"))
@@ -41,7 +46,7 @@ class AppUpdateAndExternalGramTest {
     private fun signManifestJson(rawUnsignedJson: String, kp: KeyPair): String {
         val obj = SimpleJson.parseObject(rawUnsignedJson)
             ?: error("Test manifest must be valid JSON")
-        val payload = AppUpdateChecker.canonicalManifestPayload(obj)
+        val payload = updateChecker.canonicalManifestPayload(obj)
         val sigBytes = Signature.getInstance("SHA256withECDSA").run {
             initSign(kp.private)
             update(payload)
@@ -57,8 +62,8 @@ class AppUpdateAndExternalGramTest {
 
     @After
     fun tearDown() {
-        GithubMirrorRouter.setCustomMirrorPrefixForTest("")
-        PinyinCollocationLm.clearExternalGram()
+        mirrorRouter.setCustomMirrorPrefix("")
+        collocationLm.clearExternalGram()
     }
 
     @Test
@@ -99,7 +104,7 @@ class AppUpdateAndExternalGramTest {
 
         val kp = generateTestEcKeyPair()
         val signedJson = signManifestJson(json, kp)
-        val info = AppUpdateChecker.parseStaticManifest(signedJson, "1.8.1", "test", spkiBase64(kp))
+        val info = updateChecker.parseStaticManifest(signedJson, "1.8.1", "test", spkiBase64(kp))
         assertTrue(info.hasUpdate)
         assertEquals("1.8.2", info.latestVersion)
     }
@@ -122,7 +127,7 @@ class AppUpdateAndExternalGramTest {
             }
         """.trimIndent()
         val signed = signManifestJson(unsigned, kp)
-        val info = AppUpdateChecker.parseStaticManifest(signed, "1.8.2", "国内镜像 (gh-proxy.org)", spkiBase64(kp))
+        val info = updateChecker.parseStaticManifest(signed, "1.8.2", "国内镜像 (gh-proxy.org)", spkiBase64(kp))
         assertTrue(info.hasUpdate)
         assertEquals("1.8.3", info.latestVersion)
         assertEquals(24, info.versionCode)
@@ -159,7 +164,7 @@ class AppUpdateAndExternalGramTest {
         )
         for ((label, payload) in tamperedCases) {
             try {
-                AppUpdateChecker.parseStaticManifest(payload, "1.8.2", "mirror", pubB64)
+                updateChecker.parseStaticManifest(payload, "1.8.2", "mirror", pubB64)
                 fail("Expected tampered manifest to be rejected with SecurityException: $label")
             } catch (_: SecurityException) {
                 // Expected
@@ -189,7 +194,7 @@ class AppUpdateAndExternalGramTest {
         )
         for ((label, pair) in badCases) {
             try {
-                AppUpdateChecker.parseStaticManifest(pair.first, "1.8.2", "mirror", pair.second)
+                updateChecker.parseStaticManifest(pair.first, "1.8.2", "mirror", pair.second)
                 fail("Expected SecurityException for case: $label")
             } catch (_: SecurityException) {
                 // Expected
@@ -226,7 +231,7 @@ class AppUpdateAndExternalGramTest {
         )
         for (payload in listOf(badVersionCode, badSha)) {
             try {
-                AppUpdateChecker.parseStaticManifest(payload, "1.8.2", "mirror", pubB64)
+                updateChecker.parseStaticManifest(payload, "1.8.2", "mirror", pubB64)
                 fail("Expected IllegalArgumentException for invalid metadata")
             } catch (_: IllegalArgumentException) {
                 // Expected
@@ -331,7 +336,7 @@ class AppUpdateAndExternalGramTest {
         val pubB64 = spkiBase64(kp)
         for ((label, payload) in evilCases) {
             try {
-                AppUpdateChecker.parseStaticManifest(signManifestJson(payload, kp), "1.8.1", "compromised-mirror", pubB64)
+                updateChecker.parseStaticManifest(signManifestJson(payload, kp), "1.8.1", "compromised-mirror", pubB64)
                 fail("Expected untrusted manifest to be rejected for case: $label")
             } catch (_: IllegalArgumentException) {
                 // Expected
@@ -357,7 +362,7 @@ class AppUpdateAndExternalGramTest {
             """.trimIndent(),
             kp
         )
-        val info = AppUpdateChecker.parseStaticManifest(trustedManifest, "1.8.1", "国内镜像 (EdgeOne)", pubB64)
+        val info = updateChecker.parseStaticManifest(trustedManifest, "1.8.1", "国内镜像 (EdgeOne)", pubB64)
         assertTrue(info.hasUpdate)
         assertEquals(
             "https://edgeone.gh-proxy.org/https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.2/ChisaKey-v1.8.2-release.apk",
@@ -366,7 +371,7 @@ class AppUpdateAndExternalGramTest {
         assertFalse(info.apkDownloadUrl.isBlank())
 
         // User-configured custom mirror prefix pointing to official repo is also accepted
-        GithubMirrorRouter.setCustomMirrorPrefixForTest("my-worker.example.com")
+        mirrorRouter.setCustomMirrorPrefix("my-worker.example.com")
         val customManifest = signManifestJson(
             """
             {
@@ -379,14 +384,14 @@ class AppUpdateAndExternalGramTest {
             """.trimIndent(),
             kp
         )
-        val customInfo = AppUpdateChecker.parseStaticManifest(customManifest, "1.8.1", "自定义镜像源", pubB64)
+        val customInfo = updateChecker.parseStaticManifest(customManifest, "1.8.1", "自定义镜像源", pubB64)
         assertTrue(customInfo.mirrorApkDownloadUrl.startsWith("https://my-worker.example.com/"))
     }
 
     @Test
     fun externalGramCatalogCarriesValidBuiltInSha256AndVerifiesOptionalHash() {
         val hex64 = Regex("^[0-9a-f]{64}$")
-        for (spec in ExternalGramManager.catalog) {
+        for (spec in gramManager.catalog) {
             assertTrue(
                 "Catalog pack ${spec.id} must have a 64-hex built-in SHA-256, got '${spec.expectedSha256}'",
                 hex64.matches(spec.expectedSha256)
@@ -396,16 +401,16 @@ class AppUpdateAndExternalGramTest {
         val tmp = File.createTempFile("ckbf_sha_", ".bin")
         tmp.deleteOnExit()
         tmp.writeBytes("ChisaKey-SHA256-Test-Payload".toByteArray(Charsets.UTF_8))
-        val actual = ExternalGramManager.computeFileSha256(tmp)
+        val actual = gramManager.computeFileSha256(tmp)
         assertTrue(hex64.matches(actual))
 
         // Blank expectedSha256 is optional (no-op)
-        ExternalGramManager.verifyOptionalSha256(tmp, "")
+        gramManager.verifyOptionalSha256(tmp, "")
         // Exact match (case-insensitive) passes
-        ExternalGramManager.verifyOptionalSha256(tmp, actual.uppercase())
+        gramManager.verifyOptionalSha256(tmp, actual.uppercase())
         // Mismatch throws IntegrityCheckException
         try {
-            ExternalGramManager.verifyOptionalSha256(tmp, "0".repeat(64))
+            gramManager.verifyOptionalSha256(tmp, "0".repeat(64))
             fail("Expected SHA-256 mismatch to throw IntegrityCheckException")
         } catch (_: ExternalGramManager.IntegrityCheckException) {
             // Expected
@@ -414,21 +419,21 @@ class AppUpdateAndExternalGramTest {
 
     @Test
     fun externalGramParseContentRangeHandlesValidAndMalformedHeaders() {
-        val ok = ExternalGramManager.parseContentRange("bytes 4096-8191/16384")
+        val ok = gramManager.parseContentRange("bytes 4096-8191/16384")
         assertNotNull(ok)
         assertEquals(4096L, ok!!.start)
         assertEquals(8191L, ok.end)
         assertEquals(16384L, ok.total)
 
-        val unknownTotal = ExternalGramManager.parseContentRange("bytes 0-1023/*")
+        val unknownTotal = gramManager.parseContentRange("bytes 0-1023/*")
         assertNotNull(unknownTotal)
         assertNull(unknownTotal!!.total)
 
-        assertNull(ExternalGramManager.parseContentRange(null))
-        assertNull(ExternalGramManager.parseContentRange(""))
-        assertNull(ExternalGramManager.parseContentRange("items 0-10/20"))
-        assertNull(ExternalGramManager.parseContentRange("bytes 100-50/200"))
-        assertNull(ExternalGramManager.parseContentRange("bytes 0-200/200"))
+        assertNull(gramManager.parseContentRange(null))
+        assertNull(gramManager.parseContentRange(""))
+        assertNull(gramManager.parseContentRange("items 0-10/20"))
+        assertNull(gramManager.parseContentRange("bytes 100-50/200"))
+        assertNull(gramManager.parseContentRange("bytes 0-200/200"))
     }
 
     @Test
@@ -523,7 +528,7 @@ class AppUpdateAndExternalGramTest {
             part1.deleteOnExit()
             meta1.deleteOnExit()
             part1.writeBytes(goodPayload.copyOfRange(0, 8192))
-            ExternalGramManager.writePartialMeta(
+            gramManager.writePartialMeta(
                 meta1,
                 ExternalGramManager.PartialDownloadMeta(
                     packId = "ckbf_test",
@@ -532,7 +537,7 @@ class AppUpdateAndExternalGramTest {
                     etag = "\"good-v1\""
                 )
             )
-            ExternalGramManager.downloadResumableToFile(
+            gramManager.downloadResumableToFile(
                 urlStr = mirrorBUrl,
                 dest = part1,
                 partMetaFile = meta1,
@@ -553,7 +558,7 @@ class AppUpdateAndExternalGramTest {
             part2.deleteOnExit()
             meta2.deleteOnExit()
             part2.writeBytes(stalePayload.copyOfRange(0, 8192))
-            ExternalGramManager.writePartialMeta(
+            gramManager.writePartialMeta(
                 meta2,
                 ExternalGramManager.PartialDownloadMeta(
                     packId = "ckbf_test",
@@ -562,7 +567,7 @@ class AppUpdateAndExternalGramTest {
                     etag = "" // even without ETag, overlap window catches divergence!
                 )
             )
-            ExternalGramManager.downloadResumableToFile(
+            gramManager.downloadResumableToFile(
                 urlStr = mirrorBUrl,
                 dest = part2,
                 partMetaFile = meta2,
@@ -582,11 +587,11 @@ class AppUpdateAndExternalGramTest {
             part3.deleteOnExit()
             meta3.deleteOnExit()
             part3.writeBytes("<html><body>502 Bad Gateway</body></html>".toByteArray(Charsets.UTF_8))
-            ExternalGramManager.writePartialMeta(
+            gramManager.writePartialMeta(
                 meta3,
                 ExternalGramManager.PartialDownloadMeta(packId = "ckbf_test", sourceUrl = mirrorAUrl)
             )
-            ExternalGramManager.downloadResumableToFile(
+            gramManager.downloadResumableToFile(
                 urlStr = mirrorBUrl,
                 dest = part3,
                 partMetaFile = meta3,
@@ -629,17 +634,17 @@ class AppUpdateAndExternalGramTest {
             val v3Bytes = makeValidCkbfBytes(seedByte = 33, entryCount = 300)
 
             val tmp1 = File(dir, "import1.tmp").apply { writeBytes(v1Bytes) }
-            val (file1, count1) = ExternalGramManager.commitValidatedLmFile(
+            val (file1, count1) = gramManager.commitValidatedLmFile(
                 dir = dir, tmp = tmp1, displayName = "pack-v1.ckbf", packId = "ckbf_60m", nowMs = 1000L
             )
             assertEquals("external_1000.lm", file1.name)
             assertEquals(100, count1)
-            assertEquals(file1.absolutePath, PinyinCollocationLm.externalGramPath())
-            assertEquals(file1.name, ExternalGramManager.readMeta(File(dir, "external.meta")).activeFileName)
+            assertEquals(file1.absolutePath, collocationLm.externalGramPath())
+            assertEquals(file1.name, gramManager.readMeta(File(dir, "external.meta")).activeFileName)
 
             // Hot-swap to v2: must write to a separate versioned file and NEVER overwrite file1 in place
             val tmp2 = File(dir, "import2.tmp").apply { writeBytes(v2Bytes) }
-            val (file2, count2) = ExternalGramManager.commitValidatedLmFile(
+            val (file2, count2) = gramManager.commitValidatedLmFile(
                 dir = dir, tmp = tmp2, displayName = "pack-v2.ckbf", packId = "ckbf_full", nowMs = 2000L
             )
             assertEquals("external_2000.lm", file2.name)
@@ -647,25 +652,25 @@ class AppUpdateAndExternalGramTest {
             assertTrue("Old mmap-backed file must stay intact on disk during live hot-swap", file1.isFile)
             assertArrayEquals("Old mmap-backed file bytes must NOT be overwritten in place", v1Bytes, file1.readBytes())
             assertArrayEquals(v2Bytes, file2.readBytes())
-            assertEquals(file2.absolutePath, PinyinCollocationLm.externalGramPath())
-            assertEquals(file2.name, ExternalGramManager.readMeta(File(dir, "external.meta")).activeFileName)
+            assertEquals(file2.absolutePath, collocationLm.externalGramPath())
+            assertEquals(file2.name, gramManager.readMeta(File(dir, "external.meta")).activeFileName)
 
             // Same-millisecond collision must still allocate a distinct filename without overwriting file2
             val tmp3 = File(dir, "import3.tmp").apply { writeBytes(v3Bytes) }
-            val (file3, _) = ExternalGramManager.commitValidatedLmFile(
+            val (file3, _) = gramManager.commitValidatedLmFile(
                 dir = dir, tmp = tmp3, displayName = "pack-v3.ckbf", packId = "local", nowMs = 2000L
             )
             assertTrue("Collision must allocate a distinct versioned file", file3.name != file2.name && file3.name.startsWith("external_2000_"))
             assertArrayEquals("Previous active file must remain untouched on same-ms swap", v2Bytes, file2.readBytes())
-            assertEquals(file3.absolutePath, PinyinCollocationLm.externalGramPath())
+            assertEquals(file3.absolutePath, collocationLm.externalGramPath())
 
             // Simulate next process startup init(): stale files (and legacy external.lm) are cleaned up, active file kept
             val legacyLm = File(dir, "external.lm").apply { writeBytes(v1Bytes) }
-            PinyinCollocationLm.clearExternalGram()
-            val activeMeta = ExternalGramManager.readMeta(File(dir, "external.meta"))
+            collocationLm.clearExternalGram()
+            val activeMeta = gramManager.readMeta(File(dir, "external.meta"))
             assertEquals(file3.name, activeMeta.activeFileName)
-            assertEquals(file3.absolutePath, ExternalGramManager.resolveActiveLmFile(dir, activeMeta).absolutePath)
-            ExternalGramManager.cleanupStaleLmFiles(dir, activeFileName = file3.name)
+            assertEquals(file3.absolutePath, gramManager.resolveActiveLmFile(dir, activeMeta).absolutePath)
+            gramManager.cleanupStaleLmFiles(dir, activeFileName = file3.name)
 
             assertTrue("Active versioned file must be preserved", file3.isFile)
             assertFalse("Legacy external.lm should be cleaned on next startup", legacyLm.exists())
@@ -676,7 +681,7 @@ class AppUpdateAndExternalGramTest {
                 assertFalse("Stale file2 should be cleaned up", file2.exists())
             }
         } finally {
-            PinyinCollocationLm.clearExternalGram()
+            collocationLm.clearExternalGram()
             dir.deleteRecursively()
         }
     }
@@ -687,7 +692,7 @@ class AppUpdateAndExternalGramTest {
             .firstOrNull { it.isFile }
             ?: error("Could not locate docs/latest_version.json")
         val body = manifestFile.readText(Charsets.UTF_8)
-        val info = AppUpdateChecker.parseStaticManifest(
+        val info = updateChecker.parseStaticManifest(
             body = body,
             currentVersionName = "1.8.0",
             sourceLabel = "repo-manifest"

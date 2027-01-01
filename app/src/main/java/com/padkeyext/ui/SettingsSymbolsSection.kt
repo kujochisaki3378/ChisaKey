@@ -75,7 +75,8 @@ fun SettingsSymbolsSection(
     val isPhoneDevice = config.smallestScreenWidthDp < 600
     val showTrackpadOptions = editingLandscape || !isPhoneDevice || settings.symbolShowTrackpadOnPhone
 
-    val customGroups by CustomLexiconStore.customVGroups.collectAsState()
+    val customLexiconStore = remember { com.padkeyext.AppContainer.current.customLexiconStore }
+    val customGroups by customLexiconStore.customVGroups.collectAsState()
     val allDescriptors = remember(settings.symbolGroupOrder, settings.symbolCategoryOrder, customGroups) {
         SymbolGroupModel.resolveAllDescriptors(
             orderKeys = settings.symbolGroupOrder,
@@ -353,7 +354,7 @@ fun SettingsSymbolsSection(
                                             if (group.builtInCatId != null) {
                                                 AppPrefs.toggleSymbolSuggestCategory(group.builtInCatId)
                                             } else if (group.customPrefix != null) {
-                                                CustomLexiconStore.setVGroupAllowDirectSuggest(group.customPrefix, !suggestEnabled)
+                                                customLexiconStore.setVGroupAllowDirectSuggest(group.customPrefix, !suggestEnabled)
                                             }
                                         }
                                 ) {
@@ -590,7 +591,7 @@ fun SettingsSymbolsSection(
                     if (norm.isEmpty()) {
                         errorMsg = "请输入英文字母或数字前缀"
                     } else {
-                        CustomLexiconStore.upsertVGroup(norm, newTitle, allowDirectSuggest = newAllowSuggest)
+                        customLexiconStore.upsertVGroup(norm, newTitle, allowDirectSuggest = newAllowSuggest)
                         selectedContentGroupKey = SymbolGroupKey.custom(norm)
                         showCreateGroupDialog = false
                     }

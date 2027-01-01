@@ -17,28 +17,13 @@ import java.util.Locale
  * Also supports an optional user-configured custom mirror prefix (e.g. a private Cloudflare Worker)
  * persisted in `filesDir/network/custom_mirror.txt` without touching `PadKeySettings` schema.
  */
-object GithubMirrorRouter {
-
-    private const val DIR_NAME = "network"
-    private const val CUSTOM_MIRROR_FILE = "custom_mirror.txt"
-    private const val RAW_GITHUB_PREFIX = "https://raw.githubusercontent.com/"
-    private const val GITHUB_PREFIX = "https://github.com/"
-
-    internal val JSDELIVR_HOSTS: List<String> = listOf(
-        "https://gcore.jsdelivr.net",
-        "https://cdn.jsdelivr.net",
-        "https://fastly.jsdelivr.net"
-    )
-
-    internal val RELEASE_MIRROR_PREFIXES: List<String> = listOf(
-        "https://gh-proxy.org/",
-        "https://edgeone.gh-proxy.org/",
-        "https://gh-proxy.com/",
-        "https://ghproxy.net/"
-    )
+class GithubMirrorRouter(
+    initialCustomMirrorPrefix: String = "",
+    private val mirrorFileProvider: (() -> File)? = null
+) {
 
     @Volatile
-    private var customMirrorPrefix: String = ""
+    private var customMirrorPrefix: String = normalizeMirrorPrefix(initialCustomMirrorPrefix)
 
     fun init(context: Context) {
         val file = mirrorFile(context)
@@ -51,10 +36,19 @@ object GithubMirrorRouter {
 
     fun getCustomMirrorPrefix(): String = customMirrorPrefix
 
+    fun setCustomMirrorPrefix(rawPrefix: String) {
+        val normalized = normalizeMirrorPrefix(rawPrefix)
+        customMirrorPrefix = normalized
+        mirrorFileProvider?.invoke()?.let { persistMirrorPrefix(it, normalized) }
+    }
+
     fun setCustomMirrorPrefix(context: Context, rawPrefix: String) {
         val normalized = normalizeMirrorPrefix(rawPrefix)
         customMirrorPrefix = normalized
-        val file = mirrorFile(context)
+        persistMirrorPrefix(mirrorFile(context), normalized)
+    }
+
+    private fun persistMirrorPrefix(file: File, normalized: String) {
         runCatching {
             if (normalized.isEmpty()) {
                 file.delete()
@@ -63,42 +57,6 @@ object GithubMirrorRouter {
                 file.writeText(normalized, Charsets.UTF_8)
             }
         }
-    }
-
-    internal fun setCustomMirrorPrefixForTest(rawPrefix: String) {
-        customMirrorPrefix = normalizeMirrorPrefix(rawPrefix)
-    }
-
-    /**
-     * Normalizes a user-supplied custom mirror prefix and strictly enforces HTTPS-only transport.
-     * Any explicit non-HTTPS scheme (`http://`, `ftp://`, `javascript:`, etc.), embedded userinfo,
-     * non-standard port, whitespace, or invalid host is rejected (returns `""`).
-     */
-    internal fun normalizeMirrorPrefix(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return ""
-        if (trimmed.any { it.isWhitespace() || it.code < 0x20 }) return ""
-        val withScheme = when {
-            trimmed.startsWith("https://", ignoreCase = true) -> "https://" + trimmed.substring(8)
-            "://" in trimmed -> return ""
-            // Also reject scheme-like prefixes without `//` such as `javascript:...` or `http:...`
-            trimmed.substringBefore('/').contains(':') -> return ""
-            else -> "https://$trimmed"
-        }
-        val uri = runCatching { URI(withScheme) }.getOrNull() ?: return ""
-        if (!uri.scheme.equals("https", ignoreCase = true)) return ""
-        if (uri.userInfo != null) return ""
-        if (uri.port != -1 && uri.port != 443) return ""
-        val host = uri.host?.lowercase(Locale.ROOT) ?: return ""
-        if (host.isEmpty() || '.' !in host) return ""
-        if (uri.rawQuery != null || uri.rawFragment != null) return ""
-        val path = uri.rawPath.orEmpty()
-        val normalizedPath = when {
-            path.isEmpty() -> "/"
-            path.endsWith("/") -> path
-            else -> "$path/"
-        }
-        return "https://$host$normalizedPath"
     }
 
     private fun mirrorFile(context: Context): File =
@@ -227,6 +185,58 @@ object GithubMirrorRouter {
             urlStr.contains("ghproxy.net") -> "国内镜像 (ghproxy.net)"
             urlStr.contains("api.github.com") -> "GitHub API"
             else -> "GitHub 直连"
+        }
+    }
+
+    companion object {
+        private const val DIR_NAME = "network"
+        private const val CUSTOM_MIRROR_FILE = "custom_mirror.txt"
+        private const val RAW_GITHUB_PREFIX = "https://raw.githubusercontent.com/"
+        private const val GITHUB_PREFIX = "https://github.com/"
+
+        internal val JSDELIVR_HOSTS: List<String> = listOf(
+            "https://gcore.jsdelivr.net",
+            "https://cdn.jsdelivr.net",
+            "https://fastly.jsdelivr.net"
+        )
+
+        internal val RELEASE_MIRROR_PREFIXES: List<String> = listOf(
+            "https://gh-proxy.org/",
+            "https://edgeone.gh-proxy.org/",
+            "https://gh-proxy.com/",
+            "https://ghproxy.net/"
+        )
+
+        /**
+         * Normalizes a user-supplied custom mirror prefix and strictly enforces HTTPS-only transport.
+         * Any explicit non-HTTPS scheme (`http://`, `ftp://`, `javascript:`, etc.), embedded userinfo,
+         * non-standard port, whitespace, or invalid host is rejected (returns `""`).
+         */
+        internal fun normalizeMirrorPrefix(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ""
+            if (trimmed.any { it.isWhitespace() || it.code < 0x20 }) return ""
+            val withScheme = when {
+                trimmed.startsWith("https://", ignoreCase = true) -> "https://" + trimmed.substring(8)
+                "://" in trimmed -> return ""
+                // Also reject scheme-like prefixes without `//` such as `javascript:...` or `http:...`
+                trimmed.substringBefore('/').contains(':') -> return ""
+                else -> "https://$trimmed"
+            }
+            val uri = runCatching { URI(withScheme) }.getOrNull() ?: return ""
+            if (!uri.scheme.equals("https", ignoreCase = true)) return ""
+            if (uri.userInfo != null) return ""
+            if (uri.port != -1 && uri.port != 443) return ""
+            val host = uri.host?.lowercase(Locale.ROOT) ?: return ""
+            if (host.isEmpty() || '.' !in host) return ""
+            if (uri.rawQuery != null || uri.rawFragment != null) return ""
+            val path = uri.rawPath.orEmpty()
+            val normalizedPath = when {
+                path.isEmpty() -> "/"
+                path.endsWith("/") -> path
+                else -> "$path/"
+            }
+            return "https://$host$normalizedPath"
         }
     }
 }

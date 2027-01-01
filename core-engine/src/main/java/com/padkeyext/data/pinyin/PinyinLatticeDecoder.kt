@@ -1,97 +1,23 @@
 package com.padkeyext.data.pinyin
 
 import java.util.ServiceLoader
-import kotlin.math.ln
-
-/**
- * Zero-allocation callback-based lexicon & bigram backend decoupling [PinyinLatticeDecoder] in
- * `:core-engine` from `:app`-layer mmap dictionaries, Room user-word tables, and extension dicts.
- */
-interface LatticeLexiconBackend {
-    fun isBigramLoaded(): Boolean = false
-    fun resolveWordId(word: String): Int = -1
-    fun resolveLastCharId(word: String): Int = -1
-    fun contextualBigramBonus(contextWord: String, secondaryContextWord: String, word: String): Double = 0.0
-    fun bigramBonusFast(
-        prevWord: String,
-        prevWordId: Int,
-        prevLastCharId: Int,
-        word: String,
-        wordId: Int
-    ): Double = 0.0
-
-    fun forEachUserWord(
-        code: String,
-        now: Long,
-        extraPenalty: Double,
-        minWordLen: Int,
-        visitor: (word: String, score: Double) -> Unit
-    ) {}
-
-    fun forEachExtWord(
-        code: String,
-        limit: Int,
-        visitor: (word: String, weight: Int) -> Unit
-    ) {}
-
-    fun normalizedExtWeight(word: String, rawWeight: Int): Int = rawWeight
-
-    fun forEachFullWord(
-        code: String,
-        syllableLen: Int,
-        visitor: (word: String, weight: Int) -> Boolean
-    ) {}
-
-    fun forEachAbbrWord(
-        abbr: String,
-        visitor: (word: String, weight: Int, pyField: String) -> Boolean
-    ) {}
-
-    fun forEachInitialSingleChar(
-        initial: Char,
-        limit: Int,
-        visitor: (word: String, weight: Int) -> Unit
-    ) {}
-
-    fun forEachPrefixWord(
-        prefix: String,
-        limit: Int,
-        visitor: (word: String, weight: Int, syllableCount: Int) -> Boolean
-    ) {}
-
-    fun dictChunkScore(
-        weight: Int,
-        extraPenalty: Double,
-        exactMultiSyllableBonus: Boolean = false
-    ): Double {
-        val base = ln(weight.coerceAtLeast(1).toDouble()) - 14.5
-        val multiBonus = if (exactMultiSyllableBonus) 0.55 else 0.0
-        return base + multiBonus + extraPenalty
-    }
-}
-
-object EmptyLatticeLexiconBackend : LatticeLexiconBackend
 
 /**
  * Full-coverage Syllable Lattice DAG + Top-K Beam Search sentence decoder.
  * Runs in pure JVM `:core-engine` via [LatticeLexiconBackend] and [PinyinCollocationLm].
  */
-object PinyinLatticeDecoder {
-
-    const val LATTICE_BEAM_WIDTH = 35
-    private const val LATTICE_MAX_SPAN_CANDS = 8
-    const val LATTICE_MAX_SENTENCE_RESULTS = 8
-    private const val SYLLABLE_CARVE_PENALTY = -4.2
-    private const val CLEAN_FULL_CARVE_PENALTY = -7.5
-    private const val CARVED_MID_O_PENALTY = -4.5
-    private const val UNCOLLOCATED_FUZZY_SINGLE_CHAR_PENALTY = -0.85
-    private const val FLAG_FUZZY_SINGLE = 1
-    private const val FLAG_FUZZY_EDGE = 2
-    private const val CARVE_COUNT_SHIFT = 2
-
+class PinyinLatticeDecoder(
     @Volatile
     var defaultBackend: LatticeLexiconBackend =
-        ServiceLoader.load(LatticeLexiconBackend::class.java).firstOrNull() ?: EmptyLatticeLexiconBackend
+        ServiceLoader.load(LatticeLexiconBackend::class.java).firstOrNull() ?: EmptyLatticeLexiconBackend,
+    private val collocationLmProvider: () -> PinyinCollocationLm = { PinyinCollocationLm.defaultInstance }
+) {
+    constructor(
+        defaultBackend: LatticeLexiconBackend,
+        collocationLm: PinyinCollocationLm
+    ) : this(defaultBackend = defaultBackend, collocationLmProvider = { collocationLm })
+
+    private val collocationLm: PinyinCollocationLm get() = collocationLmProvider()
 
     private data class PrefixCacheKey(
         val version: Long,
@@ -124,7 +50,8 @@ object PinyinLatticeDecoder {
     private var cachedPrefix: PrefixCacheEntry? = null
 
     @Volatile
-    var lastReusedPrefixPositionsForTest: Int = 0
+    var lastReusedPrefixPositions: Int = 0
+        private set
 
     fun invalidatePrefixCache() {
         PinyinLexiconEpoch.bump()
@@ -134,7 +61,7 @@ object PinyinLatticeDecoder {
     fun clearPrefixCache() {
         synchronized(prefixCacheLock) {
             cachedPrefix = null
-            lastReusedPrefixPositionsForTest = 0
+            lastReusedPrefixPositions = 0
         }
     }
 
@@ -229,7 +156,8 @@ object PinyinLatticeDecoder {
         if (n == 0) return emptyList()
 
         val hasApostrophe = rawInput.contains('\'')
-        val hasLm = PinyinCollocationLm.isLoaded()
+        val lm = collocationLm
+        val hasLm = lm.isLoaded()
         val hasBigram = backend.isBigramLoaded()
         val primarySeg = PinyinSegmenter.segment(lattice.cleanInput)
         val primaryInvalidCount = PinyinSegmenter.countInvalidFragments(primarySeg)
@@ -412,7 +340,7 @@ object PinyinLatticeDecoder {
                                 }
                                 val exactPhrase = allowPhraseCalibration && fuzzyPenalty == 0.0 && len >= 2
                                 val coherence = if (hasLm && fuzzyPenalty == 0.0 && len in 3..4) {
-                                    PinyinCollocationLm.wordCoherenceBonus(extWord)
+                                    lm.wordCoherenceBonus(extWord)
                                 } else 0.0
                                 recordSpanWord(
                                     end,
@@ -439,7 +367,7 @@ object PinyinLatticeDecoder {
                                 }
                             } else 0.0
                             val coherence = if (hasLm && fuzzyPenalty == 0.0 && len in 3..4) {
-                                PinyinCollocationLm.wordCoherenceBonus(dwWord)
+                                lm.wordCoherenceBonus(dwWord)
                             } else 0.0
                             recordSpanWord(
                                 end,
@@ -657,7 +585,7 @@ object PinyinLatticeDecoder {
             }
         }
 
-        lastReusedPrefixPositionsForTest = reusedPositions
+        lastReusedPrefixPositions = reusedPositions
         if (n >= 8) {
             synchronized(prefixCacheLock) {
                 cachedPrefix = PrefixCacheEntry(
@@ -709,7 +637,7 @@ object PinyinLatticeDecoder {
                         backend.contextualBigramBonus(contextWord, secondaryContextWord, edge.word)
                     } else 0.0
                     val lmBonus = if (hasLm) {
-                        PinyinCollocationLm.transitionBonus(ctxText, edge.word, isSentenceEnd = (!hasIncompleteTrailingPrefix && edge.end == n))
+                        lm.transitionBonus(ctxText, edge.word, isSentenceEnd = (!hasIncompleteTrailingPrefix && edge.end == n))
                     } else 0.0
                     val totalLmBonus = if (lmBonus > 0.0) {
                         maxOf(bgBonus, lmBonus) + 0.20 * minOf(bgBonus, lmBonus)
@@ -809,7 +737,7 @@ object PinyinLatticeDecoder {
                         val tIdx = tailIdxArr[sIdx]
                         var cached = tailCache[tIdx]
                         if (cached < 0.0) {
-                            cached = PinyinCollocationLm.transitionBonus(uniqueTails[tIdx], edgeWord, isEnd)
+                            cached = lm.transitionBonus(uniqueTails[tIdx], edgeWord, isEnd)
                             tailCache[tIdx] = cached
                         }
                         cached
@@ -883,5 +811,25 @@ object PinyinLatticeDecoder {
         if (kept.size == rawResults.size) return rawResults
         val keptTexts = kept.mapTo(HashSet(kept.size)) { it.first }
         return rawResults.filter { it.text in keptTexts }
+    }
+
+    companion object {
+        const val LATTICE_BEAM_WIDTH = 35
+        private const val LATTICE_MAX_SPAN_CANDS = 8
+        const val LATTICE_MAX_SENTENCE_RESULTS = 8
+        private const val SYLLABLE_CARVE_PENALTY = -4.2
+        private const val CLEAN_FULL_CARVE_PENALTY = -7.5
+        private const val CARVED_MID_O_PENALTY = -4.5
+        private const val UNCOLLOCATED_FUZZY_SINGLE_CHAR_PENALTY = -0.85
+        private const val FLAG_FUZZY_SINGLE = 1
+        private const val FLAG_FUZZY_EDGE = 2
+        private const val CARVE_COUNT_SHIFT = 2
+
+        @Volatile
+        var defaultInstance: PinyinLatticeDecoder = PinyinLatticeDecoder()
+
+        var defaultBackend: LatticeLexiconBackend
+            get() = defaultInstance.defaultBackend
+            set(value) { defaultInstance.defaultBackend = value }
     }
 }

@@ -1,5 +1,6 @@
 package com.padkeyext.ime
 
+import com.padkeyext.AppContainer
 import com.padkeyext.data.db.SymbolUsageEntity
 import com.padkeyext.data.english.EnglishDictIndex
 import com.padkeyext.data.pinyin.PinyinBigramIndex
@@ -31,6 +32,8 @@ import java.io.File
 class ImeSessionControllerTest {
 
     companion object {
+        private val container = AppContainer.createIsolated()
+
         private fun findAsset(name: String): File = listOf(
             File("src/main/assets/$name"),
             File("app/src/main/assets/$name")
@@ -39,13 +42,14 @@ class ImeSessionControllerTest {
         @JvmStatic
         @BeforeClass
         fun loadAssets() {
-            PinyinDictIndex.loadFromFileForTest(findAsset("pinyin_dict.bin"))
-            PinyinBigramIndex.loadFromFileForTest(findAsset("pinyin_bigram.bin"))
-            PinyinCollocationLm.loadFromFileForTest(findAsset("pinyin_lm.bin"))
-            findAsset("english_dict.bin").inputStream().use { EnglishDictIndex.loadFromStreamForTest(it) }
-            findAsset("emoji_dict.bin").inputStream().use { SymbolAssetsIndex.loadEmojiFromStreamForTest(it) }
-            findAsset("kaomoji_dict.bin").inputStream().use { SymbolAssetsIndex.loadKaomojiFromStreamForTest(it) }
-            findAsset("radical_pinyin.bin").inputStream().use { RadicalDictIndex.loadFromGzipStreamForTest(it) }
+            AppContainer.install(container)
+            container.pinyinDictIndex.loadFromFile(findAsset("pinyin_dict.bin"))
+            container.pinyinBigramIndex.loadFromFile(findAsset("pinyin_bigram.bin"))
+            container.collocationLm.loadBuiltInFromFile(findAsset("pinyin_lm.bin"))
+            findAsset("english_dict.bin").inputStream().use { container.englishDictIndex.loadFromStream(it) }
+            findAsset("emoji_dict.bin").inputStream().use { container.symbolAssetsIndex.loadEmojiFromStream(it) }
+            findAsset("kaomoji_dict.bin").inputStream().use { container.symbolAssetsIndex.loadKaomojiFromStream(it) }
+            findAsset("radical_pinyin.bin").inputStream().use { container.radicalDictIndex.loadFromGzipStream(it) }
         }
     }
 
@@ -157,7 +161,7 @@ class ImeSessionControllerTest {
         initialState: ImeUiState = ImeUiState(),
         settings: PadKeySettings = PadKeySettings()
     ): Triple<MutableStateFlow<ImeUiState>, FakeImeHostBridge, ImeSessionController> {
-        PinyinEngine.clearAllDemotionsForTest()
+        AppContainer.install(container); container.pinyinEngine.clearAllDemotions()
         val state = MutableStateFlow(initialState)
         val host = FakeImeHostBridge(settings)
         return Triple(state, host, ImeSessionController(state, host))
@@ -577,7 +581,7 @@ class ImeSessionControllerTest {
         val afterIdx = state.value.candidates.indexOfFirst { it.text == firstBefore }
         assertTrue("Demoted candidate should still exist but move down or carry penalty", afterIdx >= 0)
         // Clear demotion check succeeds via subsequent normal session
-        PinyinEngine.clearAllDemotionsForTest()
+        AppContainer.install(container); container.pinyinEngine.clearAllDemotions()
         session.updateComposing("nihao")
         assertEquals(firstBefore, state.value.candidates.first().text)
     }
@@ -783,7 +787,7 @@ class ImeSessionControllerTest {
 
     @Test
     fun japaneseComposingRequestsLazyLoadWhenUnloadedAndGatesCloud() {
-        val wasUnloaded = com.padkeyext.data.japanese.JapaneseDictIndex.loadedCount.value == 0
+        val wasUnloaded = container.japaneseDictIndex.loadedCount.value == 0
         val (_, host, session) = newSession(
             initialState = ImeUiState(inputLanguage = InputLanguage.JAPANESE),
             settings = PadKeySettings(enableCloudPinyin = true)
@@ -820,16 +824,16 @@ class ImeSessionControllerTest {
 
     @Test
     fun ckpdV4LoadedCleanlyAndEpochBumpsOnReload() {
-        assertEquals(592_571, PinyinDictIndex.loadedCount.value)
-        assertTrue(PinyinDictIndex.lookupAbbr("nh").any { it.word == "你好" })
-        assertTrue(PinyinDictIndex.lookupInitialSingleChars('z', 10).isNotEmpty())
-        assertTrue(PinyinDictIndex.lookupPinyinsForChar('好').contains("hao"))
+        assertEquals(592_571, container.pinyinDictIndex.loadedCount.value)
+        assertTrue(container.pinyinDictIndex.lookupAbbr("nh").any { it.word == "你好" })
+        assertTrue(container.pinyinDictIndex.lookupInitialSingleChars('z', 10).isNotEmpty())
+        assertTrue(container.pinyinDictIndex.lookupPinyinsForChar('好').contains("hao"))
 
         val before = PinyinLexiconEpoch.current()
-        PinyinDictIndex.loadFromFileForTest(findAsset("pinyin_dict.bin"))
+        container.pinyinDictIndex.loadFromFile(findAsset("pinyin_dict.bin"))
         val after = PinyinLexiconEpoch.current()
         assertNotEquals("Reloading dict must bump PinyinLexiconEpoch", before, after)
-        assertEquals("你好", PinyinEngine.queryAll("nihao", symbolUsage = emptyMap()).candidates.first().text)
+        assertEquals("你好", container.pinyinEngine.queryAll("nihao", symbolUsage = emptyMap()).candidates.first().text)
     }
 
     private fun stateIndexOf(state: ImeUiState, text: String): Int {

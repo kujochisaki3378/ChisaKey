@@ -149,7 +149,8 @@ internal object ImeSessionHelpers {
                     effectiveLockedT9List = t9Res.lockedSyllables
                     zhCloudQuery = t9Res.bestPinyin.replace("'", "")
                 } else {
-                    val res = PinyinEngine.queryAll(
+        val c = com.padkeyext.AppContainer.current
+        val res = c.pinyinEngine.queryAll(
                         rawInput = raw,
                         symbolUsage = request.symbolUsage,
                         settings = settings,
@@ -170,7 +171,7 @@ internal object ImeSessionHelpers {
                 correctedHint = enHint
             }
             InputLanguage.JAPANESE -> {
-                val res = JapaneseEngine.queryAll(raw)
+                val res = com.padkeyext.AppContainer.current.japaneseEngine.queryAll(raw)
                 candidates = res.candidates
                 displayText = res.displayInfo.displayText
                 correctedHint = res.displayInfo.correctedHint
@@ -208,7 +209,7 @@ internal object ImeSessionHelpers {
         val brandWord = SmartInputHelper.resolveMixedBrandCasing(raw)
         val exactEn: ImeCandidate? = if (brandWord != null) {
             ImeCandidate(text = brandWord, commitText = brandWord, consumedLength = raw.length)
-        } else if (raw.length >= 3 && EnglishDictIndex.isExactWord(raw)) {
+        } else if (raw.length >= 3 && com.padkeyext.AppContainer.current.englishDictIndex.isExactWord(raw)) {
             ImeCandidate(text = raw, commitText = raw, consumedLength = raw.length)
         } else {
             null
@@ -239,14 +240,14 @@ internal object ImeSessionHelpers {
             Triple(vRes.candidates, vRes.displayInfo.displayText, vRes.displayInfo.correctedHint)
         } else if (ChemFormulaEngine.isChemModeRaw(raw) && raw.length >= 3) {
             val chemList = ChemFormulaEngine.query(raw)
-            val enRes = EnglishEngine.queryAll(raw, settings.enableEnglishAutoCorrect)
+            val enRes = com.padkeyext.AppContainer.current.englishEngine.queryAll(raw, settings.enableEnglishAutoCorrect)
             val merged = ArrayList<ImeCandidate>(chemList.size + enRes.candidates.size)
             val seenText = HashSet<String>()
             chemList.forEach { if (seenText.add(it.text)) merged.add(it) }
             enRes.candidates.forEach { if (seenText.add(it.text)) merged.add(it) }
             Triple(merged, raw, "")
         } else {
-            val res = EnglishEngine.queryAll(raw, settings.enableEnglishAutoCorrect)
+            val res = com.padkeyext.AppContainer.current.englishEngine.queryAll(raw, settings.enableEnglishAutoCorrect)
             Triple(res.candidates, res.displayInfo.displayText, res.displayInfo.correctedHint)
         }
     }
@@ -283,48 +284,51 @@ internal object ImeSessionHelpers {
         contextText: CharSequence?,
         settings: PadKeySettings,
         isEnglishPreferredEditor: Boolean
-    ): List<ImeCandidate> = when (inputLanguage) {
-        InputLanguage.CHINESE -> {
-            val lookupCtx = if (settings.enableTraditionalChinese) {
-                ChineseScriptConverter.toSimplifiedForContext(contextText)
-            } else {
-                contextText
-            }
-            val customRaw = AppPrefs.resolveCustomNextWordCandidates(contextText, settings.customNextWordRules)
-                .ifEmpty {
-                    if (lookupCtx != contextText?.toString()) {
-                        AppPrefs.resolveCustomNextWordCandidates(lookupCtx, settings.customNextWordRules)
-                    } else {
-                        emptyList()
-                    }
+    ): List<ImeCandidate> {
+        val c = com.padkeyext.AppContainer.current
+        return when (inputLanguage) {
+            InputLanguage.CHINESE -> {
+                val lookupCtx = if (settings.enableTraditionalChinese) {
+                    c.chineseScriptConverter.toSimplifiedForContext(contextText)
+                } else {
+                    contextText
                 }
-            val customCands = ChineseScriptConverter.convertCandidates(
-                customRaw.map { w -> ImeCandidate(text = w, commitText = w, consumedLength = 0) },
-                settings.enableTraditionalChinese
-            )
-            val enginePreds = PinyinEngine.queryNextWordPredictions(contextText, limit = 14, settings = settings)
-            if (customCands.isEmpty()) {
-                enginePreds
-            } else {
-                val seen = HashSet<String>(customCands.size + enginePreds.size)
-                buildList {
-                    for (c in customCands) {
-                        if (seen.add(c.commitText)) add(c)
+                val customRaw = AppPrefs.resolveCustomNextWordCandidates(contextText, settings.customNextWordRules)
+                    .ifEmpty {
+                        if (lookupCtx != contextText?.toString()) {
+                            AppPrefs.resolveCustomNextWordCandidates(lookupCtx, settings.customNextWordRules)
+                        } else {
+                            emptyList()
+                        }
                     }
-                    for (c in enginePreds) {
-                        if (seen.add(c.commitText)) add(c)
-                    }
-                }.take(16)
+                val customCands = c.chineseScriptConverter.convertCandidates(
+                    customRaw.map { w -> ImeCandidate(text = w, commitText = w, consumedLength = 0) },
+                    settings.enableTraditionalChinese
+                )
+                val enginePreds = c.pinyinEngine.queryNextWordPredictions(contextText, limit = 14, settings = settings)
+                if (customCands.isEmpty()) {
+                    enginePreds
+                } else {
+                    val seen = HashSet<String>(customCands.size + enginePreds.size)
+                    buildList {
+                        for (cand in customCands) {
+                            if (seen.add(cand.commitText)) add(cand)
+                        }
+                        for (cand in enginePreds) {
+                            if (seen.add(cand.commitText)) add(cand)
+                        }
+                    }.take(16)
+                }
             }
-        }
-        InputLanguage.ENGLISH -> {
-            if (!settings.enableEnglishPrediction || isEnglishPreferredEditor) {
-                emptyList()
-            } else {
-                EnglishEngine.queryNextWordPredictions(contextText, limit = 10)
+            InputLanguage.ENGLISH -> {
+                if (!settings.enableEnglishPrediction || isEnglishPreferredEditor) {
+                    emptyList()
+                } else {
+                    c.englishEngine.queryNextWordPredictions(contextText, limit = 10)
+                }
             }
+            InputLanguage.JAPANESE -> emptyList()
         }
-        InputLanguage.JAPANESE -> emptyList()
     }
 
     fun isCjkChar(ch: Char): Boolean =
@@ -370,7 +374,7 @@ internal object ImeSessionHelpers {
             '@' !in commitValue &&
             !PinyinEngine.isUrlOrEmailRaw(commitValue) &&
             !isUrlContextBeforeCursor(textBeforeCursor) &&
-            EnglishEngine.isAsciiEnglishWord(commitValue)
+            com.padkeyext.AppContainer.current.englishEngine.isAsciiEnglishWord(commitValue)
     }
 
     fun resolveCanonicalPinyinCode(

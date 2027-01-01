@@ -21,13 +21,17 @@ internal object PinyinContextPredictor {
         limit: Int = 18,
         recentWord: String = "",
         recentPinyinCode: String = "",
-        settings: PadKeySettings = AppPrefs.settings.value
+        settings: PadKeySettings = AppPrefs.settings.value,
+        pinyinEngine: PinyinEngine = com.padkeyext.AppContainer.current.pinyinEngine,
+        dictIndex: PinyinDictIndex = com.padkeyext.AppContainer.current.pinyinDictIndex,
+        bigramIndex: PinyinBigramIndex = com.padkeyext.AppContainer.current.pinyinBigramIndex,
+        scriptConverter: ChineseScriptConverter = com.padkeyext.AppContainer.current.chineseScriptConverter
     ): List<ImeCandidate> {
         val out = ArrayList<ImeCandidate>(limit)
         val seen = HashSet<String>(limit * 2)
         val tradOn = settings.enableTraditionalChinese
-        val ctxTextForBigram: CharSequence? = if (tradOn) ChineseScriptConverter.toSimplifiedForContext(textBeforeCursor) else textBeforeCursor
-        val ctx = PinyinBigramIndex.extractContextWord(ctxTextForBigram)
+        val ctxTextForBigram: CharSequence? = if (tradOn) scriptConverter.toSimplifiedForContext(textBeforeCursor) else textBeforeCursor
+        val ctx = bigramIndex.extractContextWord(ctxTextForBigram)
 
         // 1. Multi-char phrase & segmented replacement candidates (replaceBeforeCount = remaining chars of recentWord)
         if (recentWord.length >= 2 && recentPinyinCode.isNotEmpty() && recentWord.last() == deletedChar) {
@@ -37,7 +41,7 @@ internal object PinyinContextPredictor {
             if (prefixStillPresent) {
                 val cleanCode = recentPinyinCode.lowercase().replace("'", "")
                 val querySettings = if (tradOn) settings.copy(enableTraditionalChinese = false) else settings
-                val multiCands = PinyinEngine.queryAll(
+                val multiCands = pinyinEngine.queryAll(
                     rawInput = cleanCode,
                     symbolUsage = emptyMap(),
                     settings = querySettings,
@@ -47,7 +51,7 @@ internal object PinyinContextPredictor {
                 // Whole-word replacements with the same pinyin (excluding the word user just started deleting)
                 for (cand in multiCands) {
                     if (out.size >= (limit * 2) / 3) break
-                    val surface = if (tradOn) ChineseScriptConverter.convertPhrase(cand.commitText) else cand.commitText
+                    val surface = if (tradOn) scriptConverter.convertPhrase(cand.commitText) else cand.commitText
                     if (cand.commitText.length >= 2 && surface != recentWord && seen.add(cand.commitText)) {
                         out.add(
                             ImeCandidate(
@@ -67,9 +71,9 @@ internal object PinyinContextPredictor {
                     if (segs.size == recentWord.length) {
                         val tailCode = segs.takeLast(2).joinToString("")
                         val tailWord = recentWord.takeLast(2)
-                        for (dw in PinyinDictIndex.lookupFull(tailCode).take(6)) {
+                        for (dw in dictIndex.lookupFull(tailCode).take(6)) {
                             if (out.size >= limit - 4) break
-                            val surfaceTail = if (tradOn) ChineseScriptConverter.convertPhrase(dw.word) else dw.word
+                            val surfaceTail = if (tradOn) scriptConverter.convertPhrase(dw.word) else dw.word
                             if (surfaceTail != tailWord && dw.word.length == 2 && seen.add(dw.word)) {
                                 out.add(
                                     ImeCandidate(
@@ -91,9 +95,9 @@ internal object PinyinContextPredictor {
             val cleanCode = recentPinyinCode.lowercase().replace("'", "")
             val initPool = when {
                 cleanCode.length == 1 && cleanCode[0] in 'a'..'z' ->
-                    PinyinDictIndex.lookupInitialSingleChars(cleanCode[0], limit = limit * 2)
+                    dictIndex.lookupInitialSingleChars(cleanCode[0], limit = limit * 2)
                 cleanCode.length in 2..5 && !PinyinSegmenter.isValidSyllable(cleanCode) ->
-                    PinyinDictIndex.lookupPrefix(cleanCode, limit = limit * 2).filter { it.word.length == 1 }
+                    dictIndex.lookupPrefix(cleanCode, limit = limit * 2).filter { it.word.length == 1 }
                 else -> emptyList()
             }
             if (initPool.isNotEmpty()) {
@@ -101,7 +105,7 @@ internal object PinyinContextPredictor {
                     .filter { tradOn || it.word != deletedChar.toString() }
                     .map { dw ->
                         val base = ln(dw.weight.toDouble() + 1.0)
-                        val bg = if (ctx.isNotEmpty()) PinyinBigramIndex.bigramBonus(ctx, dw.word) * 1.45 else 0.0
+                        val bg = if (ctx.isNotEmpty()) bigramIndex.bigramBonus(ctx, dw.word) * 1.45 else 0.0
                         dw to (base + bg)
                     }
                     .sortedByDescending { it.second }
@@ -122,8 +126,8 @@ internal object PinyinContextPredictor {
         }
 
         // 2. Single-char homophone replacements (appended directly at cursor, replaceBeforeCount = 0)
-        val lookupChar = if (tradOn) ChineseScriptConverter.toSimplifiedChar(deletedChar) else deletedChar
-        val homophones = PinyinDictIndex.lookupHomophonesForChar(
+        val lookupChar = if (tradOn) scriptConverter.toSimplifiedChar(deletedChar) else deletedChar
+        val homophones = dictIndex.lookupHomophonesForChar(
             lookupChar,
             excludeSelf = !tradOn && lookupChar == deletedChar,
             limit = limit * 2
@@ -131,7 +135,7 @@ internal object PinyinContextPredictor {
         if (homophones.isNotEmpty()) {
             val ranked = homophones.map { dw ->
                 val base = ln(dw.weight.toDouble() + 1.0)
-                val bg = if (ctx.isNotEmpty()) PinyinBigramIndex.bigramBonus(ctx, dw.word) * 1.45 else 0.0
+                val bg = if (ctx.isNotEmpty()) bigramIndex.bigramBonus(ctx, dw.word) * 1.45 else 0.0
                 dw to (base + bg)
             }.sortedByDescending { it.second }
             for ((dw, _) in ranked) {
@@ -150,7 +154,7 @@ internal object PinyinContextPredictor {
         }
         if (!tradOn) return out
         val deletedStr = deletedChar.toString()
-        return ChineseScriptConverter.convertCandidates(out, enabled = true)
+        return scriptConverter.convertCandidates(out, enabled = true)
             .filterNot { (it.replaceBeforeCount == 0 && it.commitText == deletedStr) || (it.replaceBeforeCount > 0 && it.commitText == recentWord) }
             .take(limit)
     }
@@ -162,16 +166,19 @@ internal object PinyinContextPredictor {
     fun queryNextWordPredictions(
         contextText: CharSequence?,
         limit: Int = 14,
-        settings: PadKeySettings = AppPrefs.settings.value
+        settings: PadKeySettings = AppPrefs.settings.value,
+        appPrefs: AppPrefs = com.padkeyext.AppContainer.current.appPrefs,
+        bigramIndex: PinyinBigramIndex = com.padkeyext.AppContainer.current.pinyinBigramIndex,
+        scriptConverter: ChineseScriptConverter = com.padkeyext.AppContainer.current.chineseScriptConverter
     ): List<ImeCandidate> {
         val normCtx = if (settings.enableTraditionalChinese) {
-            ChineseScriptConverter.toSimplifiedForContext(contextText)
+            scriptConverter.toSimplifiedForContext(contextText)
         } else {
             contextText
         }
-        val ctx = PinyinBigramIndex.extractContextWord(normCtx)
+        val ctx = bigramIndex.extractContextWord(normCtx)
         if (ctx.isEmpty()) return emptyList()
-        val words = PinyinBigramIndex.predictNextWords(ctx, limit = limit)
+        val words = bigramIndex.predictNextWords(ctx, limit = limit)
         val base = words.map { w ->
             ImeCandidate(
                 text = w,
@@ -179,18 +186,22 @@ internal object PinyinContextPredictor {
                 consumedLength = 0
             )
         }
-        return ChineseScriptConverter.convertCandidates(base, settings.enableTraditionalChinese).take(limit)
+        return scriptConverter.convertCandidates(base, settings.enableTraditionalChinese).take(limit)
     }
 
     /**
      * Checks whether a predicted next word [word] matches the active lowercase pinyin input [clean]:
      * returns 2 for exact full/abbr match, 1 for prefix/initial match, 0 for no match.
      */
-    fun matchWordToInputPrefix(word: String, clean: String): Int {
+    fun matchWordToInputPrefix(
+        word: String,
+        clean: String,
+        dictIndex: PinyinDictIndex = com.padkeyext.AppContainer.current.pinyinDictIndex
+    ): Int {
         if (word.isEmpty() || clean.isEmpty()) return 0
         val charReadings = ArrayList<List<String>>(word.length)
         for (ch in word) {
-            val pys = PinyinDictIndex.lookupPinyinsForChar(ch)
+            val pys = dictIndex.lookupPinyinsForChar(ch)
             if (pys.isEmpty()) return 0
             charReadings.add(pys.take(2))
         }

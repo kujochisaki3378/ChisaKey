@@ -340,7 +340,7 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
                         val autoCapMode = resolveEnglishAutoCapMode(currentInputEditorInfo, settings)
                         val autoCapNow = !event.isShiftPressed && !event.isCapsLockOn &&
                             autoCapMode != com.padkeyext.data.english.EnglishEngine.AutoCapMode.NONE &&
-                            com.padkeyext.data.english.EnglishEngine.shouldAutoCapitalize(readContextBeforeCursor(16), autoCapMode)
+                            com.padkeyext.AppContainer.current.englishEngine.shouldAutoCapitalize(readContextBeforeCursor(16), autoCapMode)
                         val ch = if (event.isShiftPressed || event.isCapsLockOn || autoCapNow) base.uppercaseChar() else base
                         swallowedKeyCodes.add(keyCode)
                         updateComposing(ch.toString())
@@ -539,7 +539,7 @@ internal class ImeHardwareKeyboardRouter(private val service: PadKeyImeService) 
             val settled = session.ensureComposingQuerySettled()
             val cand = settled.candidates.getOrNull(settled.selectedCandidateIndex)
             if (cand != null && cand.isFromUserDict) {
-                PinyinEngine.forgetLearnedWordAsync(settled.composingRaw, cand.commitText, serviceScope, database)
+                com.padkeyext.AppContainer.current.pinyinEngine.forgetLearnedWordAsync(settled.composingRaw, cand.commitText, serviceScope, database)
                 updateComposing(settled.composingRaw, settled.composingCursor)
             }
             return true

@@ -11,15 +11,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
+import com.padkeyext.AppContainer
 import com.padkeyext.data.db.SymbolUsageEntity
 import com.padkeyext.data.db.UserWordEntity
 import com.padkeyext.data.pinyin.ChemFormulaEngine
-import com.padkeyext.data.pinyin.PinyinEngine
 import com.padkeyext.data.prefs.AppPrefs
-import com.padkeyext.data.symbol.CustomLexiconStore
 import com.padkeyext.data.symbol.CustomSymbolRecord
-import com.padkeyext.data.symbol.RadicalDictIndex
-import com.padkeyext.data.symbol.SymbolAssetsIndex
 import com.padkeyext.data.symbol.SymbolEntry
 import com.padkeyext.data.symbol.SymbolGroupKey
 import com.padkeyext.data.symbol.SymbolGroupModel
@@ -40,6 +37,13 @@ import kotlinx.coroutines.withContext
  * All logic is delegated to the IME service receiver via `service.run { }`, preserving behavior 1:1.
  */
 internal class ImeInlineLexiconController(private val service: PadKeyImeService) {
+    private val container: AppContainer get() = AppContainer.current
+    private val customLexiconStore get() = container.customLexiconStore
+    private val radicalDictIndex get() = container.radicalDictIndex
+    private val symbolRepository get() = container.symbolRepository
+    private val symbolAssetsIndex get() = container.symbolAssetsIndex
+    private val cloudSyncManager get() = container.cloudSyncManager
+    private val pinyinEngine get() = container.pinyinEngine
 
     @Volatile
     internal var cachedSymbolUsage: Map<String, SymbolUsageEntity> = emptyMap()
@@ -128,11 +132,11 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
                     triggers = listOf(trigger, "fav")
                 )
                 if (isKaomoji) {
-                    CustomLexiconStore.upsertCustomKaomoji(rec)
+                    customLexiconStore.upsertCustomKaomoji(rec)
                     updateSymbolFilter("", SymbolRepository.CAT_KAOMOJI)
                     Toast.makeText(this, "已收藏到颜文字", Toast.LENGTH_SHORT).show()
                 } else {
-                    CustomLexiconStore.upsertCustomSymbol(rec)
+                    customLexiconStore.upsertCustomSymbol(rec)
                     updateSymbolFilter("", SymbolRepository.CAT_MATH)
                     Toast.makeText(this, "已收藏到常用符号", Toast.LENGTH_SHORT).show()
                 }
@@ -372,7 +376,7 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
                     orderKeys = settings.symbolGroupOrder,
                     legacyIntOrder = settings.symbolCategoryOrder,
                     hiddenGroupKeys = settings.hiddenSymbolGroups,
-                    customGroups = CustomLexiconStore.customVGroups.value
+                    customGroups = customLexiconStore.customVGroups.value
                 )
                 if (visible.isNotEmpty()) {
                     val curIdx = visible.indexOfFirst { it.key == overlay.activeGroupKey }.let { if (it >= 0) it else 0 }
@@ -460,7 +464,7 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
                     orderKeys = settings.symbolGroupOrder,
                     legacyIntOrder = settings.symbolCategoryOrder,
                     hiddenGroupKeys = settings.hiddenSymbolGroups,
-                    customGroups = CustomLexiconStore.customVGroups.value
+                    customGroups = customLexiconStore.customVGroups.value
                 )
                 val requestedKey = SymbolGroupKey.builtIn(
                     initialSymbolTab.coerceIn(0, (SymbolRepository.categories.size - 1).coerceAtLeast(0))
@@ -471,7 +475,7 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
                     visible.first().key
                 }
                 val safeTab = SymbolGroupKey.builtInIdOf(safeGroupKey) ?: SymbolRepository.CAT_CUSTOM
-                if (safeTab == SymbolRepository.CAT_RADICAL && RadicalDictIndex.loadedCount.value == 0) {
+                if (safeTab == SymbolRepository.CAT_RADICAL && radicalDictIndex.loadedCount.value == 0) {
                     ensureRadicalDictLoadedAsync(refreshComposing = false, refreshSymbols = true)
                 }
                 OverlayUiState(
@@ -480,7 +484,7 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
                     selectedIndex = 0,
                     activeTabIndex = safeTab,
                     activeGroupKey = safeGroupKey,
-                    symbolItems = SymbolRepository.searchByGroupKey("", safeGroupKey, cachedSymbolUsage),
+                    symbolItems = symbolRepository.searchByGroupKey("", safeGroupKey, cachedSymbolUsage),
                     clipboardHotkeyLabel = settings.clipboardHotkey.label,
                     symbolHotkeyLabel = settings.symbolHotkey.label,
                     overlayWidthDp = settings.overlayWidthDp,
@@ -557,7 +561,7 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
     fun updateSymbolGroupFilter(query: String, activeGroupKey: String) : Unit = service.run {
         val syncedTabIdx = SymbolGroupKey.builtInIdOf(activeGroupKey) ?: SymbolRepository.CAT_CUSTOM
         if ((syncedTabIdx == SymbolRepository.CAT_RADICAL || query.isNotBlank()) &&
-            RadicalDictIndex.loadedCount.value == 0
+            radicalDictIndex.loadedCount.value == 0
         ) {
             ensureRadicalDictLoadedAsync(refreshComposing = false, refreshSymbols = true)
         }
@@ -568,7 +572,7 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
                     activeTabIndex = syncedTabIdx,
                     activeGroupKey = activeGroupKey,
                     selectedIndex = 0,
-                    symbolItems = SymbolRepository.searchByGroupKey(query, activeGroupKey, cachedSymbolUsage),
+                    symbolItems = symbolRepository.searchByGroupKey(query, activeGroupKey, cachedSymbolUsage),
                     pinnedSymbols = AppPrefs.settings.value.pinnedSymbols.toSet()
                 )
             )
@@ -600,11 +604,11 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
         val cand = state.candidates.getOrNull(index) ?: return
         val sym = cand.commitText
         val existing = SymbolRepository.allSymbols.firstOrNull { it.symbol == sym }
-            ?: SymbolAssetsIndex.lookupBySymbol(sym)
-            ?: CustomLexiconStore.customSymbols.value.firstOrNull { it.symbol == sym }?.let {
+            ?: symbolAssetsIndex.lookupBySymbol(sym)
+            ?: customLexiconStore.customSymbols.value.firstOrNull { it.symbol == sym }?.let {
                 SymbolEntry(it.symbol, it.name, SymbolRepository.CAT_MATH, it.triggers)
             }
-            ?: CustomLexiconStore.customKaomojis.value.firstOrNull { it.symbol == sym }?.let {
+            ?: customLexiconStore.customKaomojis.value.firstOrNull { it.symbol == sym }?.let {
                 SymbolEntry(it.symbol, it.name, SymbolRepository.CAT_KAOMOJI, it.triggers)
             }
             ?: SymbolEntry(
@@ -623,8 +627,8 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
             else -> InlineLexiconCategory.SYMBOL
         }
         val isBuiltIn = when (cat) {
-            InlineLexiconCategory.KAOMOJI -> SymbolAssetsIndex.kaomojiEntries.any { it.symbol == entry.symbol }
-            InlineLexiconCategory.EMOJI -> SymbolAssetsIndex.emojiEntries.any { it.symbol == entry.symbol }
+            InlineLexiconCategory.KAOMOJI -> symbolAssetsIndex.kaomojiEntries.any { it.symbol == entry.symbol }
+            InlineLexiconCategory.EMOJI -> symbolAssetsIndex.emojiEntries.any { it.symbol == entry.symbol }
             else -> true
         }
         val draft = InlineLexiconDraft(
@@ -667,9 +671,9 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
         val isEmoji = entry.category == SymbolRepository.CAT_EMOJI
         val removedFromVGroup = if (entry.category == SymbolRepository.CAT_CUSTOM) {
             var hit = false
-            for (g in CustomLexiconStore.customVGroups.value) {
+            for (g in customLexiconStore.customVGroups.value) {
                 if (g.items.any { it.content == entry.symbol }) {
-                    CustomLexiconStore.removeVGroupItem(g.prefix, entry.symbol)
+                    customLexiconStore.removeVGroupItem(g.prefix, entry.symbol)
                     hit = true
                 }
             }
@@ -677,24 +681,24 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
         } else false
 
         if (isKaomoji) {
-            val isBuiltIn = SymbolAssetsIndex.kaomojiEntries.any { it.symbol == entry.symbol }
-            CustomLexiconStore.removeOrHideKaomoji(entry.symbol, isBuiltIn)
-            if (!isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.KAOMOJI, entry.symbol)
+            val isBuiltIn = symbolAssetsIndex.kaomojiEntries.any { it.symbol == entry.symbol }
+            customLexiconStore.removeOrHideKaomoji(entry.symbol, isBuiltIn)
+            if (!isBuiltIn) cloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.KAOMOJI, entry.symbol)
         } else if (isEmoji) {
-            val isBuiltIn = SymbolAssetsIndex.emojiEntries.any { it.symbol == entry.symbol }
-            CustomLexiconStore.removeOrHideEmoji(entry.symbol, isBuiltIn)
-            if (!isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.EMOJI, entry.symbol)
+            val isBuiltIn = symbolAssetsIndex.emojiEntries.any { it.symbol == entry.symbol }
+            customLexiconStore.removeOrHideEmoji(entry.symbol, isBuiltIn)
+            if (!isBuiltIn) cloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.EMOJI, entry.symbol)
         } else if (!removedFromVGroup) {
             val isBuiltIn = SymbolRepository.allSymbols.any { it.symbol == entry.symbol }
-            CustomLexiconStore.removeOrHideSymbol(entry.symbol, isBuiltIn = isBuiltIn)
-            if (!isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.SYMBOL, entry.symbol)
+            customLexiconStore.removeOrHideSymbol(entry.symbol, isBuiltIn = isBuiltIn)
+            if (!isBuiltIn) cloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.SYMBOL, entry.symbol)
             if (entry.category == SymbolRepository.CAT_CUSTOM) {
-                val isBuiltInKm = SymbolAssetsIndex.kaomojiEntries.any { it.symbol == entry.symbol }
-                CustomLexiconStore.removeOrHideKaomoji(entry.symbol, isBuiltIn = isBuiltInKm)
-                if (!isBuiltInKm) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.KAOMOJI, entry.symbol)
-                val isBuiltInEm = SymbolAssetsIndex.emojiEntries.any { it.symbol == entry.symbol }
-                CustomLexiconStore.removeOrHideEmoji(entry.symbol, isBuiltIn = isBuiltInEm)
-                if (!isBuiltInEm) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.EMOJI, entry.symbol)
+                val isBuiltInKm = symbolAssetsIndex.kaomojiEntries.any { it.symbol == entry.symbol }
+                customLexiconStore.removeOrHideKaomoji(entry.symbol, isBuiltIn = isBuiltInKm)
+                if (!isBuiltInKm) cloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.KAOMOJI, entry.symbol)
+                val isBuiltInEm = symbolAssetsIndex.emojiEntries.any { it.symbol == entry.symbol }
+                customLexiconStore.removeOrHideEmoji(entry.symbol, isBuiltIn = isBuiltInEm)
+                if (!isBuiltInEm) cloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.EMOJI, entry.symbol)
             }
         }
         val ov = _uiState.value.overlayState
@@ -748,9 +752,9 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
         val origCat = draft.originalCategory ?: draft.category
         if (origSym != null && (origSym != cleanBody || origCat != draft.category)) {
             when (origCat) {
-                InlineLexiconCategory.KAOMOJI -> { CustomLexiconStore.removeOrHideKaomoji(origSym, draft.isBuiltIn); if (!draft.isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.KAOMOJI, origSym) }
-                InlineLexiconCategory.EMOJI -> { CustomLexiconStore.removeOrHideEmoji(origSym, draft.isBuiltIn); if (!draft.isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.EMOJI, origSym) }
-                InlineLexiconCategory.SYMBOL -> { CustomLexiconStore.removeOrHideSymbol(origSym, draft.isBuiltIn); if (!draft.isBuiltIn) com.padkeyext.data.sync.CloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.SYMBOL, origSym) }
+                InlineLexiconCategory.KAOMOJI -> { customLexiconStore.removeOrHideKaomoji(origSym, draft.isBuiltIn); if (!draft.isBuiltIn) cloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.KAOMOJI, origSym) }
+                InlineLexiconCategory.EMOJI -> { customLexiconStore.removeOrHideEmoji(origSym, draft.isBuiltIn); if (!draft.isBuiltIn) cloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.EMOJI, origSym) }
+                InlineLexiconCategory.SYMBOL -> { customLexiconStore.removeOrHideSymbol(origSym, draft.isBuiltIn); if (!draft.isBuiltIn) cloudSyncManager.recordDeletedSymbol(this, com.padkeyext.data.sync.SyncSymbolCategory.SYMBOL, origSym) }
                 InlineLexiconCategory.PHRASE -> Unit
             }
         }
@@ -758,19 +762,19 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
         when (draft.category) {
             InlineLexiconCategory.KAOMOJI -> {
                 val triggers = rawTriggers.ifEmpty { listOf("zdy${System.currentTimeMillis() % 10000}") }
-                CustomLexiconStore.upsertCustomKaomoji(
+                customLexiconStore.upsertCustomKaomoji(
                     CustomSymbolRecord(symbol = cleanBody, name = cleanNote, triggers = triggers)
                 )
             }
             InlineLexiconCategory.EMOJI -> {
                 val triggers = rawTriggers.ifEmpty { listOf("zdy${System.currentTimeMillis() % 10000}") }
-                CustomLexiconStore.upsertCustomEmoji(
+                customLexiconStore.upsertCustomEmoji(
                     CustomSymbolRecord(symbol = cleanBody, name = cleanNote, triggers = triggers)
                 )
             }
             InlineLexiconCategory.SYMBOL -> {
                 val triggers = rawTriggers.ifEmpty { listOf("zdy${System.currentTimeMillis() % 10000}") }
-                CustomLexiconStore.upsertCustomSymbol(
+                customLexiconStore.upsertCustomSymbol(
                     CustomSymbolRecord(symbol = cleanBody, name = cleanNote, triggers = triggers)
                 )
             }
@@ -806,12 +810,12 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
         if (raw.isEmpty()) return
         val canonical = resolveCanonicalPinyinCode(raw, state, isFullComposing = true)
             .ifEmpty { raw.lowercase().replace("'", "") }
-        PinyinEngine.forgetLearnedWordAsync(canonical, cand.commitText, serviceScope, database)
-        com.padkeyext.data.sync.CloudSyncManager.recordDeletedWord(this, canonical, cand.commitText)
+        pinyinEngine.forgetLearnedWordAsync(canonical, cand.commitText, serviceScope, database)
+        cloudSyncManager.recordDeletedWord(this, canonical, cand.commitText)
         serviceScope.launch(Dispatchers.IO) {
             database.userWordDao().deleteExact(canonical, cand.commitText)
             val allWords = database.userWordDao().getAllWords()
-            PinyinEngine.updateUserWords(allWords)
+            pinyinEngine.updateUserWords(allWords)
             withContext(Dispatchers.Main) {
                 if (_uiState.value.composingRaw == raw) {
                     updateComposing(raw, _uiState.value.composingCursor)
@@ -838,7 +842,7 @@ internal class ImeInlineLexiconController(private val service: PadKeyImeService)
                 )
             )
             val allWords = database.userWordDao().getAllWords()
-            PinyinEngine.updateUserWords(allWords)
+            pinyinEngine.updateUserWords(allWords)
             withContext(Dispatchers.Main) {
                 if (_uiState.value.composingRaw == raw) {
                     updateComposing(_uiState.value.composingRaw, _uiState.value.composingCursor)

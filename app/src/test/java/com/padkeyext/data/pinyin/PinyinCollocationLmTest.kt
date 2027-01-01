@@ -1,5 +1,6 @@
 package com.padkeyext.data.pinyin
 
+import com.padkeyext.AppContainer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
@@ -9,29 +10,38 @@ import java.io.File
 class PinyinCollocationLmTest {
 
     companion object {
+        private val container = AppContainer.createIsolated()
+
         @JvmStatic
         @BeforeClass
         fun loadLm() {
+            AppContainer.install(container)
             val lmFile = listOf(
                 File("src/main/assets/pinyin_lm.bin"),
                 File("app/src/main/assets/pinyin_lm.bin"),
                 File("../app/src/main/assets/pinyin_lm.bin")
             ).firstOrNull { it.isFile }
                 ?: error("Cannot locate pinyin_lm.bin from ${File("").absolutePath}")
-            PinyinCollocationLm.loadFromFileForTest(lmFile)
+            container.collocationLm.loadBuiltInFromFile(lmFile)
         }
     }
 
+    private val lm get() = container.collocationLm
+    private val dict get() = container.pinyinDictIndex
+    private val bigram get() = container.pinyinBigramIndex
+    private val decoder get() = container.pinyinLatticeDecoder
+    private val engine get() = container.pinyinEngine
+
     @Test
     fun lmLoadsAndMatchesConcatLookup() {
-        assertTrue(PinyinCollocationLm.isLoaded())
-        val full = PinyinCollocationLm.lookupScore("前门大街")
-        val concat = PinyinCollocationLm.lookupConcatScore("我来到前门", 3, 5, "大街上", 0, 2, false)
+        assertTrue(lm.isLoaded())
+        val full = lm.lookupScore("前门大街")
+        val concat = lm.lookupConcatScore("我来到前门", 3, 5, "大街上", 0, 2, false)
         assertTrue("Expected 前门大街 to be present in CKLM, got $full", full > 14.0)
         assertEquals(full, concat, 1e-9)
 
-        val endFull = PinyinCollocationLm.lookupScore("的$")
-        val endConcat = PinyinCollocationLm.lookupConcatScore("", 0, 0, "好看的", 2, 3, true)
+        val endFull = lm.lookupScore("的$")
+        val endConcat = lm.lookupConcatScore("", 0, 0, "好看的", 2, 3, true)
         assertTrue("Expected 的$ to be present in CKLM, got $endFull", endFull > 12.0)
         assertEquals(endFull, endConcat, 1e-9)
     }
@@ -46,8 +56,8 @@ class PinyinCollocationLmTest {
             "好看的" to "好看得"
         )
         for ((good, bad) in pairs) {
-            val goodSc = PinyinCollocationLm.lookupScore(good)
-            val badSc = PinyinCollocationLm.lookupScore(bad)
+            val goodSc = lm.lookupScore(good)
+            val badSc = lm.lookupScore(bad)
             assertTrue(
                 "Expected $good ($goodSc) > $bad ($badSc)",
                 goodSc > badSc && goodSc > 10.0
@@ -55,22 +65,22 @@ class PinyinCollocationLmTest {
         }
         assertTrue(
             "Expected 的$ > 得$",
-            PinyinCollocationLm.lookupScore("的$") > PinyinCollocationLm.lookupScore("得$")
+            lm.lookupScore("的$") > lm.lookupScore("得$")
         )
     }
 
     @Test
     fun transitionBonusRewardsCrossBoundaryAndSentenceEnd() {
-        val goodBonus = PinyinCollocationLm.transitionBonus("海淀", "区", isSentenceEnd = true)
-        val badBonus = PinyinCollocationLm.transitionBonus("海淀", "去", isSentenceEnd = true)
+        val goodBonus = lm.transitionBonus("海淀", "区", isSentenceEnd = true)
+        val badBonus = lm.transitionBonus("海淀", "去", isSentenceEnd = true)
         assertTrue("Expected 海淀|区 ($goodBonus) > 海淀|去 ($badBonus)", goodBonus > badBonus)
 
-        val endGood = PinyinCollocationLm.transitionBonus("好看", "的", isSentenceEnd = true)
-        val endBad = PinyinCollocationLm.transitionBonus("好看", "得", isSentenceEnd = true)
+        val endGood = lm.transitionBonus("好看", "的", isSentenceEnd = true)
+        val endBad = lm.transitionBonus("好看", "得", isSentenceEnd = true)
         assertTrue("Expected 好看|的$ ($endGood) > 好看|得$ ($endBad)", endGood > endBad)
 
         for (particle in listOf("吗", "呢", "吧")) {
-            val bonus = PinyinCollocationLm.transitionBonus("", particle, isSentenceEnd = true)
+            val bonus = lm.transitionBonus("", particle, isSentenceEnd = true)
             assertTrue("Expected positive sentence-end bonus for $particle$, got $bonus", bonus > 0.0)
         }
     }
@@ -87,8 +97,8 @@ class PinyinCollocationLmTest {
             File("app/src/main/assets/pinyin_bigram.bin"),
             File("../app/src/main/assets/pinyin_bigram.bin")
         ).first { it.isFile }
-        PinyinDictIndex.loadFromFileForTest(dictFile)
-        PinyinBigramIndex.loadFromFileForTest(bigramFile)
+        dict.loadFromFile(dictFile)
+        bigram.loadFromFile(bigramFile)
 
         val pairs = listOf(
             "我们" to "的",
@@ -100,13 +110,13 @@ class PinyinCollocationLmTest {
             "不存在" to "词"
         )
         for ((p, n) in pairs) {
-            val slow = PinyinBigramIndex.bigramBonus(p, n)
-            val fast = PinyinBigramIndex.bigramBonusFast(
+            val slow = bigram.bigramBonus(p, n)
+            val fast = bigram.bigramBonusFast(
                 p,
-                PinyinBigramIndex.resolveWordId(p),
-                PinyinBigramIndex.resolveLastCharId(p),
+                bigram.resolveWordId(p),
+                bigram.resolveLastCharId(p),
                 n,
-                PinyinBigramIndex.resolveWordId(n)
+                bigram.resolveWordId(n)
             )
             assertEquals("Mismatch for ($p -> $n)", slow, fast, 1e-12)
         }
@@ -114,18 +124,18 @@ class PinyinCollocationLmTest {
         // Incremental prefix cache must produce bit-identical results to cold decode
         val settings = com.padkeyext.data.prefs.PadKeySettings()
         val sample = "kaizhanwangluoyunxingrengongzhineng"
-        PinyinLatticeDecoder.invalidatePrefixCache()
-        val cold = PinyinLatticeDecoder.composeLatticeSentences(sample, settings, now = 1_760_000_000_000L)
+        decoder.invalidatePrefixCache()
+        val cold = decoder.composeLatticeSentences(sample, settings, now = 1_760_000_000_000L)
 
-        PinyinLatticeDecoder.invalidatePrefixCache()
+        decoder.invalidatePrefixCache()
         for (len in listOf(8, 12, 18, 26, sample.length)) {
-            PinyinLatticeDecoder.composeLatticeSentences(sample.substring(0, len), settings, now = 1_760_000_000_000L)
+            decoder.composeLatticeSentences(sample.substring(0, len), settings, now = 1_760_000_000_000L)
         }
-        val warm = PinyinLatticeDecoder.composeLatticeSentences(sample, settings, now = 1_760_000_000_000L)
+        val warm = decoder.composeLatticeSentences(sample, settings, now = 1_760_000_000_000L)
         assertEquals("Incremental prefix cache diverged from cold decode", cold, warm)
 
         // Trailing incomplete syllable must not fabricate multi-syllable tail words (`anqua` -> `安全`, not `安全部`)
-        val anqua = PinyinEngine.queryAll("anqua", emptyMap(), settings, now = 1_760_000_000_000L).candidates.map { it.text }
+        val anqua = engine.queryAll("anqua", emptyMap(), settings, now = 1_760_000_000_000L).candidates.map { it.text }
         val idxSafe = anqua.indexOf("安全")
         val idxDept = anqua.indexOf("安全部")
         assertTrue("Expected 安全 in top 3 for anqua, got ${anqua.take(8)}", idxSafe in 0..2)
@@ -144,8 +154,8 @@ class PinyinCollocationLmTest {
             File("app/src/main/assets/pinyin_bigram.bin"),
             File("../app/src/main/assets/pinyin_bigram.bin")
         ).first { it.isFile }
-        PinyinDictIndex.loadFromFileForTest(dictFile)
-        PinyinBigramIndex.loadFromFileForTest(bigramFile)
+        dict.loadFromFile(dictFile)
+        bigram.loadFromFile(bigramFile)
 
         // Prefix: "danwei..." where fuzzy an_ang maps "dan" -> "dang" (党/当)
         val prefix = "danweigongzuo"
@@ -160,23 +170,23 @@ class PinyinCollocationLmTest {
         )
 
         // Cold decode with an_ang disabled
-        PinyinLatticeDecoder.invalidatePrefixCache()
-        val coldDisabled = PinyinLatticeDecoder.composeLatticeSentences(
+        decoder.invalidatePrefixCache()
+        val coldDisabled = decoder.composeLatticeSentences(
             extended, withoutAnAng, now = 1_760_000_000_000L
         )
 
         // Warm cache with an_ang enabled, then decode extended with an_ang disabled
-        PinyinLatticeDecoder.invalidatePrefixCache()
-        PinyinLatticeDecoder.composeLatticeSentences(
+        decoder.invalidatePrefixCache()
+        decoder.composeLatticeSentences(
             prefix, withAnAng, now = 1_760_000_000_000L
         )
-        val warmAfterDisable = PinyinLatticeDecoder.composeLatticeSentences(
+        val warmAfterDisable = decoder.composeLatticeSentences(
             extended, withoutAnAng, now = 1_760_000_000_000L
         )
         assertEquals(
             "Prefix cache must miss when fuzzyDisabledPairs changes",
             0,
-            PinyinLatticeDecoder.lastReusedPrefixPositionsForTest
+            decoder.lastReusedPrefixPositions
         )
         assertEquals(
             "Prefix cache must not leak stale fuzzy edges when fuzzyDisabledPairs changes",
@@ -197,8 +207,8 @@ class PinyinCollocationLmTest {
             File("app/src/main/assets/pinyin_bigram.bin"),
             File("../app/src/main/assets/pinyin_bigram.bin")
         ).first { it.isFile }
-        PinyinDictIndex.loadFromFileForTest(dictFile)
-        PinyinBigramIndex.loadFromFileForTest(bigramFile)
+        dict.loadFromFile(dictFile)
+        bigram.loadFromFile(bigramFile)
 
         val settings = com.padkeyext.data.prefs.PadKeySettings()
         val steps = listOf(
@@ -209,47 +219,47 @@ class PinyinCollocationLmTest {
         )
         val fullSample = steps.last()
 
-        PinyinLatticeDecoder.invalidatePrefixCache()
-        val cold = PinyinLatticeDecoder.composeLatticeSentences(
+        decoder.invalidatePrefixCache()
+        val cold = decoder.composeLatticeSentences(
             fullSample, settings, now = 1_760_000_000_000L
         )
 
-        PinyinLatticeDecoder.invalidatePrefixCache()
+        decoder.invalidatePrefixCache()
         for (step in steps) {
-            PinyinLatticeDecoder.composeLatticeSentences(
+            decoder.composeLatticeSentences(
                 step, settings, now = 1_760_000_000_000L
             )
         }
-        val reusedOnFinalStep = PinyinLatticeDecoder.lastReusedPrefixPositionsForTest
+        val reusedOnFinalStep = decoder.lastReusedPrefixPositions
         assertTrue(
             "Shuangpin apostrophe-delimited input must reuse prefix cache positions, got $reusedOnFinalStep",
             reusedOnFinalStep > 0
         )
 
         // Compare warm decode on the final step directly against cold decode
-        PinyinLatticeDecoder.invalidatePrefixCache()
+        decoder.invalidatePrefixCache()
         for (step in steps.dropLast(1)) {
-            PinyinLatticeDecoder.composeLatticeSentences(step, settings, now = 1_760_000_000_000L)
+            decoder.composeLatticeSentences(step, settings, now = 1_760_000_000_000L)
         }
-        val warm = PinyinLatticeDecoder.composeLatticeSentences(
+        val warm = decoder.composeLatticeSentences(
             fullSample, settings, now = 1_760_000_000_000L
         )
-        assertTrue(PinyinLatticeDecoder.lastReusedPrefixPositionsForTest > 0)
+        assertTrue(decoder.lastReusedPrefixPositions > 0)
         assertEquals("Warm Shuangpin prefix cache diverged from cold decode", cold, warm)
 
         // Apostrophe boundary change at the start must never leak mismatched edges
         val withSep = "xi'an'zhong'guo'ren'min'da'xue"
         val withoutSep = "xian'zhong'guo'ren'min'da'xue"
-        PinyinLatticeDecoder.invalidatePrefixCache()
-        val coldNoSep = PinyinLatticeDecoder.composeLatticeSentences(
+        decoder.invalidatePrefixCache()
+        val coldNoSep = decoder.composeLatticeSentences(
             withoutSep, settings, now = 1_760_000_000_000L
         )
-        PinyinLatticeDecoder.invalidatePrefixCache()
-        PinyinLatticeDecoder.composeLatticeSentences(withSep, settings, now = 1_760_000_000_000L)
-        val warmNoSep = PinyinLatticeDecoder.composeLatticeSentences(
+        decoder.invalidatePrefixCache()
+        decoder.composeLatticeSentences(withSep, settings, now = 1_760_000_000_000L)
+        val warmNoSep = decoder.composeLatticeSentences(
             withoutSep, settings, now = 1_760_000_000_000L
         )
-        assertEquals(0, PinyinLatticeDecoder.lastReusedPrefixPositionsForTest)
+        assertEquals(0, decoder.lastReusedPrefixPositions)
         assertEquals(coldNoSep, warmNoSep)
     }
 
@@ -304,11 +314,11 @@ class PinyinCollocationLmTest {
             for ((label, badFile) in malformedFiles) {
                 org.junit.Assert.assertNull(
                     "validateExternalLmFile must reject malformed CKBF ($label)",
-                    PinyinCollocationLm.validateExternalLmFile(badFile)
+                    lm.validateExternalLmFile(badFile)
                 )
                 org.junit.Assert.assertFalse(
                     "loadExternalGram must reject malformed CKBF ($label)",
-                    PinyinCollocationLm.loadExternalGram(badFile)
+                    lm.loadExternalGram(badFile)
                 )
             }
 
@@ -316,11 +326,11 @@ class PinyinCollocationLmTest {
             val validFile = buildSyntheticCkbf(
                 entryCount = 10, arrayLength = 16, segmentLength = 4, segmentCount = 2, segmentCountLength = 8
             )
-            assertEquals(10, PinyinCollocationLm.validateExternalLmFile(validFile))
-            assertTrue(PinyinCollocationLm.loadExternalGram(validFile))
-            assertEquals(0.0, PinyinCollocationLm.lookupScore("测试词组"), 1e-9)
+            assertEquals(10, lm.validateExternalLmFile(validFile))
+            assertTrue(lm.loadExternalGram(validFile))
+            assertEquals(0.0, lm.lookupScore("测试词组"), 1e-9)
         } finally {
-            PinyinCollocationLm.clearExternalGram()
+            lm.clearExternalGram()
         }
     }
 }

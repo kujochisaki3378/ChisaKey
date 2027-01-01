@@ -5,9 +5,14 @@ import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
+import com.padkeyext.core.Clock
 import com.padkeyext.data.db.AppDatabase
+import com.padkeyext.data.english.EnglishEngine
+import com.padkeyext.data.pinyin.PinyinBigramIndex
+import com.padkeyext.data.pinyin.PinyinEngine
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.SimpleJson
+import com.padkeyext.data.symbol.CustomLexiconStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -22,46 +27,6 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
 
-enum class SyncSymbolCategory {
-    KAOMOJI,
-    EMOJI,
-    SYMBOL,
-    VGROUP
-}
-
-enum class CloudSyncStatus {
-    IDLE,
-    TESTING,
-    SYNCING
-}
-
-data class CloudSyncUiState(
-    val initialized: Boolean = false,
-    val enabled: Boolean = false,
-    val preset: WebDavPreset = WebDavPreset.JIANGUOYUN,
-    val baseUrl: String = WebDavPreset.JIANGUOYUN.defaultBaseUrl,
-    val remoteDir: String = DEFAULT_REMOTE_DIR,
-    val username: String = "",
-    val hasSavedPassword: Boolean = false,
-    val hasSavedPassphrase: Boolean = false,
-    val deviceId: String = "",
-    val deviceName: String = "",
-    val formFactor: SyncDeviceFormFactor = SyncDeviceFormFactor.PHONE,
-    val scope: SyncScopeSelection = SyncScopeSelection(),
-    val autoSyncEnabled: Boolean = false,
-    val autoSyncWifiOnly: Boolean = true,
-    val status: CloudSyncStatus = CloudSyncStatus.IDLE,
-    val lastSyncedAtMs: Long = 0L,
-    val lastResultSuccess: Boolean? = null,
-    val lastResultSummary: String = "",
-    val knownDevices: List<SyncManifestDevice> = emptyList(),
-    val rollbackSnapshots: List<SyncRollbackEntry> = emptyList()
-) {
-    companion object {
-        const val DEFAULT_REMOTE_DIR = "ChisaKeySync"
-    }
-}
-
 /**
  * Android runtime bridge & state holder for WebDAV cloud sync.
  *
@@ -72,37 +37,27 @@ data class CloudSyncUiState(
  *   [SyncCredentialStore] (`chisakey_sync_secrets`, AndroidKeyStore AES-256-GCM).
  * - Never depends on `ime` or `ui` packages.
  */
-object CloudSyncManager {
+class CloudSyncManager(
+    private val appPrefs: AppPrefs = com.padkeyext.AppContainer.current.appPrefs,
+    private val customLexiconStore: CustomLexiconStore = com.padkeyext.AppContainer.current.customLexiconStore,
+    private val pinyinEngineProvider: () -> PinyinEngine = { com.padkeyext.AppContainer.current.pinyinEngine },
+    private val pinyinBigramIndex: PinyinBigramIndex = com.padkeyext.AppContainer.current.pinyinBigramIndex,
+    private val englishEngine: EnglishEngine = com.padkeyext.AppContainer.current.englishEngine,
+    private val clock: Clock = Clock.SYSTEM,
+    private val transportFactory: (WebDavConfig) -> SyncTransport = { WebDavSyncTransport(it) },
+    private val customMetaPrefs: SharedPreferences? = null,
+    private val customRollbackDir: File? = null
+) {
 
-    const val PREFS_META_NAME = "chisakey_sync_meta"
-    const val AUTO_SYNC_INTERVAL_MS: Long = 6L * 60L * 60L * 1000L // 6 hours
-    const val AUTO_SYNC_FAILURE_BACKOFF_MS: Long = 30L * 60L * 1000L // 30 minutes
-    private const val TABLET_MIN_SW_DP = 600
-
-    private const val KEY_DEVICE_ID = "device_id"
-    private const val KEY_DEVICE_NAME = "device_name"
-    private const val KEY_ENABLED = "enabled"
-    private const val KEY_PRESET = "preset"
-    private const val KEY_BASE_URL = "base_url"
-    private const val KEY_REMOTE_DIR = "remote_dir"
-    private const val KEY_USERNAME = "username"
-    private const val KEY_SCOPE_WORDS = "scope_custom_words"
-    private const val KEY_SCOPE_SYMBOLS = "scope_symbols"
-    private const val KEY_SCOPE_LEARNING = "scope_learning"
-    private const val KEY_SCOPE_GENERAL = "scope_general_settings"
-    private const val KEY_SCOPE_LAYOUT = "scope_layout"
-    private const val KEY_AUTO_SYNC = "auto_sync_enabled"
-    private const val KEY_AUTO_WIFI_ONLY = "auto_sync_wifi_only"
-    private const val KEY_LAST_SYNCED_AT = "last_synced_at_ms"
-    private const val KEY_LAST_RESULT_OK = "last_result_ok"
-    private const val KEY_LAST_RESULT_SUMMARY = "last_result_summary"
-    private const val KEY_KNOWN_DEVICES = "known_devices_json"
-    private const val KEY_DELETED_WORDS = "deleted_words_json"
-    private const val KEY_DELETED_SYMBOLS = "deleted_symbols_json"
-    private const val KEY_GENERAL_HASH = "general_settings_hash"
-    private const val KEY_GENERAL_UPDATED_AT = "general_settings_updated_at"
-    private const val KEY_LAYOUT_HASH = "layout_settings_hash"
-    private const val KEY_LAYOUT_UPDATED_AT = "layout_settings_updated_at"
+    private val storageBridge: SyncLocalStorageBridge by lazy {
+        SyncLocalStorageBridge(
+            appPrefs = appPrefs,
+            customLexiconStore = customLexiconStore,
+            pinyinEngineProvider = pinyinEngineProvider,
+            pinyinBigramIndex = pinyinBigramIndex,
+            englishEngine = englishEngine
+        )
+    }
 
     private val syncMutex = Mutex()
     private val tombstoneLock = Any()
@@ -189,7 +144,7 @@ object CloudSyncManager {
         context: Context,
         code: String,
         word: String,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = clock.nowMs()
     ) {
         val cleanCode = SyncKeys.normalizeWordCode(code)
         val cleanWord = word.trim()
@@ -210,7 +165,7 @@ object CloudSyncManager {
         context: Context,
         category: SyncSymbolCategory,
         symbolOrPrefix: String,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = clock.nowMs()
     ) {
         val key = when (category) {
             SyncSymbolCategory.KAOMOJI -> {
@@ -261,7 +216,7 @@ object CloudSyncManager {
         } else if (effUser.isEmpty() || effPass.isEmpty()) {
             Result.failure(IllegalArgumentException("请填写 WebDAV 账号与密码"))
         } else {
-            val transport = WebDavSyncTransport(
+            val transport = transportFactory(
                 WebDavConfig(baseUrl = effUrl, remoteDir = effDir, username = effUser, password = effPass)
             )
             transport.testConnection()
@@ -293,7 +248,7 @@ object CloudSyncManager {
         try {
             val cur = readUiStateFromPrefs(appCtx, meta, creds, status = CloudSyncStatus.SYNCING)
             _uiState.value = cur
-            val nowMs = System.currentTimeMillis()
+            val nowMs = clock.nowMs()
             lastAutoSyncAttemptAtMs = nowMs
 
             val password = creds.getWebDavPassword()
@@ -309,7 +264,7 @@ object CloudSyncManager {
                 return@withContext fail
             }
 
-            val transport = WebDavSyncTransport(
+            val transport = transportFactory(
                 WebDavConfig(
                     baseUrl = cur.baseUrl,
                     remoteDir = cur.remoteDir,
@@ -406,7 +361,7 @@ object CloudSyncManager {
         val dir = rollbackDir(appCtx)
         try {
             _uiState.value = readUiStateFromPrefs(appCtx, meta, creds, status = CloudSyncStatus.SYNCING)
-            val nowMs = System.currentTimeMillis()
+            val nowMs = clock.nowMs()
             val target = SyncRollbackStore.loadSnapshot(dir, snapshotId)
                 ?: return@withContext Result.failure(IllegalStateException("未找到该本地快照或快照文件已损坏"))
 
@@ -425,23 +380,23 @@ object CloudSyncManager {
                 nowMs = nowMs
             )
             val fullScope = SyncScopeSelection(true, true, true, true, true)
-            SyncLocalStorageBridge.writeWordsAndSymbols(appCtx, database, restored, fullScope, exactRollbackReplace = true)
+            storageBridge.writeWordsAndSymbols(appCtx, database, restored, fullScope, exactRollbackReplace = true)
             if (restored.generalSettings.isNotEmpty()) {
                 applyAndPersistSettingsHash(
                     meta, KEY_GENERAL_HASH, KEY_GENERAL_UPDATED_AT,
                     restored.generalSettings, restored.generalSettingsUpdatedAt,
-                    SyncLocalStorageBridge::exportSanitizedGeneralSettings
+                    storageBridge::exportSanitizedGeneralSettings
                 )
             }
             if (restored.layoutSettings.isNotEmpty()) {
                 applyAndPersistSettingsHash(
                     meta, KEY_LAYOUT_HASH, KEY_LAYOUT_UPDATED_AT,
                     restored.layoutSettings, restored.layoutSettingsUpdatedAt,
-                    SyncLocalStorageBridge::exportSanitizedLayoutSettings
+                    storageBridge::exportSanitizedLayoutSettings
                 )
             }
             persistTombstones(meta, restored.deletedWords, restored.deletedSymbols)
-            SyncLocalStorageBridge.refreshLexiconCaches(database)
+            storageBridge.refreshLexiconCaches(database)
 
             val summary = "已恢复本地快照（恢复前已自动备份当前状态，可点击「立即同步」同步至其他设备）"
             meta.edit().putBoolean(KEY_LAST_RESULT_OK, true).putString(KEY_LAST_RESULT_SUMMARY, summary).apply()
@@ -486,7 +441,7 @@ object CloudSyncManager {
     fun triggerAutoSyncIfDue(
         context: Context,
         database: AppDatabase,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = clock.nowMs()
     ): Boolean {
         val appCtx = context.applicationContext
         val meta = metaPrefs(appCtx)
@@ -526,18 +481,18 @@ object CloudSyncManager {
         meta: SharedPreferences,
         nowMs: Long
     ): SyncLocalState {
-        AppPrefs.init(appCtx)
+        appPrefs.init(appCtx)
         val fallbackTs = meta.getLong(KEY_LAST_SYNCED_AT, 0L).takeIf { it > 0L } ?: 1L
-        val settings = AppPrefs.settings.value
-        val generalMap = SyncLocalStorageBridge.exportSanitizedGeneralSettings(settings)
-        val layoutMap = SyncLocalStorageBridge.exportSanitizedLayoutSettings(settings)
+        val settings = appPrefs.settings.value
+        val generalMap = storageBridge.exportSanitizedGeneralSettings(settings)
+        val layoutMap = storageBridge.exportSanitizedLayoutSettings(settings)
         val generalUpdatedAt = resolveSettingsTimestamp(meta, KEY_GENERAL_HASH, KEY_GENERAL_UPDATED_AT, generalMap, nowMs)
         val layoutUpdatedAt = resolveSettingsTimestamp(meta, KEY_LAYOUT_HASH, KEY_LAYOUT_UPDATED_AT, layoutMap, nowMs)
         val (deletedWords, deletedSymbols) = synchronized(tombstoneLock) {
             SyncMergeEngine.pruneExpiredTombstones(decodeTombstonesJson(meta.getString(KEY_DELETED_WORDS, null)), nowMs) to
                 SyncMergeEngine.pruneExpiredTombstones(decodeTombstonesJson(meta.getString(KEY_DELETED_SYMBOLS, null)), nowMs)
         }
-        return SyncLocalStorageBridge.readLocalState(
+        return storageBridge.readLocalState(
             appCtx = appCtx,
             database = database,
             fallbackTs = fallbackTs,
@@ -560,7 +515,7 @@ object CloudSyncManager {
         prevGeneralUpdatedAt: Long,
         prevLayoutUpdatedAt: Long
     ) {
-        SyncLocalStorageBridge.writeWordsAndSymbols(
+        storageBridge.writeWordsAndSymbols(
             appCtx = appCtx,
             database = database,
             state = merged,
@@ -574,7 +529,7 @@ object CloudSyncManager {
                 applyAndPersistSettingsHash(
                     meta, KEY_GENERAL_HASH, KEY_GENERAL_UPDATED_AT,
                     merged.generalSettings, merged.generalSettingsUpdatedAt,
-                    SyncLocalStorageBridge::exportSanitizedGeneralSettings
+                    storageBridge::exportSanitizedGeneralSettings
                 )
             } else if (merged.generalSettingsUpdatedAt > prevGeneralUpdatedAt) {
                 meta.edit().putLong(KEY_GENERAL_UPDATED_AT, merged.generalSettingsUpdatedAt).apply()
@@ -587,7 +542,7 @@ object CloudSyncManager {
                 applyAndPersistSettingsHash(
                     meta, KEY_LAYOUT_HASH, KEY_LAYOUT_UPDATED_AT,
                     merged.layoutSettings, merged.layoutSettingsUpdatedAt,
-                    SyncLocalStorageBridge::exportSanitizedLayoutSettings
+                    storageBridge::exportSanitizedLayoutSettings
                 )
             } else if (merged.layoutSettingsUpdatedAt > prevLayoutUpdatedAt) {
                 meta.edit().putLong(KEY_LAYOUT_UPDATED_AT, merged.layoutSettingsUpdatedAt).apply()
@@ -595,7 +550,7 @@ object CloudSyncManager {
         }
 
         persistTombstones(meta, merged.deletedWords, merged.deletedSymbols)
-        SyncLocalStorageBridge.refreshLexiconCaches(database)
+        storageBridge.refreshLexiconCaches(database)
     }
 
     private fun applyAndPersistSettingsHash(
@@ -606,9 +561,9 @@ object CloudSyncManager {
         updatedAt: Long,
         exportAfterApply: (com.padkeyext.data.prefs.PadKeySettings) -> Map<String, Any?>
     ) {
-        SyncLocalStorageBridge.applySanitizedSettingsMap(settingsMap)
+        storageBridge.applySanitizedSettingsMap(settingsMap)
         // Re-export applied settings before hashing so minor-version new defaults won't look like local edits.
-        val postApplied = exportAfterApply(AppPrefs.settings.value)
+        val postApplied = exportAfterApply(appPrefs.settings.value)
         meta.edit()
             .putString(hashKey, sha256Hex(SyncPayloadCodec.toJsonString(postApplied)))
             .putLong(tsKey, updatedAt)
@@ -736,10 +691,10 @@ object CloudSyncManager {
     }
 
     private fun metaPrefs(context: Context): SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_META_NAME, Context.MODE_PRIVATE)
+        customMetaPrefs ?: context.applicationContext.getSharedPreferences(PREFS_META_NAME, Context.MODE_PRIVATE)
 
     private fun rollbackDir(context: Context): File =
-        File(context.applicationContext.filesDir, SyncRollbackStore.ROLLBACK_DIR_NAME)
+        customRollbackDir ?: File(context.applicationContext.filesDir, SyncRollbackStore.ROLLBACK_DIR_NAME)
 
     private fun isWifiValidated(context: Context): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
@@ -874,5 +829,37 @@ object CloudSyncManager {
             "（跳过 ${result.skippedCorruptFiles.size} 个异常文件）"
         } else ""
         return "同步成功（发现 ${result.discoveredDevices} 台设备）：$delta$warn"
+    }
+
+    companion object {
+        const val PREFS_META_NAME = "chisakey_sync_meta"
+        const val AUTO_SYNC_INTERVAL_MS: Long = 6L * 60L * 60L * 1000L // 6 hours
+        const val AUTO_SYNC_FAILURE_BACKOFF_MS: Long = 30L * 60L * 1000L // 30 minutes
+        private const val TABLET_MIN_SW_DP = 600
+
+        private const val KEY_DEVICE_ID = "device_id"
+        private const val KEY_DEVICE_NAME = "device_name"
+        private const val KEY_ENABLED = "enabled"
+        private const val KEY_PRESET = "preset"
+        private const val KEY_BASE_URL = "base_url"
+        private const val KEY_REMOTE_DIR = "remote_dir"
+        private const val KEY_USERNAME = "username"
+        private const val KEY_SCOPE_WORDS = "scope_custom_words"
+        private const val KEY_SCOPE_SYMBOLS = "scope_symbols"
+        private const val KEY_SCOPE_LEARNING = "scope_learning"
+        private const val KEY_SCOPE_GENERAL = "scope_general_settings"
+        private const val KEY_SCOPE_LAYOUT = "scope_layout"
+        private const val KEY_AUTO_SYNC = "auto_sync_enabled"
+        private const val KEY_AUTO_WIFI_ONLY = "auto_sync_wifi_only"
+        private const val KEY_LAST_SYNCED_AT = "last_synced_at_ms"
+        private const val KEY_LAST_RESULT_OK = "last_result_ok"
+        private const val KEY_LAST_RESULT_SUMMARY = "last_result_summary"
+        private const val KEY_KNOWN_DEVICES = "known_devices_json"
+        private const val KEY_DELETED_WORDS = "deleted_words_json"
+        private const val KEY_DELETED_SYMBOLS = "deleted_symbols_json"
+        private const val KEY_GENERAL_HASH = "general_settings_hash"
+        private const val KEY_GENERAL_UPDATED_AT = "general_settings_updated_at"
+        private const val KEY_LAYOUT_HASH = "layout_settings_hash"
+        private const val KEY_LAYOUT_UPDATED_AT = "layout_settings_updated_at"
     }
 }

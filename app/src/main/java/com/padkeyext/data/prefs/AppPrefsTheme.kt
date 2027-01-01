@@ -3,11 +3,11 @@ package com.padkeyext.data.prefs
 interface AppPrefsThemeOps {
     fun setKeyboardThemePreset(
         themeId: String,
-        bgColor: Int = AppPrefsCoreStore.current().kbThemeBgColor,
-        keyColor: Int = AppPrefsCoreStore.current().kbThemeKeyColor,
-        fnColor: Int = AppPrefsCoreStore.current().kbThemeFnColor,
-        accentColor: Int = AppPrefsCoreStore.current().kbThemeAccentColor,
-        textColor: Int = AppPrefsCoreStore.current().kbThemeTextColor
+        bgColor: Int? = null,
+        keyColor: Int? = null,
+        fnColor: Int? = null,
+        accentColor: Int? = null,
+        textColor: Int? = null
     )
     fun setKeyboardKeyCornerDp(cornerDp: Int)
     fun setLauncherIconStyle(style: String)
@@ -27,37 +27,47 @@ interface AppPrefsThemeOps {
     fun deleteCustomThemePreset(id: String)
 }
 
-internal class AppPrefsThemeOpsImpl : AppPrefsThemeOps {
+internal class AppPrefsThemeOpsImpl(
+    private val storeProvider: () -> AppPrefsCoreStore
+) : AppPrefsThemeOps {
 
-    private val store: AppPrefsCoreStore get() = AppPrefsCoreStore
+    private val store: AppPrefsCoreStore get() = storeProvider()
 
     override fun setKeyboardThemePreset(
         themeId: String,
-        bgColor: Int,
-        keyColor: Int,
-        fnColor: Int,
-        accentColor: Int,
-        textColor: Int
-    ) = store.persistAndUpdate(
-        {
-            putString(KEY_KB_THEME_ID, themeId)
-            putInt(KEY_KB_THEME_BG, bgColor)
-            putInt(KEY_KB_THEME_KEY, keyColor)
-            putInt(KEY_KB_THEME_FN, fnColor)
-            putInt(KEY_KB_THEME_ACCENT, accentColor)
-            putInt(KEY_KB_THEME_TEXT, textColor)
-        },
-        {
-            it.copy(
-                kbThemeId = themeId,
-                kbThemeBgColor = bgColor,
-                kbThemeKeyColor = keyColor,
-                kbThemeFnColor = fnColor,
-                kbThemeAccentColor = accentColor,
-                kbThemeTextColor = textColor
-            )
-        }
-    )
+        bgColor: Int?,
+        keyColor: Int?,
+        fnColor: Int?,
+        accentColor: Int?,
+        textColor: Int?
+    ) {
+        val cur = store.current()
+        val effBg = bgColor ?: cur.kbThemeBgColor
+        val effKey = keyColor ?: cur.kbThemeKeyColor
+        val effFn = fnColor ?: cur.kbThemeFnColor
+        val effAccent = accentColor ?: cur.kbThemeAccentColor
+        val effText = textColor ?: cur.kbThemeTextColor
+        store.persistAndUpdate(
+            {
+                putString(KEY_KB_THEME_ID, themeId)
+                putInt(KEY_KB_THEME_BG, effBg)
+                putInt(KEY_KB_THEME_KEY, effKey)
+                putInt(KEY_KB_THEME_FN, effFn)
+                putInt(KEY_KB_THEME_ACCENT, effAccent)
+                putInt(KEY_KB_THEME_TEXT, effText)
+            },
+            {
+                it.copy(
+                    kbThemeId = themeId,
+                    kbThemeBgColor = effBg,
+                    kbThemeKeyColor = effKey,
+                    kbThemeFnColor = effFn,
+                    kbThemeAccentColor = effAccent,
+                    kbThemeTextColor = effText
+                )
+            }
+        )
+    }
 
     override fun setKeyboardKeyCornerDp(cornerDp: Int) {
         val clamped = cornerDp.coerceIn(4, 14)

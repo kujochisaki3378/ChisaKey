@@ -32,20 +32,9 @@ data class CustomVSearchHit(
  * 2) Custom / overridden Kaomoji entries (persisted in filesDir, merged into SymbolAssetsIndex)
  * 3) Custom / overridden direct math/physics symbols (persisted in filesDir, merged into SymbolRepository)
  */
-object CustomLexiconStore {
-
-    private const val FILE_CUSTOM_KAOMOJI = "custom_kaomoji.tsv"
-    private const val FILE_HIDDEN_KAOMOJI = "hidden_kaomoji.txt"
-    private const val FILE_CUSTOM_EMOJI = "custom_emoji.tsv"
-    private const val FILE_HIDDEN_EMOJI = "hidden_emoji.txt"
-    private const val FILE_CUSTOM_SYMBOLS = "custom_symbols.tsv"
-    private const val FILE_HIDDEN_SYMBOLS = "hidden_symbols.txt"
-    private const val FILE_CUSTOM_V_GROUPS = "custom_v_groups.tsv"
-
-    const val WORDS_TXT_TEMPLATE = "# 每行一条：编码<Tab>词条（兼容 Rime / 搜狗纯文本）\nck\tChisaKey\nyx\tname@example.com\ndz\t上海市徐汇区xx路xx号"
-    const val KAOMOJI_TXT_TEMPLATE = "# 触发词(逗号分隔)<Tab>颜文字<Tab>备注(可选)\nyygq,yyr\t(\u3000^ω^)\t阴阳人\ncl,ciallo\t(<ゝω・) ☆\tCiallo\nhh,haha\t(ﾟ∀。)\t哈哈"
-    const val EMOJI_TXT_TEMPLATE = "# 触发词(逗号分隔)<Tab>Emoji<Tab>名称(可选)\nliuhan,ganga\t😅\t流汗黄豆\nchigua,cg\t🍉\t吃瓜\nshandian,sd\t⚡\t闪电"
-    const val SYMBOLS_TXT_TEMPLATE = "# 编码(逗号分隔)<Tab>符号<Tab>名称(可选)\nohm,oumu\tΩ\t欧姆\nangstrom,ai\tÅ\t埃\ndelta,sj\tΔ\t增量"
+class CustomLexiconStore(
+    initialFilesDir: File? = null
+) {
 
     @Volatile
     private var appFilesDir: File? = null
@@ -71,11 +60,21 @@ object CustomLexiconStore {
     private val _customVGroups = MutableStateFlow<List<CustomVGroupRecord>>(emptyList())
     val customVGroups: StateFlow<List<CustomVGroupRecord>> = _customVGroups.asStateFlow()
 
+    init {
+        if (initialFilesDir != null) {
+            init(initialFilesDir)
+        }
+    }
+
     fun init(context: Context) {
-        val dir = context.applicationContext.filesDir
+        init(context.applicationContext.filesDir)
+    }
+
+    fun init(dir: File) {
         if (appFilesDir == dir) return
         synchronized(this) {
             if (appFilesDir == dir) return
+            dir.mkdirs()
             appFilesDir = dir
             reloadFromDisk()
         }
@@ -1263,7 +1262,7 @@ object CustomLexiconStore {
         }
     }
 
-    internal fun clearInMemoryForTest() {
+    fun clearInMemory() {
         appFilesDir = null
         _customKaomojis.value = emptyList()
         _hiddenKaomojis.value = emptySet()
@@ -1298,4 +1297,22 @@ object CustomLexiconStore {
 
     private fun jsonUnesc(s: String): String =
         unescape(s.replace("\\\"", "\""))
+
+    companion object {
+        private const val FILE_CUSTOM_KAOMOJI = "custom_kaomoji.tsv"
+        private const val FILE_HIDDEN_KAOMOJI = "hidden_kaomoji.txt"
+        private const val FILE_CUSTOM_EMOJI = "custom_emoji.tsv"
+        private const val FILE_HIDDEN_EMOJI = "hidden_emoji.txt"
+        private const val FILE_CUSTOM_SYMBOLS = "custom_symbols.tsv"
+        private const val FILE_HIDDEN_SYMBOLS = "hidden_symbols.txt"
+        private const val FILE_CUSTOM_V_GROUPS = "custom_v_groups.tsv"
+
+        const val WORDS_TXT_TEMPLATE = "# 每行一条：编码<Tab>词条（兼容 Rime / 搜狗纯文本）\nck\tChisaKey\nyx\tname@example.com\ndz\t上海市徐汇区xx路xx号"
+        const val KAOMOJI_TXT_TEMPLATE = "# 触发词(逗号分隔)<Tab>颜文字<Tab>备注(可选)\nyygq,yyr\t(\u3000^ω^)\t阴阳人\ncl,ciallo\t(<ゝω・) ☆\tCiallo\nhh,haha\t(ﾟ∀。)\t哈哈"
+        const val EMOJI_TXT_TEMPLATE = "# 触发词(逗号分隔)<Tab>Emoji<Tab>名称(可选)\nliuhan,ganga\t😅\t流汗黄豆\nchigua,cg\t🍉\t吃瓜\nshandian,sd\t⚡\t闪电"
+        const val SYMBOLS_TXT_TEMPLATE = "# 编码(逗号分隔)<Tab>符号<Tab>名称(可选)\nohm,oumu\tΩ\t欧姆\nangstrom,ai\tÅ\t埃\ndelta,sj\tΔ\t增量"
+
+        fun normalizeVPrefix(raw: String): String =
+            raw.trim().lowercase().removePrefix("v").filter { it in 'a'..'z' || it in '0'..'9' }.take(8)
+    }
 }

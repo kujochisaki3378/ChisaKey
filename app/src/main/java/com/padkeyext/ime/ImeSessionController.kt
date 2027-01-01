@@ -20,8 +20,10 @@ import kotlinx.coroutines.flow.update
  */
 internal class ImeSessionController(
     private val uiState: MutableStateFlow<ImeUiState>,
-    private val host: ImeHostBridge
+    private val host: ImeHostBridge,
+    private val containerProvider: () -> com.padkeyext.AppContainer = { com.padkeyext.AppContainer.current }
 ) {
+    private val c: com.padkeyext.AppContainer get() = containerProvider()
     internal var preEditBuffer = PreEditBuffer()
     internal var pendingPhraseCode = ""
     internal var pendingPhraseWord = ""
@@ -179,21 +181,21 @@ internal class ImeSessionController(
 
         when (lang) {
             InputLanguage.CHINESE -> {
-                if (raw.length >= 2 && raw.startsWith("u") && RadicalDictIndex.loadedCount.value == 0) {
+                if (raw.length >= 2 && raw.startsWith("u") && c.radicalDictIndex.loadedCount.value == 0) {
                     host.ensureRadicalDictLoadedAsync(refreshComposing = true, refreshSymbols = false)
                 } else if (settings.enableMixedCnEnInput && raw.length >= 2 &&
-                    (!EnglishDictIndex.isLoaded() || !EnglishBigramIndex.isLoaded())
+                    (!c.englishDictIndex.isLoaded() || !c.englishBigramIndex.isLoaded())
                 ) {
                     host.ensureEnglishDictLoadedAsync()
                 }
             }
             InputLanguage.JAPANESE -> {
-                if (JapaneseDictIndex.loadedCount.value == 0) {
+                if (c.japaneseDictIndex.loadedCount.value == 0) {
                     host.ensureJapaneseDictLoadedAsync(raw, safeCursor)
                 }
             }
             InputLanguage.ENGLISH -> {
-                if (!EnglishDictIndex.isLoaded() || !EnglishBigramIndex.isLoaded()) {
+                if (!c.englishDictIndex.isLoaded() || !c.englishBigramIndex.isLoaded()) {
                     host.ensureEnglishDictLoadedAsync()
                 }
             }
@@ -452,7 +454,7 @@ internal class ImeSessionController(
             before.endsWith(lastCommittedWord)
 
         if (isDeletingRecentCommit) {
-            PinyinEngine.recordBackspaceDemotion(
+            c.pinyinEngine.recordBackspaceDemotion(
                 lastCommittedPinyinCode,
                 lastCommittedCanonicalWord.ifEmpty { lastCommittedWord },
                 now
@@ -520,7 +522,7 @@ internal class ImeSessionController(
             return sendSoftDel
         }
         val ctxBeforeDeleted = before.subSequence(0, before.length - 1)
-        val corrections = PinyinEngine.queryPostDeleteCorrections(
+        val corrections = c.pinyinEngine.queryPostDeleteCorrections(
             deletedChar = deletedChar,
             textBeforeCursor = ctxBeforeDeleted,
             limit = 18,
@@ -588,17 +590,17 @@ internal class ImeSessionController(
         val prevCtxWord = if (state.inputLanguage == InputLanguage.CHINESE && !state.isNoLearningField) {
             val rawCtx = preEditBuffer.buildCanonicalQueryContext(readCommittedComposingContextBeforeCursor(12))
             val normCtx = if (settingsNow.enableTraditionalChinese) {
-                ChineseScriptConverter.toSimplifiedForContext(rawCtx)
+                c.chineseScriptConverter.toSimplifiedForContext(rawCtx)
             } else {
                 rawCtx
             }
-            PinyinBigramIndex.extractContextWord(normCtx)
+            c.pinyinBigramIndex.extractContextWord(normCtx)
         } else ""
         val enTextBeforeCursor = if (state.inputLanguage == InputLanguage.ENGLISH && !state.isPasswordField) {
             readCommittedTextBeforeCursor(32)
         } else null
         val prevEnglishWord = if (enTextBeforeCursor != null && !state.isNoLearningField) {
-            EnglishEngine.extractLastEnglishWord(enTextBeforeCursor)
+            c.englishEngine.extractLastEnglishWord(enTextBeforeCursor)
         } else ""
 
         if (raw.isEmpty()) {
@@ -734,14 +736,14 @@ internal class ImeSessionController(
             host.recordSymbolUsage(commitValue)
         } else if (canLearn && state.inputLanguage == InputLanguage.CHINESE && !PinyinEngine.isUrlOrEmailRaw(consumedCode)) {
             if (canonicalCode.isNotEmpty()) {
-                PinyinEngine.clearBackspaceDemotion(canonicalCode, canonicalWord)
+                c.pinyinEngine.clearBackspaceDemotion(canonicalCode, canonicalWord)
                 host.recordChineseWordCommit(canonicalCode, canonicalWord)
             }
             if (prevCtxWord.isNotEmpty()) {
                 host.recordChineseBigramCommit(prevCtxWord, canonicalWord)
             }
         } else if (canLearn && state.inputLanguage == InputLanguage.ENGLISH && !state.explicitVMode &&
-            '@' !in commitValue && EnglishEngine.isAsciiEnglishWord(commitValue)
+            '@' !in commitValue && c.englishEngine.isAsciiEnglishWord(commitValue)
         ) {
             host.recordEnglishWordCommit(commitValue, prevEnglishWord)
         }

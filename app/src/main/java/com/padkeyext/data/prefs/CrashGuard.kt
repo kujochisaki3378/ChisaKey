@@ -257,10 +257,11 @@ object CrashGuard {
 
         val isVivo = DeviceRomCompat.isVivoOriginOs
         val compatEff = s.softHapticCompatChannel || isVivo
+        val c = com.padkeyext.AppContainer.current
         val dictsSummary = runCatching {
-            "pinyin=${com.padkeyext.data.pinyin.PinyinDictIndex.loadedCount.value}, " +
-                "radical=${com.padkeyext.data.symbol.RadicalDictIndex.loadedCount.value}, " +
-                "jp=${com.padkeyext.data.japanese.JapaneseDictIndex.loadedCount.value}, " +
+            "pinyin=${c.pinyinDictIndex.loadedCount.value}, " +
+                "radical=${c.radicalDictIndex.loadedCount.value}, " +
+                "jp=${c.japaneseDictIndex.loadedCount.value}, " +
                 "extPacks=${s.enabledExtDictPacks.size}"
         }.getOrDefault("err")
 
@@ -280,7 +281,7 @@ object CrashGuard {
             appendLine("InputSettings: layout=${land.chineseKeyLayout.id}/${port.chineseKeyLayout.id}, shuangpin=${s.shuangpinScheme.id}, fuzzy=${s.fuzzyRetroflex}/${s.fuzzyNasal}/${s.fuzzyInitialNLFR}, pred(s/h)=${s.effectiveNextWordPrediction(true)}/${s.effectiveNextWordPrediction(false)}, del(s/h)=${s.effectivePostDeleteMode(true).name}/${s.effectivePostDeleteMode(false).name}")
             appendLine("SoftKbSettings: theme=${s.kbThemeId}, haptic=${s.enableSoftHapticFeedback}/${s.softHapticStrength.name}/compat=${s.softHapticCompatChannel}(eff=$compatEff), cursorGlide=${s.cursorGlideMode.name}(${s.cursorGlideTriggerDp}dp), landChin=${land.bottomChinEnabled}(${land.bottomChinHeightDp}dp,pad=${land.bottomChinHorizontalPaddingDp}dp), portChin=${port.bottomChinEnabled}(${port.bottomChinHeightDp}dp,pad=${port.bottomChinHorizontalPaddingDp}dp), landSplit=${land.splitEnabled}(${land.splitHalfPercent}%), portSplit=${port.splitEnabled}(${port.splitHalfPercent}%)")
             appendLine("HwSettings: policy=${s.hwSoftKeyboardPolicy.name}, ignoreHw=${s.forceSoftKeyboardIgnoreHw}, barScale=${s.hwCandidateBarScalePercent}%")
-            appendLine("CloudPinyin: enabled=${s.enableCloudPinyin}, provider=${s.cloudPinyinProvider.id}, ${com.padkeyext.data.pinyin.CloudPinyinClient.diagnosticSummary()}")
+            appendLine("CloudPinyin: enabled=${s.enableCloudPinyin}, provider=${s.cloudPinyinProvider.id}, ${c.cloudPinyinClient.diagnosticSummary()}")
             appendLine("Dicts: $dictsSummary")
             appendLine("AlphaInputDevices: ${devicesSummary.ifEmpty { "none" }}")
             if (lastCrash != null) {

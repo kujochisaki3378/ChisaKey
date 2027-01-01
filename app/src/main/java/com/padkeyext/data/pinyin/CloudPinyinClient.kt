@@ -1,6 +1,8 @@
 package com.padkeyext.data.pinyin
 
 import android.util.Log
+import com.padkeyext.core.Clock
+import com.padkeyext.data.net.HttpTransport
 import com.padkeyext.data.net.NetworkClient
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.CloudPinyinProvider
@@ -49,18 +51,11 @@ data class CloudPinyinStatus(
  * throttled state-transition logging / candidate-bar hints so repeated failures are visible
  * in Settings and diagnostic reports without spamming on every keystroke.
  */
-object CloudPinyinClient {
-
-    private const val TAG = "PadKeyExtCloud"
-    private const val MAX_RESPONSE_BYTES = 64 * 1024
-    private const val CACHE_CAPACITY = 256
-    private const val BAIDU_ENDPOINT_BASE = "https://olimenew.baidu.com/py"
-    private const val GOOGLE_ENDPOINT_BASE = "https://www.google.cn/inputtools/request"
-    const val SOURCE_BAIDU = "baidu"
-    const val SOURCE_GOOGLE = "google.cn"
-    const val FAILURE_NOTICE_THRESHOLD = 3
-    private const val CANDIDATE_HINT_COOLDOWN_MS = 120_000L
-    private const val LOG_REPEAT_COOLDOWN_MS = 60_000L
+class CloudPinyinClient(
+    private val httpTransport: HttpTransport = NetworkClient.defaultTransport,
+    private val clock: Clock = Clock.SYSTEM,
+    private val providerSupplier: () -> CloudPinyinProvider = { AppPrefs.settings.value.cloudPinyinProvider }
+) {
 
     private class SimpleLruCache<K, V>(private val maxSize: Int) {
         private val map = object : LinkedHashMap<K, V>(32, 0.75f, true) {
@@ -104,17 +99,11 @@ object CloudPinyinClient {
     private var lastFailureLogAtMs: Long = 0L
     private var loggedOutageActive: Boolean = false
 
-    @Volatile
-    internal var transportForTest: ((String) -> FetchOutcome)? = null
-
-    @Volatile
-    internal var clockForTest: (() -> Long)? = null
-
-    private fun nowMs(): Long = clockForTest?.invoke() ?: System.currentTimeMillis()
+    private fun nowMs(): Long = clock.nowMs()
 
     suspend fun fetchCandidates(
         pinyin: String,
-        provider: CloudPinyinProvider = AppPrefs.settings.value.cloudPinyinProvider
+        provider: CloudPinyinProvider = providerSupplier()
     ): List<String> {
         val clean = pinyin.trim().lowercase()
         if (clean.length < 4) return emptyList()
@@ -131,7 +120,7 @@ object CloudPinyinClient {
      * Explicit connectivity check using a fixed privacy-safe probe (`nihao`) for the Settings UI.
      */
     suspend fun probeConnectivity(
-        provider: CloudPinyinProvider = AppPrefs.settings.value.cloudPinyinProvider
+        provider: CloudPinyinProvider = providerSupplier()
     ): CloudPinyinStatus {
         fetchChineseInternal("nihao", provider, bypassCache = true)
         return _status.value
@@ -272,7 +261,7 @@ object CloudPinyinClient {
     private fun requestBaidu(clean: String): SourceAttempt {
         val encoded = URLEncoder.encode(clean, "UTF-8")
         val requestUrl = "$BAIDU_ENDPOINT_BASE?input=$encoded&inputtype=py&resultcoding=utf-8"
-        return when (val outcome = transportForTest?.invoke(requestUrl) ?: executeHttpGet(requestUrl, SOURCE_BAIDU)) {
+        return when (val outcome = executeHttpGet(requestUrl, SOURCE_BAIDU)) {
             is FetchOutcome.Failure -> SourceAttempt.Failure(outcome.reason, SOURCE_BAIDU)
             is FetchOutcome.Success -> {
                 val parsed = parseBaiduCloudResponse(outcome.body)
@@ -288,7 +277,7 @@ object CloudPinyinClient {
     private fun requestGoogle(clean: String, itc: String): SourceAttempt {
         val encoded = URLEncoder.encode(clean, "UTF-8")
         val requestUrl = "$GOOGLE_ENDPOINT_BASE?text=$encoded&itc=$itc&num=5"
-        return when (val outcome = transportForTest?.invoke(requestUrl) ?: executeHttpGet(requestUrl, SOURCE_GOOGLE)) {
+        return when (val outcome = executeHttpGet(requestUrl, SOURCE_GOOGLE)) {
             is FetchOutcome.Failure -> SourceAttempt.Failure(outcome.reason, SOURCE_GOOGLE)
             is FetchOutcome.Success -> {
                 val parsed = parseGoogleInputToolsResponse(outcome.body)
@@ -303,7 +292,7 @@ object CloudPinyinClient {
 
     private fun executeHttpGet(requestUrl: String, source: String): FetchOutcome {
         return try {
-            val resp = NetworkClient.get(
+            val resp = httpTransport.get(
                 url = requestUrl,
                 headers = mapOf("User-Agent" to "Mozilla/5.0"),
                 maxBytes = MAX_RESPONSE_BYTES,
@@ -383,81 +372,94 @@ object CloudPinyinClient {
         }
     }
 
-    internal fun classifyError(e: Throwable, source: String = "云拼音服务"): String = when (e) {
-        is SocketTimeoutException -> "请求超时"
-        is UnknownHostException -> "域名无法解析（可能断网或受限）"
-        is ConnectException, is NoRouteToHostException -> "无法连接 $source"
-        is SSLException -> "TLS 握手失败"
-        is IOException -> "网络读取失败"
-        else -> "请求异常"
-    }
+    companion object {
+        private const val TAG = "PadKeyExtCloud"
+        private const val MAX_RESPONSE_BYTES = 64 * 1024
+        private const val CACHE_CAPACITY = 256
+        private const val BAIDU_ENDPOINT_BASE = "https://olimenew.baidu.com/py"
+        private const val GOOGLE_ENDPOINT_BASE = "https://www.google.cn/inputtools/request"
+        const val SOURCE_BAIDU = "baidu"
+        const val SOURCE_GOOGLE = "google.cn"
+        const val FAILURE_NOTICE_THRESHOLD = 3
+        private const val CANDIDATE_HINT_COOLDOWN_MS = 120_000L
+        private const val LOG_REPEAT_COOLDOWN_MS = 60_000L
 
-    /**
-     * Pure Kotlin parser for Baidu Cloud Input (`olimenew.baidu.com/py`) JSON object response:
-     * `{"status":"T","errno":"0","errmsg":"","result":[[["滨寿司",9,{"pinyin":"bin'shou'si","type":"IMEDICT"}]]]}`
-     *
-     * Returns `null` if the payload is malformed, `status != "T"`, or `errno != "0"`.
-     */
-    internal fun parseBaiduCloudResponse(body: String): List<String>? {
-        if (body.isBlank()) return null
-        val root = SimpleJson.parseObject(body) ?: return null
-        val status = root["status"] as? String ?: return null
-        if (status != "T") return null
-        val errnoOk = when (val errno = root["errno"]) {
-            is String -> errno == "0"
-            is Number -> errno.toInt() == 0
-            else -> false
+        internal fun classifyError(e: Throwable, source: String = "云拼音服务"): String = when (e) {
+            is SocketTimeoutException -> "请求超时"
+            is UnknownHostException -> "域名无法解析（可能断网或受限）"
+            is ConnectException, is NoRouteToHostException -> "无法连接 $source"
+            is SSLException -> "TLS 握手失败"
+            is IOException -> "网络读取失败"
+            else -> "请求异常"
         }
-        if (!errnoOk) return null
 
-        val result = root["result"] as? List<*> ?: return null
-        if (result.isEmpty()) return emptyList()
-        val firstGroup = result[0] as? List<*> ?: return null
-
-        val out = ArrayList<String>(5)
-        val seen = HashSet<String>(8)
-        for (entry in firstGroup) {
-            val tuple = entry as? List<*> ?: continue
-            val rawText = tuple.firstOrNull() as? String ?: continue
-            val word = sanitizeCloudCandidate(rawText) ?: continue
-            if (seen.add(word)) {
-                out.add(word)
-                if (out.size >= 5) break
+        /**
+         * Pure Kotlin parser for Baidu Cloud Input (`olimenew.baidu.com/py`) JSON object response:
+         * `{"status":"T","errno":"0","errmsg":"","result":[[["滨寿司",9,{"pinyin":"bin'shou'si","type":"IMEDICT"}]]]}`
+         *
+         * Returns `null` if the payload is malformed, `status != "T"`, or `errno != "0"`.
+         */
+        internal fun parseBaiduCloudResponse(body: String): List<String>? {
+            if (body.isBlank()) return null
+            val root = SimpleJson.parseObject(body) ?: return null
+            val status = root["status"] as? String ?: return null
+            if (status != "T") return null
+            val errnoOk = when (val errno = root["errno"]) {
+                is String -> errno == "0"
+                is Number -> errno.toInt() == 0
+                else -> false
             }
+            if (!errnoOk) return null
+
+            val result = root["result"] as? List<*> ?: return null
+            if (result.isEmpty()) return emptyList()
+            val firstGroup = result[0] as? List<*> ?: return null
+
+            val out = ArrayList<String>(5)
+            val seen = HashSet<String>(8)
+            for (entry in firstGroup) {
+                val tuple = entry as? List<*> ?: continue
+                val rawText = tuple.firstOrNull() as? String ?: continue
+                val word = sanitizeCloudCandidate(rawText) ?: continue
+                if (seen.add(word)) {
+                    out.add(word)
+                    if (out.size >= 5) break
+                }
+            }
+            return out
         }
-        return out
-    }
 
-    private fun sanitizeCloudCandidate(raw: String): String? {
-        if (raw.any { it.isISOControl() && it != '\t' && it != '\n' && it != '\r' }) return null
-        val trimmed = raw.trim { it.isWhitespace() }
-        if (trimmed.isEmpty()) return null
-        if (trimmed.any { it.isISOControl() }) return null
-        return trimmed
-    }
-
-    /**
-     * Pure Kotlin parser for Google Input Tools JSON array response powered by [SimpleJson]:
-     * `["SUCCESS",[["nihao",["你好","拟好",...]]]]`
-     *
-     * Returns `null` if the payload is malformed or status != `"SUCCESS"`.
-     */
-    internal fun parseGoogleInputToolsResponse(body: String): List<String>? {
-        if (body.isBlank()) return null
-        val root = SimpleJson.parseArray(body) ?: return null
-        if (root.size < 2 || root[0] != "SUCCESS") return null
-        val entries = root[1] as? List<*> ?: return null
-        if (entries.isEmpty()) return emptyList()
-        val firstEntry = entries[0] as? List<*> ?: return null
-        if (firstEntry.size < 2 || firstEntry[0] !is String) return null
-        val rawCandidates = firstEntry[1] as? List<*> ?: return null
-
-        val out = ArrayList<String>(rawCandidates.size)
-        for (item in rawCandidates) {
-            val rawText = item as? String ?: return null
-            val word = rawText.trim()
-            if (word.isNotEmpty()) out.add(word)
+        private fun sanitizeCloudCandidate(raw: String): String? {
+            if (raw.any { it.isISOControl() && it != '\t' && it != '\n' && it != '\r' }) return null
+            val trimmed = raw.trim { it.isWhitespace() }
+            if (trimmed.isEmpty()) return null
+            if (trimmed.any { it.isISOControl() }) return null
+            return trimmed
         }
-        return out
+
+        /**
+         * Pure Kotlin parser for Google Input Tools JSON array response powered by [SimpleJson]:
+         * `["SUCCESS",[["nihao",["你好","拟好",...]]]]`
+         *
+         * Returns `null` if the payload is malformed or status != `"SUCCESS"`.
+         */
+        internal fun parseGoogleInputToolsResponse(body: String): List<String>? {
+            if (body.isBlank()) return null
+            val root = SimpleJson.parseArray(body) ?: return null
+            if (root.size < 2 || root[0] != "SUCCESS") return null
+            val entries = root[1] as? List<*> ?: return null
+            if (entries.isEmpty()) return emptyList()
+            val firstEntry = entries[0] as? List<*> ?: return null
+            if (firstEntry.size < 2 || firstEntry[0] !is String) return null
+            val rawCandidates = firstEntry[1] as? List<*> ?: return null
+
+            val out = ArrayList<String>(rawCandidates.size)
+            for (item in rawCandidates) {
+                val rawText = item as? String ?: return null
+                val word = rawText.trim()
+                if (word.isNotEmpty()) out.add(word)
+            }
+            return out
+        }
     }
 }

@@ -57,13 +57,13 @@ object ChisaBackupManager {
     fun buildBackupJson(
         settings: PadKeySettings = AppPrefs.settings.value,
         customWords: List<CustomWordRecord>,
-        customKaomojis: List<CustomSymbolRecord> = CustomLexiconStore.customKaomojis.value,
-        hiddenKaomojis: Set<String> = CustomLexiconStore.hiddenKaomojis.value,
-        customSymbols: List<CustomSymbolRecord> = CustomLexiconStore.customSymbols.value,
-        hiddenSymbols: Set<String> = CustomLexiconStore.hiddenSymbols.value,
+        customKaomojis: List<CustomSymbolRecord> = com.padkeyext.AppContainer.current.customLexiconStore.customKaomojis.value,
+        hiddenKaomojis: Set<String> = com.padkeyext.AppContainer.current.customLexiconStore.hiddenKaomojis.value,
+        customSymbols: List<CustomSymbolRecord> = com.padkeyext.AppContainer.current.customLexiconStore.customSymbols.value,
+        hiddenSymbols: Set<String> = com.padkeyext.AppContainer.current.customLexiconStore.hiddenSymbols.value,
         selection: BackupExportSelection = BackupExportSelection(),
-        customEmojis: List<CustomSymbolRecord> = CustomLexiconStore.customEmojis.value,
-        hiddenEmojis: Set<String> = CustomLexiconStore.hiddenEmojis.value,
+        customEmojis: List<CustomSymbolRecord> = com.padkeyext.AppContainer.current.customLexiconStore.customEmojis.value,
+        hiddenEmojis: Set<String> = com.padkeyext.AppContainer.current.customLexiconStore.hiddenEmojis.value,
         learningProfile: LearningProfilePayload? = null
     ): String {
         val root = JSONObject().apply {
@@ -91,7 +91,7 @@ object ChisaBackupManager {
                 put("hiddenEmojis", JSONArray(hiddenEmojis.toList()))
                 put("customSymbols", symbolListToJson(customSymbols))
                 put("hiddenSymbols", JSONArray(hiddenSymbols.toList()))
-                put("customVGroups", vGroupsToJson(CustomLexiconStore.customVGroups.value))
+                put("customVGroups", vGroupsToJson(com.padkeyext.AppContainer.current.customLexiconStore.customVGroups.value))
             }
             if (selection.includeLearningHabits && learningProfile != null) {
                 put("learningProfile", JSONObject(buildLearningProfileJson(learningProfile)))

@@ -123,7 +123,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppPrefs.init(applicationContext)
-        CustomLexiconStore.init(applicationContext)
+        com.padkeyext.AppContainer.current.customLexiconStore.init(applicationContext)
         val initialPage = intent?.getStringExtra(EXTRA_START_PAGE)
         setContent {
             PadKeyExtTheme {
@@ -151,11 +151,12 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
     val config = LocalConfiguration.current
     val useSidebar = config.screenWidthDp >= 840
 
+    val container = remember { com.padkeyext.AppContainer.current }
     val database = remember { AppDatabase.getInstance(context) }
     val settings by AppPrefs.settings.collectAsState()
     val imeRunning by PadKeyImeService.isImeRunning.collectAsState()
-    val pinyinDictCount by PinyinDictIndex.loadedCount.collectAsState()
-    val extDictCount by ExtensionDictManager.totalActiveWords.collectAsState()
+    val pinyinDictCount by container.pinyinDictIndex.loadedCount.collectAsState()
+    val extDictCount by container.extensionDictManager.totalActiveWords.collectAsState()
     val shellScope = rememberCoroutineScope()
 
     val currentVersionName = remember(context) {
@@ -182,7 +183,7 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
         checkingUpdate = true
         updateStatusHint = "正在通过国内加速节点检查更新..."
         shellScope.launch {
-            val res = AppUpdateChecker.checkLatestRelease(currentVersionName)
+            val res = container.appUpdateChecker.checkLatestRelease(currentVersionName)
             checkingUpdate = false
             res.fold(
                 onSuccess = { info ->
@@ -217,19 +218,19 @@ private fun PadKeySettingsShell(initialPageId: String? = null) {
     // Never eagerly load 280K Japanese / 196K English JVM objects in Settings Activity to avoid phone OOM/jank!
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
-            com.padkeyext.data.prefs.GithubMirrorRouter.init(context)
-            com.padkeyext.data.sync.CloudSyncManager.init(context)
-            com.padkeyext.data.sync.CloudSyncManager.triggerAutoSyncIfDue(context, database)
-            PinyinDictIndex.ensureLoaded(context)
-            ExtensionDictManager.init(context)
-            com.padkeyext.data.pinyin.ExternalGramManager.init(context)
+            container.mirrorRouter.init(context)
+            container.cloudSyncManager.init(context)
+            container.cloudSyncManager.triggerAutoSyncIfDue(context, database)
+            container.pinyinDictIndex.ensureLoaded(context)
+            container.extensionDictManager.init(context)
+            container.externalGramManager.init(context)
         }
     }
     LaunchedEffect(currentNav) {
         if (currentNav == SettingsNav.SYMBOLS || currentNav == SettingsNav.LEXICON) {
             withContext(Dispatchers.IO) {
-                SymbolAssetsIndex.ensureLoaded(context)
-                com.padkeyext.data.symbol.SymbolPackManager.init(context)
+                container.symbolAssetsIndex.ensureLoaded(context)
+                container.symbolPackManager.init(context)
             }
         }
     }

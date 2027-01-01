@@ -275,7 +275,7 @@ internal fun FullWidthAbcRows(
                                         cachedNextWeights = DynamicKeyHitModel.predictNextLetterWeights(
                                             composingRaw = curRaw,
                                             language = curLang,
-                                            userLearnedPinyins = PinyinEngine.learnedPinyinCodes()
+                                            userLearnedPinyins = com.padkeyext.AppContainer.current.pinyinEngine.learnedPinyinCodes()
                                         )
                                         cachedWeightsRaw = curRaw
                                         cachedWeightsLang = curLang

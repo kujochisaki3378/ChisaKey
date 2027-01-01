@@ -94,7 +94,7 @@ internal fun EqualWidthSplitAbcKeyboard(
 
     val guardedTap: (Char, TouchPosture, Float, Float, Int, Int) -> Unit = remember {
         { ch, posture, tx, ty, w, h ->
-            val resolved = SoftTouchSpatialGuard.resolveLetterTap(
+            val resolved = com.padkeyext.AppContainer.current.softTouchSpatialGuard.resolveLetterTap(
                 tappedChar = ch,
                 tapX = tx,
                 tapY = ty,

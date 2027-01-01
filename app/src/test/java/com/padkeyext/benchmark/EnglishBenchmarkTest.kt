@@ -1,5 +1,6 @@
 package com.padkeyext.benchmark
 
+import com.padkeyext.AppContainer
 import com.padkeyext.data.english.EnglishDictIndex
 import com.padkeyext.data.english.EnglishEngine
 import org.junit.Assert.assertTrue
@@ -17,14 +18,17 @@ import java.util.Locale
 class EnglishBenchmarkTest {
 
     companion object {
+        private val container = AppContainer.createIsolated()
+
         @JvmStatic
         @BeforeClass
         fun loadEnglishDict() {
+            AppContainer.install(container)
             val dictFile = listOf(
                 File("src/main/assets/english_dict.bin"),
                 File("app/src/main/assets/english_dict.bin")
             ).first { it.exists() }
-            dictFile.inputStream().use { EnglishDictIndex.loadFromStreamForTest(it) }
+            dictFile.inputStream().use { container.englishDictIndex.loadFromStream(it) }
         }
 
         private fun resolveBenchmarkFile(relPath: String): File {
@@ -102,7 +106,7 @@ class EnglishBenchmarkTest {
 
         for ((typo, expected) in pairs) {
             val t0 = System.nanoTime()
-            val res = EnglishEngine.queryAll(typo, enableAutoCorrect = true)
+            val res = container.englishEngine.queryAll(typo, enableAutoCorrect = true)
             lat.add((System.nanoTime() - t0) / 1_000_000.0)
 
             // For spell correction evaluation, inspect correction candidates (excluding raw echo if raw != expected)
@@ -117,7 +121,7 @@ class EnglishBenchmarkTest {
                 anyHit++
                 mrr += 1.0 / (effRank + 1.0)
             } else {
-                val inDict = EnglishDictIndex.frequencyOf(expected)
+                val inDict = container.englishDictIndex.frequencyOf(expected)
                 misses.add("$typo -> expected=$expected (dictFreq=$inDict) got=${allTexts.take(4)}")
             }
         }
@@ -149,8 +153,8 @@ class EnglishBenchmarkTest {
             for (c in cases) {
                 val t0 = System.nanoTime()
                 val cands = when (cat) {
-                    "next_word" -> EnglishEngine.queryNextWordPredictions(c.input).map { it.text }
-                    else -> EnglishEngine.queryAll(c.input, enableAutoCorrect = true).candidates.map { it.text }
+                    "next_word" -> container.englishEngine.queryNextWordPredictions(c.input).map { it.text }
+                    else -> container.englishEngine.queryAll(c.input, enableAutoCorrect = true).candidates.map { it.text }
                 }
                 lat.add((System.nanoTime() - t0) / 1_000_000.0)
 

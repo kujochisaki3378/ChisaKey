@@ -2,6 +2,10 @@ package com.padkeyext.data.pinyin
 
 import android.content.Context
 import android.util.Log
+import com.padkeyext.core.AssetBinaryBufferSource
+import com.padkeyext.core.BinaryBufferSource
+import com.padkeyext.core.Clock
+import com.padkeyext.core.FileBinaryBufferSource
 import com.padkeyext.data.db.AppDatabase
 import com.padkeyext.data.db.UserBigramEntity
 import kotlinx.coroutines.CoroutineScope
@@ -9,11 +13,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileInputStream
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.channels.FileChannel
 
 /**
  * Zero-GC memory-mapped offline Chinese Bigram Language Model (`pinyin_bigram.bin`, magic "CKBG").
@@ -25,24 +27,9 @@ import java.nio.channels.FileChannel
  * - O(log W + K) Next-word prediction `predictNextWords(prevContext, limit)` for post-commit
  *   predictive candidate bar suggestions
  */
-object PinyinBigramIndex {
-
-    private const val TAG = "PadKeyExtBigram"
-    private const val ASSET_NAME = "pinyin_bigram.bin"
-    private const val MAGIC_CKBG = 0x47424B43 // "CKBG" LE
-    private const val MAX_BIGRAM_BONUS = 3.10
-    private const val USER_BIGRAM_BONUS = 1.95
-    private const val MAX_USER_BIGRAM_KEYS = 256
-
-    /**
-     * High-frequency function/particle chars with no lexical payload of their own. When the trailing
-     * context resolves to a lone function char (e.g. "...方案" + "的"), the word before it becomes a
-     * weaker secondary Bigram anchor so predictions like "的 -> 实现" / "的 -> 问题" still get context.
-     */
-    private val FUNCTION_CONTEXT_CHARS = setOf(
-        '的', '了', '是', '在', '和', '与', '地', '得', '着', '过', '很', '也', '都', '就', '还',
-        '吗', '呢', '呀', '啊', '把', '被', '给', '让', '对', '向', '从', '到', '为', '于', '以', '之'
-    )
+class PinyinBigramIndex(
+    private val clock: Clock = Clock.SYSTEM
+) {
 
     private class MappedBigram(
         val buf: ByteBuffer,
@@ -162,9 +149,7 @@ object PinyinBigramIndex {
                 if (mapped != null) return@synchronized
                 val startMs = System.currentTimeMillis()
                 try {
-                    val buf = mapAssetOrRead(context, ASSET_NAME)
-                    mapped = parseMapped(buf)
-                    PinyinLexiconEpoch.bump()
+                    loadFromSource(AssetBinaryBufferSource(context, ASSET_NAME))
                     val elapsed = System.currentTimeMillis() - startMs
                     val m = mapped
                     if (m != null) {
@@ -177,30 +162,25 @@ object PinyinBigramIndex {
         }
     }
 
-    internal fun loadFromFileForTest(file: File) {
-        synchronized(loadLock) {
-            FileInputStream(file).use { fis ->
-                val ch = fis.channel
-                val mb = ch.map(FileChannel.MapMode.READ_ONLY, 0, file.length())
-                mapped = parseMapped(mb)
-                PinyinLexiconEpoch.bump()
-            }
-        }
-    }
-
-    internal fun loadFromStreamForTest(input: InputStream) {
-        synchronized(loadLock) {
-            val bytes = input.readBytes()
-            mapped = parseMapped(ByteBuffer.wrap(bytes))
-            PinyinLexiconEpoch.bump()
-        }
-    }
-
-    internal fun clearUserBigramsForTest() {
-        synchronized(userBigramLock) {
-            userBigrams.clear()
-        }
+    /** Loads a `CKBG` binary buffer from a platform-neutral [BinaryBufferSource]. */
+    fun loadFromSource(source: BinaryBufferSource): Boolean = synchronized(loadLock) {
+        val buf = source.openReadOnlyBuffer() ?: return@synchronized false
+        val parsed = parseMapped(buf)
+        mapped = parsed
         PinyinLexiconEpoch.bump()
+        parsed != null
+    }
+
+    /** Loads a `CKBG` bigram file directly via mmap. */
+    fun loadFromFile(file: File): Boolean = loadFromSource(FileBinaryBufferSource(file))
+
+    /** Loads a `CKBG` bigram table from an [InputStream]. */
+    fun loadFromStream(input: InputStream): Boolean = synchronized(loadLock) {
+        val bytes = input.readBytes()
+        val parsed = parseMapped(ByteBuffer.wrap(bytes))
+        mapped = parsed
+        PinyinLexiconEpoch.bump()
+        parsed != null
     }
 
     /** Clears the live session user-bigram memory (the static mmap Bigram table is untouched). */
@@ -209,18 +189,6 @@ object PinyinBigramIndex {
             userBigrams.clear()
         }
         PinyinLexiconEpoch.bump()
-    }
-
-    private fun mapAssetOrRead(context: Context, assetName: String): ByteBuffer {
-        return try {
-            context.assets.openFd(assetName).use { afd ->
-                FileInputStream(afd.fileDescriptor).use { fis ->
-                    fis.channel.map(FileChannel.MapMode.READ_ONLY, afd.startOffset, afd.declaredLength)
-                }
-            }
-        } catch (_: Exception) {
-            context.assets.open(assetName).use { ByteBuffer.wrap(it.readBytes()) }
-        }
     }
 
     private fun parseMapped(rawBuf: ByteBuffer): MappedBigram? {
@@ -283,7 +251,7 @@ object PinyinBigramIndex {
         }
         PinyinLexiconEpoch.bump()
         if (scope != null && database != null) {
-            val now = System.currentTimeMillis()
+            val now = clock.nowMs()
             scope.launch(Dispatchers.IO) {
                 try {
                     val dao = database.userBigramDao()
@@ -324,7 +292,7 @@ object PinyinBigramIndex {
         }
         PinyinLexiconEpoch.bump()
         if (scope != null && database != null) {
-            val now = System.currentTimeMillis()
+            val now = clock.nowMs()
             scope.launch(Dispatchers.IO) {
                 try {
                     val dao = database.userBigramDao()
@@ -545,16 +513,6 @@ object PinyinBigramIndex {
         return out
     }
 
-    private fun fnv1a64Utf16(s: String): Long {
-        var h = -3750763034362895579L // 0xCBF29CE484222325UL
-        for (i in s.indices) {
-            val c = s[i].code
-            h = (h xor (c and 0xFF).toLong()) * 1099511628211L
-            h = (h xor ((c ushr 8) and 0xFF).toLong()) * 1099511628211L
-        }
-        return h
-    }
-
     private fun isCjk(ch: Char): Boolean {
         val cp = ch.code
         return cp in 0x4E00..0x9FFF || cp in 0x3400..0x4DBF
@@ -565,5 +523,43 @@ object PinyinBigramIndex {
             if (!isCjk(s[i])) return false
         }
         return s.isNotEmpty()
+    }
+
+    companion object {
+        private const val TAG = "PadKeyExtBigram"
+        private const val ASSET_NAME = "pinyin_bigram.bin"
+        private const val MAGIC_CKBG = 0x47424B43 // "CKBG" LE
+        private const val MAX_BIGRAM_BONUS = 3.10
+        private const val USER_BIGRAM_BONUS = 1.95
+        private const val MAX_USER_BIGRAM_KEYS = 256
+
+        private fun fnv1a64Utf16(s: String): Long {
+            var h = -3750763034362895579L // 0xCBF29CE484222325UL
+            for (i in s.indices) {
+                val c = s[i].code
+                h = (h xor (c and 0xFF).toLong()) * 1099511628211L
+                h = (h xor ((c ushr 8) and 0xFF).toLong()) * 1099511628211L
+            }
+            return h
+        }
+
+        /**
+         * High-frequency function/particle chars with no lexical payload of their own. When the trailing
+         * context resolves to a lone function char (e.g. "...方案" + "的"), the word before it becomes a
+         * weaker secondary Bigram anchor so predictions like "的 -> 实现" / "的 -> 问题" still get context.
+         */
+        private val FUNCTION_CONTEXT_CHARS = setOf(
+            '的', '了', '是', '在', '和', '与', '地', '得', '着', '过', '很', '也', '都', '就', '还',
+            '吗', '呢', '呀', '啊', '把', '被', '给', '让', '对', '向', '从', '到', '为', '于', '以', '之'
+        )
+
+        fun fromSource(source: BinaryBufferSource): PinyinBigramIndex =
+            PinyinBigramIndex().apply { loadFromSource(source) }
+
+        fun fromFile(file: File): PinyinBigramIndex =
+            PinyinBigramIndex().apply { loadFromFile(file) }
+
+        fun fromStream(input: InputStream): PinyinBigramIndex =
+            PinyinBigramIndex().apply { loadFromStream(input) }
     }
 }

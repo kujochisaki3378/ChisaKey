@@ -43,8 +43,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.padkeyext.AppContainer
 import com.padkeyext.data.db.AppDatabase
-import com.padkeyext.data.sync.CloudSyncManager
 import com.padkeyext.data.sync.CloudSyncStatus
 import com.padkeyext.data.sync.SyncDeviceFormFactor
 import com.padkeyext.data.sync.SyncRollbackEntry
@@ -63,7 +63,8 @@ internal fun SettingsCloudSyncCard(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val uiState by CloudSyncManager.uiState.collectAsState()
+    val syncManager = remember { AppContainer.current.cloudSyncManager }
+    val uiState by syncManager.uiState.collectAsState()
 
     var preset by remember { mutableStateOf(uiState.preset) }
     var baseUrl by remember { mutableStateOf(uiState.baseUrl) }
@@ -82,11 +83,11 @@ internal fun SettingsCloudSyncCard(
 
     LaunchedEffect(Unit) {
         val (loaded, savedPwd, savedPass) = withContext(Dispatchers.IO) {
-            val st = CloudSyncManager.init(context)
+            val st = syncManager.init(context)
             Triple(
                 st,
-                CloudSyncManager.readSavedWebDavPassword(context),
-                CloudSyncManager.readSavedPassphrase(context)
+                syncManager.readSavedWebDavPassword(context),
+                syncManager.readSavedPassphrase(context)
             )
         }
         preset = loaded.preset
@@ -104,7 +105,7 @@ internal fun SettingsCloudSyncCard(
     val formFactorLabel = if (uiState.formFactor == SyncDeviceFormFactor.TABLET) "平板" else "手机"
 
     fun persistDraft(enableSync: Boolean? = null) {
-        CloudSyncManager.updateConfiguration(
+        syncManager.updateConfiguration(
             context = context,
             enabled = enableSync,
             preset = preset,
@@ -384,7 +385,7 @@ internal fun SettingsCloudSyncCard(
                     FilterChip(
                         selected = sc.includeCustomWords,
                         onClick = {
-                            CloudSyncManager.updateConfiguration(
+                            syncManager.updateConfiguration(
                                 context = context,
                                 scope = sc.copy(includeCustomWords = !sc.includeCustomWords)
                             )
@@ -394,7 +395,7 @@ internal fun SettingsCloudSyncCard(
                     FilterChip(
                         selected = sc.includeSymbolsAndKaomoji,
                         onClick = {
-                            CloudSyncManager.updateConfiguration(
+                            syncManager.updateConfiguration(
                                 context = context,
                                 scope = sc.copy(includeSymbolsAndKaomoji = !sc.includeSymbolsAndKaomoji)
                             )
@@ -404,7 +405,7 @@ internal fun SettingsCloudSyncCard(
                     FilterChip(
                         selected = sc.includeLearningHabits,
                         onClick = {
-                            CloudSyncManager.updateConfiguration(
+                            syncManager.updateConfiguration(
                                 context = context,
                                 scope = sc.copy(includeLearningHabits = !sc.includeLearningHabits)
                             )
@@ -414,7 +415,7 @@ internal fun SettingsCloudSyncCard(
                     FilterChip(
                         selected = sc.includeGeneralSettings,
                         onClick = {
-                            CloudSyncManager.updateConfiguration(
+                            syncManager.updateConfiguration(
                                 context = context,
                                 scope = sc.copy(includeGeneralSettings = !sc.includeGeneralSettings)
                             )
@@ -424,7 +425,7 @@ internal fun SettingsCloudSyncCard(
                     FilterChip(
                         selected = sc.includeSameFormFactorLayout,
                         onClick = {
-                            CloudSyncManager.updateConfiguration(
+                            syncManager.updateConfiguration(
                                 context = context,
                                 scope = sc.copy(includeSameFormFactorLayout = !sc.includeSameFormFactorLayout)
                             )
@@ -458,7 +459,7 @@ internal fun SettingsCloudSyncCard(
                     checked = uiState.autoSyncEnabled,
                     onCheckedChange = { checked ->
                         persistDraft(enableSync = if (checked) true else uiState.enabled)
-                        CloudSyncManager.updateConfiguration(context = context, autoSyncEnabled = checked)
+                        syncManager.updateConfiguration(context = context, autoSyncEnabled = checked)
                     }
                 )
             }
@@ -472,7 +473,7 @@ internal fun SettingsCloudSyncCard(
                     Switch(
                         checked = uiState.autoSyncWifiOnly,
                         onCheckedChange = { checked ->
-                            CloudSyncManager.updateConfiguration(context = context, autoSyncWifiOnly = checked)
+                            syncManager.updateConfiguration(context = context, autoSyncWifiOnly = checked)
                         }
                     )
                 }
@@ -489,7 +490,7 @@ internal fun SettingsCloudSyncCard(
                         localFeedback = ""
                         persistDraft(enableSync = true)
                         coroutineScope.launch {
-                            val res = CloudSyncManager.testConnection(
+                            val res = syncManager.testConnection(
                                 context = context,
                                 baseUrl = baseUrl,
                                 remoteDir = remoteDir,
@@ -518,7 +519,7 @@ internal fun SettingsCloudSyncCard(
                         localFeedback = ""
                         persistDraft(enableSync = true)
                         coroutineScope.launch {
-                            val runRes = CloudSyncManager.syncNow(context, database)
+                            val runRes = syncManager.syncNow(context, database)
                             if (runRes.success) {
                                 localFeedback = ""
                             } else {
@@ -635,7 +636,7 @@ internal fun SettingsCloudSyncCard(
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                             onClick = {
                                                 coroutineScope.launch {
-                                                    CloudSyncManager.deleteRollbackSnapshot(context, entry.id)
+                                                    syncManager.deleteRollbackSnapshot(context, entry.id)
                                                 }
                                             }
                                         ) {
@@ -682,7 +683,7 @@ internal fun SettingsCloudSyncCard(
                         pendingRollbackEntry = null
                         localFeedback = ""
                         coroutineScope.launch {
-                            val res = CloudSyncManager.rollbackToSnapshot(context, database, targetId)
+                            val res = syncManager.rollbackToSnapshot(context, database, targetId)
                             res.onFailure { err ->
                                 localFeedback = err.message ?: "恢复本地快照失败，请稍后重试"
                             }

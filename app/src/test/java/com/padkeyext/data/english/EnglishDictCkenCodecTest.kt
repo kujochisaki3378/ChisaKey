@@ -219,6 +219,7 @@ class EnglishDictCkenCodecTest {
                 "banana\t4000\n"
         )
         val sha = EnglishDictCkenCodec.computeSha256(ByteArrayInputStream(rawGz))
+        val englishDict = EnglishDictIndex()
         val tmpDir = Files.createTempDirectory("cken_corrupt_test_").toFile()
         try {
             // Case 1: Truncated file
@@ -228,12 +229,12 @@ class EnglishDictCkenCodecTest {
             truncFile.writeBytes(fullBytes.copyOf(fullBytes.size - 8))
             assertNull("Truncated CKEN must fail validation", EnglishDictCkenCodec.openMapped(truncFile, sha))
 
-            val rebuiltCount = EnglishDictIndex.loadOrBuildCkenCacheForTest(truncFile, sha) {
+            val rebuiltCount = englishDict.loadOrBuildCkenCache(truncFile, sha) {
                 ByteArrayInputStream(rawGz)
             }
             assertEquals(4, rebuiltCount)
-            assertTrue(EnglishDictIndex.isUsingMappedDict())
-            assertEquals(8000, EnglishDictIndex.frequencyOf("github"))
+            assertTrue(englishDict.isUsingMappedDict())
+            assertEquals(8000, englishDict.frequencyOf("github"))
 
             // Case 2: Wrong version in header (with recomputed CRC would still fail version check)
             val badVerFile = File(tmpDir, "badver.cken")
@@ -241,7 +242,7 @@ class EnglishDictCkenCodecTest {
             ByteBuffer.wrap(verBytes).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 99)
             badVerFile.writeBytes(verBytes)
             assertNull("Wrong version CKEN must fail validation", EnglishDictCkenCodec.openMapped(badVerFile, sha))
-            assertEquals(4, EnglishDictIndex.loadOrBuildCkenCacheForTest(badVerFile, sha) { ByteArrayInputStream(rawGz) })
+            assertEquals(4, englishDict.loadOrBuildCkenCache(badVerFile, sha) { ByteArrayInputStream(rawGz) })
 
             // Case 3: Corrupted footer magic
             val badFooterFile = File(tmpDir, "badfooter.cken")
@@ -249,18 +250,17 @@ class EnglishDictCkenCodecTest {
             footerBytes[footerBytes.size - 1] = (footerBytes[footerBytes.size - 1].toInt() xor 0xFF).toByte()
             badFooterFile.writeBytes(footerBytes)
             assertNull("Corrupted footer CKEN must fail validation", EnglishDictCkenCodec.openMapped(badFooterFile, sha))
-            assertEquals(4, EnglishDictIndex.loadOrBuildCkenCacheForTest(badFooterFile, sha) { ByteArrayInputStream(rawGz) })
+            assertEquals(4, englishDict.loadOrBuildCkenCache(badFooterFile, sha) { ByteArrayInputStream(rawGz) })
 
             // Case 4: Source SHA-256 mismatch triggers rebuild
             val staleFile = File(tmpDir, "stale.cken")
             val oldSha = ByteArray(32) { 0x11 }
             EnglishDictCkenCodec.compileFromGzipStream(ByteArrayInputStream(rawGz), staleFile, oldSha)
             assertNull("SHA-256 mismatch must reject stale cache", EnglishDictCkenCodec.openMapped(staleFile, sha))
-            assertEquals(4, EnglishDictIndex.loadOrBuildCkenCacheForTest(staleFile, sha) { ByteArrayInputStream(rawGz) })
+            assertEquals(4, englishDict.loadOrBuildCkenCache(staleFile, sha) { ByteArrayInputStream(rawGz) })
             assertNotNull("Rebuilt cache must open with new SHA-256", EnglishDictCkenCodec.openMapped(staleFile, sha))
         } finally {
-            // Restore real English dictionary so other tests in the same JVM stay consistent
-            resolveAsset("english_dict.bin").inputStream().use { EnglishDictIndex.loadFromStreamForTest(it) }
+            englishDict.release()
             tmpDir.deleteRecursively()
         }
     }
@@ -269,23 +269,25 @@ class EnglishDictCkenCodecTest {
     fun englishDictAndBigramReleaseAndReloadLifecycle() {
         val dictAsset = resolveAsset("english_dict.bin")
         val bigramAsset = resolveAsset("english_bigram.bin")
+        val englishDict = EnglishDictIndex()
+        val englishBigram = EnglishBigramIndex()
         try {
-            dictAsset.inputStream().use { EnglishDictIndex.loadFromStreamForTest(it) }
-            assertTrue(EnglishDictIndex.isLoaded())
-            assertTrue(EnglishDictIndex.isUsingMappedDict())
-            assertTrue(EnglishDictIndex.lookupPrefix("a", 8).isNotEmpty())
-            EnglishDictIndex.clearPrefixCache()
-            assertTrue(EnglishDictIndex.lookupPrefix("a", 8).isNotEmpty())
+            dictAsset.inputStream().use { englishDict.loadFromStream(it) }
+            assertTrue(englishDict.isLoaded())
+            assertTrue(englishDict.isUsingMappedDict())
+            assertTrue(englishDict.lookupPrefix("a", 8).isNotEmpty())
+            englishDict.clearPrefixCache()
+            assertTrue(englishDict.lookupPrefix("a", 8).isNotEmpty())
 
-            EnglishDictIndex.release()
-            assertFalse(EnglishDictIndex.isLoaded())
-            assertEquals(0, EnglishDictIndex.loadedCount.value)
-            assertFalse(EnglishDictIndex.isExactWord("hello"))
-            assertTrue(EnglishDictIndex.lookupPrefix("he", 8).isEmpty())
+            englishDict.release()
+            assertFalse(englishDict.isLoaded())
+            assertEquals(0, englishDict.loadedCount.value)
+            assertFalse(englishDict.isExactWord("hello"))
+            assertTrue(englishDict.lookupPrefix("he", 8).isEmpty())
 
-            dictAsset.inputStream().use { EnglishDictIndex.loadFromStreamForTest(it) }
-            assertTrue(EnglishDictIndex.isLoaded())
-            assertTrue(EnglishDictIndex.isExactWord("hello"))
+            dictAsset.inputStream().use { englishDict.loadFromStream(it) }
+            assertTrue(englishDict.isLoaded())
+            assertTrue(englishDict.isExactWord("hello"))
 
             // Compact primitive-array EnglishBigramIndex parity & lifecycle
             val refBigrams = LinkedHashMap<String, List<String>>(20_000)
@@ -304,34 +306,33 @@ class EnglishDictCkenCodecTest {
                 }
             }
 
-            bigramAsset.inputStream().use { EnglishBigramIndex.loadFromStreamForTest(it) }
-            assertTrue(EnglishBigramIndex.isLoaded())
-            assertEquals(refBigrams.size, EnglishBigramIndex.triggerCount())
+            bigramAsset.inputStream().use { englishBigram.loadFromStream(it) }
+            assertTrue(englishBigram.isLoaded())
+            assertEquals(refBigrams.size, englishBigram.triggerCount())
 
             val keys = refBigrams.keys.toList()
             val step = maxOf(1, keys.size / 500)
             for (i in keys.indices step step) {
                 val k = keys[i]
-                assertEquals("Bigram mismatch for '$k'", refBigrams.getValue(k), EnglishBigramIndex.lookupNextWords(k)?.toList())
+                assertEquals("Bigram mismatch for '$k'", refBigrams.getValue(k), englishBigram.lookupNextWords(k)?.toList())
             }
             for (probe in listOf("i", "good", "looking", "thank", "the", "a", keys.first(), keys.last())) {
-                assertEquals(refBigrams[probe], EnglishBigramIndex.lookupNextWords(probe)?.toList())
+                assertEquals(refBigrams[probe], englishBigram.lookupNextWords(probe)?.toList())
             }
-            assertNull(EnglishBigramIndex.lookupNextWords("zzzz_not_a_trigger"))
+            assertNull(englishBigram.lookupNextWords("zzzz_not_a_trigger"))
 
-            EnglishBigramIndex.release()
-            assertFalse(EnglishBigramIndex.isLoaded())
-            assertEquals(0, EnglishBigramIndex.triggerCount())
-            assertNull(EnglishBigramIndex.lookupNextWords("good"))
+            englishBigram.release()
+            assertFalse(englishBigram.isLoaded())
+            assertEquals(0, englishBigram.triggerCount())
+            assertNull(englishBigram.lookupNextWords("good"))
 
-            bigramAsset.inputStream().use { EnglishBigramIndex.loadFromStreamForTest(it) }
-            assertTrue(EnglishBigramIndex.isLoaded())
-            assertEquals(refBigrams.size, EnglishBigramIndex.triggerCount())
-            assertEquals(refBigrams["good"], EnglishBigramIndex.lookupNextWords("good")?.toList())
+            bigramAsset.inputStream().use { englishBigram.loadFromStream(it) }
+            assertTrue(englishBigram.isLoaded())
+            assertEquals(refBigrams.size, englishBigram.triggerCount())
+            assertEquals(refBigrams["good"], englishBigram.lookupNextWords("good")?.toList())
         } finally {
-            if (!EnglishDictIndex.isLoaded()) {
-                dictAsset.inputStream().use { EnglishDictIndex.loadFromStreamForTest(it) }
-            }
+            englishDict.release()
+            englishBigram.release()
         }
     }
 

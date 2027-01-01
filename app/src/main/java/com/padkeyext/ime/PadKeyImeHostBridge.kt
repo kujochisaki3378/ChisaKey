@@ -153,7 +153,7 @@ internal fun PadKeyImeService.createImeHostBridge(): ImeHostBridge = object : Im
 
     override fun ensureJapaneseDictLoadedAsync(raw: String, cursorPos: Int) {
         serviceScope.launch {
-            JapaneseDictIndex.ensureLoaded(applicationContext)
+            com.padkeyext.AppContainer.current.japaneseDictIndex.ensureLoaded(applicationContext)
             mainHandler.post {
                 val latest = _uiState.value
                 if (latest.inputLanguage == InputLanguage.JAPANESE && latest.composingRaw == raw) {
@@ -171,14 +171,15 @@ internal fun PadKeyImeService.createImeHostBridge(): ImeHostBridge = object : Im
         cloudJob = serviceScope.launch {
             delay(130L)
             if (composingCoordinator.currentSeq() != expectedSeq) return@launch
+            val c = com.padkeyext.AppContainer.current
             val cloudWords = if (lang == InputLanguage.JAPANESE) {
-                CloudPinyinClient.fetchJapaneseCandidates(query)
+                c.cloudPinyinClient.fetchJapaneseCandidates(query)
             } else {
-                CloudPinyinClient.fetchCandidates(query, AppPrefs.settings.value.cloudPinyinProvider)
+                c.cloudPinyinClient.fetchCandidates(query, c.appPrefs.settings.value.cloudPinyinProvider)
             }
             val topCloud = cloudWords.firstOrNull()
             if (topCloud == null) {
-                val hint = CloudPinyinClient.consumeCandidateFailureHint() ?: return@launch
+                val hint = c.cloudPinyinClient.consumeCandidateFailureHint() ?: return@launch
                 mainHandler.post {
                     val current = _uiState.value
                     if (composingCoordinator.currentSeq() == expectedSeq &&
@@ -196,8 +197,8 @@ internal fun PadKeyImeService.createImeHostBridge(): ImeHostBridge = object : Im
                     current.inputLanguage == lang &&
                     current.composingRaw == raw
                 ) {
-                    val displayCloud = if (lang == InputLanguage.CHINESE && AppPrefs.settings.value.enableTraditionalChinese) {
-                        ChineseScriptConverter.convertPhrase(topCloud)
+                    val displayCloud = if (lang == InputLanguage.CHINESE && c.appPrefs.settings.value.enableTraditionalChinese) {
+                        c.chineseScriptConverter.convertPhrase(topCloud)
                     } else {
                         topCloud
                     }
@@ -228,13 +229,13 @@ internal fun PadKeyImeService.createImeHostBridge(): ImeHostBridge = object : Im
     }
 
     override fun recordChineseWordCommit(code: String, word: String) =
-        PinyinEngine.recordSelectionAsync(code, word, serviceScope, database)
+        com.padkeyext.AppContainer.current.pinyinEngine.recordSelectionAsync(code, word, serviceScope, database)
 
     override fun recordChineseBigramCommit(prev: String, next: String) =
-        PinyinBigramIndex.recordUserBigram(prev, next, serviceScope, database)
+        com.padkeyext.AppContainer.current.pinyinBigramIndex.recordUserBigram(prev, next, serviceScope, database)
 
     override fun recordEnglishWordCommit(word: String, prevEnglishWord: String) =
-        EnglishEngine.recordSelectionAsync(word, prevEnglishWord, serviceScope, database)
+        com.padkeyext.AppContainer.current.englishEngine.recordSelectionAsync(word, prevEnglishWord, serviceScope, database)
 
     override fun recordSymbolUsage(symbol: String) = inlineLexicon.recordSymbolUsageAsync(symbol)
 

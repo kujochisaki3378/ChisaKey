@@ -1,5 +1,6 @@
 package com.padkeyext.ime
 
+import com.padkeyext.AppContainer
 import com.padkeyext.data.db.SymbolUsageEntity
 import com.padkeyext.data.english.EnglishDictIndex
 import com.padkeyext.data.pinyin.PinyinBigramIndex
@@ -29,6 +30,8 @@ import java.util.concurrent.atomic.AtomicLong
 class ImeInlineComposingTest {
 
     companion object {
+        private val container = AppContainer.createIsolated()
+
         private fun findAsset(name: String): File = listOf(
             File("src/main/assets/$name"),
             File("app/src/main/assets/$name")
@@ -37,13 +40,14 @@ class ImeInlineComposingTest {
         @JvmStatic
         @BeforeClass
         fun loadAssets() {
-            PinyinDictIndex.loadFromFileForTest(findAsset("pinyin_dict.bin"))
-            PinyinBigramIndex.loadFromFileForTest(findAsset("pinyin_bigram.bin"))
-            PinyinCollocationLm.loadFromFileForTest(findAsset("pinyin_lm.bin"))
-            findAsset("english_dict.bin").inputStream().use { EnglishDictIndex.loadFromStreamForTest(it) }
-            findAsset("emoji_dict.bin").inputStream().use { SymbolAssetsIndex.loadEmojiFromStreamForTest(it) }
-            findAsset("kaomoji_dict.bin").inputStream().use { SymbolAssetsIndex.loadKaomojiFromStreamForTest(it) }
-            findAsset("radical_pinyin.bin").inputStream().use { RadicalDictIndex.loadFromGzipStreamForTest(it) }
+            AppContainer.install(container)
+            container.pinyinDictIndex.loadFromFile(findAsset("pinyin_dict.bin"))
+            container.pinyinBigramIndex.loadFromFile(findAsset("pinyin_bigram.bin"))
+            container.collocationLm.loadBuiltInFromFile(findAsset("pinyin_lm.bin"))
+            findAsset("english_dict.bin").inputStream().use { container.englishDictIndex.loadFromStream(it) }
+            findAsset("emoji_dict.bin").inputStream().use { container.symbolAssetsIndex.loadEmojiFromStream(it) }
+            findAsset("kaomoji_dict.bin").inputStream().use { container.symbolAssetsIndex.loadKaomojiFromStream(it) }
+            findAsset("radical_pinyin.bin").inputStream().use { container.radicalDictIndex.loadFromGzipStream(it) }
         }
     }
 
@@ -185,7 +189,8 @@ class ImeInlineComposingTest {
         settings: PadKeySettings = PadKeySettings(enableInlineComposing = true),
         asyncMode: Boolean = false
     ): Triple<MutableStateFlow<ImeUiState>, RecordingInlineComposingHostBridge, ImeSessionController> {
-        PinyinEngine.clearAllDemotionsForTest()
+        AppContainer.install(container)
+        container.pinyinEngine.clearAllDemotions()
         val state = MutableStateFlow(initialState)
         val host = RecordingInlineComposingHostBridge(settings = settings, asyncMode = asyncMode)
         return Triple(state, host, ImeSessionController(state, host))

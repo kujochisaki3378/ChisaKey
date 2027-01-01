@@ -21,37 +21,44 @@ import java.io.File
 class ChisaV15FeaturesTest {
 
     companion object {
+        private val container = AppContainer.createIsolated()
+
         @JvmStatic
         @BeforeClass
         fun loadRealMmapAssets() {
+            AppContainer.install(container)
             val dictFile = listOf(
                 File("src/main/assets/pinyin_dict.bin"),
                 File("app/src/main/assets/pinyin_dict.bin")
             ).firstOrNull { it.exists() }
                 ?: error("Cannot locate pinyin_dict.bin from ${File(".").absolutePath}")
-            PinyinDictIndex.loadFromFileForTest(dictFile)
+            container.pinyinDictIndex.loadFromFile(dictFile)
 
             val bigramFile = listOf(
                 File("src/main/assets/pinyin_bigram.bin"),
                 File("app/src/main/assets/pinyin_bigram.bin")
             ).firstOrNull { it.exists() }
                 ?: error("Cannot locate pinyin_bigram.bin from ${File(".").absolutePath}")
-            PinyinBigramIndex.loadFromFileForTest(bigramFile)
+            container.pinyinBigramIndex.loadFromFile(bigramFile)
 
             val lmFile = listOf(
                 File("src/main/assets/pinyin_lm.bin"),
                 File("app/src/main/assets/pinyin_lm.bin")
             ).firstOrNull { it.exists() }
             if (lmFile != null) {
-                com.padkeyext.data.pinyin.PinyinCollocationLm.loadFromFileForTest(lmFile)
+                container.collocationLm.loadBuiltInFromFile(lmFile)
             }
         }
     }
 
+    private val engine get() = container.pinyinEngine
+    private val t9Engine get() = container.t9PinyinEngine
+
     @Before
     fun resetSessionState() {
-        PinyinEngine.clearAllDemotionsForTest()
-        PinyinBigramIndex.clearUserBigramsForTest()
+        AppContainer.install(container)
+        engine.clearAllDemotions()
+        container.pinyinBigramIndex.clearUserBigrams()
     }
 
     @Test
@@ -74,14 +81,14 @@ class ChisaV15FeaturesTest {
     @Test
     fun compact14KeyDecoder_decodesCommonChinesePhrases() {
         val nihaoKeys = T9PinyinEngine.pinyinToLayoutKeys("nihao", ChineseKeyLayout.COMPACT_14)
-        val res1 = T9PinyinEngine.queryForLayout(nihaoKeys, ChineseKeyLayout.COMPACT_14)
+        val res1 = t9Engine.queryForLayout(nihaoKeys, ChineseKeyLayout.COMPACT_14)
         assertTrue(
             "14-key '$nihaoKeys' should decode 你好 in top 5: ${res1.candidates.take(8).map { it.text }}",
             res1.candidates.take(5).any { it.text == "你好" }
         )
 
         val zhongguoKeys = T9PinyinEngine.pinyinToLayoutKeys("zhongguo", ChineseKeyLayout.COMPACT_14)
-        val res2 = T9PinyinEngine.queryForLayout(zhongguoKeys, ChineseKeyLayout.COMPACT_14)
+        val res2 = t9Engine.queryForLayout(zhongguoKeys, ChineseKeyLayout.COMPACT_14)
         assertTrue(
             "14-key '$zhongguoKeys' should decode 中国 in top 5: ${res2.candidates.take(8).map { it.text }}",
             res2.candidates.take(5).any { it.text == "中国" }
@@ -91,14 +98,14 @@ class ChisaV15FeaturesTest {
     @Test
     fun compact18KeyDecoder_decodesCommonChinesePhrases() {
         val nihaoKeys = T9PinyinEngine.pinyinToLayoutKeys("nihao", ChineseKeyLayout.COMPACT_18)
-        val res1 = T9PinyinEngine.queryForLayout(nihaoKeys, ChineseKeyLayout.COMPACT_18)
+        val res1 = t9Engine.queryForLayout(nihaoKeys, ChineseKeyLayout.COMPACT_18)
         assertTrue(
             "18-key '$nihaoKeys' should decode 你好 in top 3: ${res1.candidates.take(6).map { it.text }}",
             res1.candidates.take(3).any { it.text == "你好" }
         )
 
         val jintianKeys = T9PinyinEngine.pinyinToLayoutKeys("jintian", ChineseKeyLayout.COMPACT_18)
-        val res2 = T9PinyinEngine.queryForLayout(jintianKeys, ChineseKeyLayout.COMPACT_18)
+        val res2 = t9Engine.queryForLayout(jintianKeys, ChineseKeyLayout.COMPACT_18)
         assertTrue(
             "18-key '$jintianKeys' should decode 今天 in top 3: ${res2.candidates.take(6).map { it.text }}",
             res2.candidates.take(3).any { it.text == "今天" }
@@ -108,7 +115,7 @@ class ChisaV15FeaturesTest {
     @Test
     fun multiCharPostDeleteCorrection_offersWholeWordReplacementsWithReplaceBeforeCount() {
         // User committed "事实" (shishi) and pressed backspace once -> deleted '实', '事' remains before cursor
-        val corrections = PinyinEngine.queryPostDeleteCorrections(
+        val corrections = engine.queryPostDeleteCorrections(
             deletedChar = '实',
             textBeforeCursor = "这件事",
             limit = 18,

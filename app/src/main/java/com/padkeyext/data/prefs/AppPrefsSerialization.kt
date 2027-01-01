@@ -571,7 +571,7 @@ internal object AppPrefsSerialization {
             apply()
         }
         if (!updated.enableClipboardTransientLexicon) {
-            ClipboardTransientLexicon.clear()
+            com.padkeyext.AppContainer.current.clipboardTransientLexicon.clear()
         }
         return updated
     }

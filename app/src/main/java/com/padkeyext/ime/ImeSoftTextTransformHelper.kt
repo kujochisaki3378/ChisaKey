@@ -44,16 +44,20 @@ internal object ImeSoftTextTransformHelper {
     }
 
     /** [toggleChineseScript] wired to the offline OpenCC-backed [ChineseScriptConverter]. */
-    fun toggleChineseScriptWithConverter(selected: String, context: Context? = null): String {
+    fun toggleChineseScriptWithConverter(
+        selected: String,
+        context: Context? = null,
+        converter: ChineseScriptConverter = com.padkeyext.AppContainer.current.chineseScriptConverter
+    ): String {
         if (selected.isEmpty()) return selected
-        if (context != null && !ChineseScriptConverter.isLoaded) {
-            runCatching { ChineseScriptConverter.ensureLoaded(context) }
+        if (context != null && !converter.isLoaded) {
+            runCatching { converter.ensureLoaded(context) }
         }
         return toggleChineseScript(
             selected = selected,
-            isTraditionalChar = { ch -> ChineseScriptConverter.toSimplifiedChar(ch) != ch },
-            toSimplified = { ChineseScriptConverter.toSimplifiedForContext(it) },
-            toTraditional = { ChineseScriptConverter.convertPhrase(it) }
+            isTraditionalChar = { ch -> converter.toSimplifiedChar(ch) != ch },
+            toSimplified = { converter.toSimplifiedForContext(it) },
+            toTraditional = { converter.convertPhrase(it) }
         )
     }
 
@@ -178,8 +182,9 @@ internal object ImeSoftTextTransformHelper {
         onInlineDraftUpdate: ((InlineLexiconDraft) -> Unit)? = null,
         onRememberUndo: ((String) -> Unit)? = null
     ): SelectionTransformOutcome {
-        if (action == SoftEditAction.TOGGLE_SCRIPT && context != null && !ChineseScriptConverter.isLoaded) {
-            runCatching { ChineseScriptConverter.ensureLoaded(context) }
+        val converter = com.padkeyext.AppContainer.current.chineseScriptConverter
+        if (action == SoftEditAction.TOGGLE_SCRIPT && context != null && !converter.isLoaded) {
+            runCatching { converter.ensureLoaded(context) }
         }
         val transform = transformForAction(action, context)
             ?: return SelectionTransformOutcome(false, "")

@@ -3,6 +3,7 @@ package com.padkeyext.ime
 import com.padkeyext.data.pinyin.PinyinEngine
 import com.padkeyext.data.pinyin.PinyinSegmenter
 import com.padkeyext.data.prefs.AppPrefs
+import com.padkeyext.data.prefs.PadKeySettings
 import com.padkeyext.data.pinyin.ShuangpinScheme
 import kotlin.math.abs
 
@@ -27,29 +28,9 @@ enum class TouchPosture {
  *    evaluates the single physical neighbor on that exact edge (`left` if `nx < 0`, `right` if `nx > 0`)
  *    and swaps ONLY if the tapped key creates an invalid fragment that the edge neighbor repairs.
  */
-object SoftTouchSpatialGuard {
-
-    private const val CORE_EXEMPTION_RADIUS = 0.25f
-    private const val EDGE_AMBIGUITY_THRESHOLD = 0.36f
-    private const val MAX_OFFSET_CLAMP = 0.18f
-    private const val OFFSET_EMA_ALPHA = 0.04f
-    private const val MIN_SAMPLES_FOR_OFFSET = 12
-
-    private val qwertyRowNeighbors: Map<Char, Pair<Char?, Char?>> = mapOf(
-        // Row 1: Q W E R T Y U I O P
-        'q' to (null to 'w'), 'w' to ('q' to 'e'), 'e' to ('w' to 'r'),
-        'r' to ('e' to 't'), 't' to ('r' to 'y'), 'y' to ('t' to 'u'),
-        'u' to ('y' to 'i'), 'i' to ('u' to 'o'), 'o' to ('i' to 'p'),
-        'p' to ('o' to null),
-        // Row 2: A S D F G H J K L
-        'a' to (null to 's'), 's' to ('a' to 'd'), 'd' to ('s' to 'f'),
-        'f' to ('d' to 'g'), 'g' to ('f' to 'h'), 'h' to ('g' to 'j'),
-        'j' to ('h' to 'k'), 'k' to ('j' to 'l'), 'l' to ('k' to null),
-        // Row 3: Z X C V B N M
-        'z' to (null to 'x'), 'x' to ('z' to 'c'), 'c' to ('x' to 'v'),
-        'v' to ('c' to 'b'), 'b' to ('v' to 'n'), 'n' to ('b' to 'm'),
-        'm' to ('n' to null)
-    )
+class SoftTouchSpatialGuard(
+    private val settingsProvider: () -> PadKeySettings = { AppPrefs.settings.value }
+) {
 
     private class PostureStats {
         var meanX: Float = 0f
@@ -113,7 +94,7 @@ object SoftTouchSpatialGuard {
             composingRaw.startsWith("u") ||
             composingRaw.startsWith("v", ignoreCase = true) ||
             PinyinEngine.isUrlOrEmailRaw(composingRaw) ||
-            AppPrefs.settings.value.shuangpinScheme != ShuangpinScheme.OFF
+            settingsProvider().shuangpinScheme != ShuangpinScheme.OFF
         ) {
             return tappedChar
         }
@@ -167,7 +148,31 @@ object SoftTouchSpatialGuard {
         if (st.count < MIN_SAMPLES_FOR_OFFSET) 0f to 0f else st.meanX to st.meanY
     }
 
-    internal fun resetForTest() = synchronized(lock) {
+    fun reset() = synchronized(lock) {
         postureStats.clear()
+    }
+
+    companion object {
+        private const val CORE_EXEMPTION_RADIUS = 0.25f
+        private const val EDGE_AMBIGUITY_THRESHOLD = 0.36f
+        private const val MAX_OFFSET_CLAMP = 0.18f
+        private const val OFFSET_EMA_ALPHA = 0.04f
+        private const val MIN_SAMPLES_FOR_OFFSET = 12
+
+        private val qwertyRowNeighbors: Map<Char, Pair<Char?, Char?>> = mapOf(
+            // Row 1: Q W E R T Y U I O P
+            'q' to (null to 'w'), 'w' to ('q' to 'e'), 'e' to ('w' to 'r'),
+            'r' to ('e' to 't'), 't' to ('r' to 'y'), 'y' to ('t' to 'u'),
+            'u' to ('y' to 'i'), 'i' to ('u' to 'o'), 'o' to ('i' to 'p'),
+            'p' to ('o' to null),
+            // Row 2: A S D F G H J K L
+            'a' to (null to 's'), 's' to ('a' to 'd'), 'd' to ('s' to 'f'),
+            'f' to ('d' to 'g'), 'g' to ('f' to 'h'), 'h' to ('g' to 'j'),
+            'j' to ('h' to 'k'), 'k' to ('j' to 'l'), 'l' to ('k' to null),
+            // Row 3: Z X C V B N M
+            'z' to (null to 'x'), 'x' to ('z' to 'c'), 'c' to ('x' to 'v'),
+            'v' to ('c' to 'b'), 'b' to ('v' to 'n'), 'n' to ('b' to 'm'),
+            'm' to ('n' to null)
+        )
     }
 }

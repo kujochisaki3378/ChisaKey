@@ -1,5 +1,6 @@
 package com.padkeyext.data.pinyin
 
+import com.padkeyext.AppContainer
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.PadKeySettings
 import org.junit.After
@@ -21,56 +22,63 @@ class ClipboardTransientLexiconTest {
         private const val SHOP_TEXT = "今天去吃滨寿司（徐家汇店）"
         private const val T0 = 1_700_000_000_000L
 
+        private val container = AppContainer.createIsolated()
+
         @JvmStatic
         @BeforeClass
         fun setUpDict() {
+            AppContainer.install(container)
             val dictFile = listOf(
                 File("src/main/assets/pinyin_dict.bin"),
                 File("app/src/main/assets/pinyin_dict.bin")
             ).first { it.exists() }
             dictFile.inputStream().use { stream ->
-                PinyinDictIndex.loadFromStreamForTest(stream)
+                container.pinyinDictIndex.loadFromStream(stream)
             }
         }
     }
 
+    private val lexicon get() = container.clipboardTransientLexicon
+    private val pinyinEngine get() = container.pinyinEngine
+
     @Before
     fun setUp() {
-        ClipboardTransientLexicon.clear()
-        AppPrefs.setEnableClipboardTransientLexicon(true)
+        AppContainer.install(container)
+        lexicon.clear()
+        container.appPrefs.setEnableClipboardTransientLexicon(true)
     }
 
     @After
     fun tearDown() {
-        ClipboardTransientLexicon.clear()
-        AppPrefs.setEnableClipboardTransientLexicon(true)
+        lexicon.clear()
+        container.appPrefs.setEnableClipboardTransientLexicon(true)
     }
 
     @Test
     fun copiedShopNameBorrowsFullPinyinAndInitialAbbreviation() {
-        val terms = ClipboardTransientLexicon.extractCandidateTerms(SHOP_TEXT)
+        val terms = lexicon.extractCandidateTerms(SHOP_TEXT)
         assertTrue("expected 滨寿司 in $terms", "滨寿司" in terms)
         assertTrue("expected 徐家汇店 in $terms", "徐家汇店" in terms)
         assertTrue("expected 徐家汇 in $terms", "徐家汇" in terms)
 
-        ClipboardTransientLexicon.ingestClipboardText(SHOP_TEXT, T0)
+        lexicon.ingestClipboardText(SHOP_TEXT, T0)
 
-        assertEquals(listOf("滨寿司"), ClipboardTransientLexicon.lookup("binshousi", T0))
-        assertEquals("滨寿司", ClipboardTransientLexicon.lookup("bss", T0).firstOrNull())
-        assertEquals("徐家汇店", ClipboardTransientLexicon.lookup("xujiahuidian", T0).firstOrNull())
-        assertEquals("徐家汇", ClipboardTransientLexicon.lookup("xjh", T0).firstOrNull())
+        assertEquals(listOf("滨寿司"), lexicon.lookup("binshousi", T0))
+        assertEquals("滨寿司", lexicon.lookup("bss", T0).firstOrNull())
+        assertEquals("徐家汇店", lexicon.lookup("xujiahuidian", T0).firstOrNull())
+        assertEquals("徐家汇", lexicon.lookup("xjh", T0).firstOrNull())
     }
 
     @Test
     fun sourceExpiresAfterThirtyMinuteTtl() {
-        ClipboardTransientLexicon.ingestClipboardText(SHOP_TEXT, T0)
-        assertTrue(ClipboardTransientLexicon.lookup("binshousi", T0).isNotEmpty())
+        lexicon.ingestClipboardText(SHOP_TEXT, T0)
+        assertTrue(lexicon.lookup("binshousi", T0).isNotEmpty())
         // Still alive exactly at the TTL boundary, gone 1 ms later.
-        assertTrue(ClipboardTransientLexicon.lookup("binshousi", T0 + ClipboardTransientLexicon.TTL_MS).isNotEmpty())
+        assertTrue(lexicon.lookup("binshousi", T0 + ClipboardTransientLexicon.TTL_MS).isNotEmpty())
         assertTrue(
-            ClipboardTransientLexicon.lookup("binshousi", T0 + ClipboardTransientLexicon.TTL_MS + 1L).isEmpty()
+            lexicon.lookup("binshousi", T0 + ClipboardTransientLexicon.TTL_MS + 1L).isEmpty()
         )
-        assertEquals(0, ClipboardTransientLexicon.sourceCountForTest())
+        assertEquals(0, lexicon.sourceCount)
     }
 
     @Test
@@ -83,60 +91,60 @@ class ClipboardTransientLexiconTest {
             "sk-proj-abc1234567890defghijklmno"
         )
         for (text in rejected) {
-            assertEquals("must not extract terms from: $text", emptyList<String>(), ClipboardTransientLexicon.extractCandidateTerms(text))
-            ClipboardTransientLexicon.ingestClipboardText(text, T0)
+            assertEquals("must not extract terms from: $text", emptyList<String>(), lexicon.extractCandidateTerms(text))
+            lexicon.ingestClipboardText(text, T0)
         }
-        assertEquals(0, ClipboardTransientLexicon.sourceCountForTest())
-        assertEquals(0, ClipboardTransientLexicon.termCountForTest())
+        assertEquals(0, lexicon.sourceCount)
+        assertEquals(0, lexicon.termCount)
     }
 
     @Test
     fun clearDisableRemoveSourceAndRemoveSourcesDropRecall() {
-        ClipboardTransientLexicon.ingestClipboardText(SHOP_TEXT, T0)
-        assertTrue(ClipboardTransientLexicon.lookup("binshousi", T0).isNotEmpty())
+        lexicon.ingestClipboardText(SHOP_TEXT, T0)
+        assertTrue(lexicon.lookup("binshousi", T0).isNotEmpty())
 
-        ClipboardTransientLexicon.clear()
-        assertTrue(ClipboardTransientLexicon.lookup("binshousi", T0).isEmpty())
+        lexicon.clear()
+        assertTrue(lexicon.lookup("binshousi", T0).isEmpty())
 
         // Turning the feature off via AppPrefs clears the pool immediately.
-        ClipboardTransientLexicon.ingestClipboardText(SHOP_TEXT, T0)
+        lexicon.ingestClipboardText(SHOP_TEXT, T0)
         AppPrefs.setEnableClipboardTransientLexicon(false)
         assertFalse(AppPrefs.settings.value.enableClipboardTransientLexicon)
-        assertTrue(ClipboardTransientLexicon.lookup("binshousi", T0).isEmpty())
+        assertTrue(lexicon.lookup("binshousi", T0).isEmpty())
 
         // PadKeySettings(enableClipboardTransientLexicon = false) also blocks recall in the engine.
-        ClipboardTransientLexicon.ingestClipboardText(SHOP_TEXT, T0)
+        lexicon.ingestClipboardText(SHOP_TEXT, T0)
         val disabled = PadKeySettings(enableClipboardTransientLexicon = false)
-        val cands = PinyinEngine.queryCandidates(
+        val cands = pinyinEngine.queryCandidates(
             "binshousi", emptyMap(), disabled, now = T0, isNoLearningField = false
         )
         assertTrue(cands.none { it.annotation == "剪贴板" })
         AppPrefs.setEnableClipboardTransientLexicon(true)
 
         // Single-row delete removes just that source's borrowed terms.
-        ClipboardTransientLexicon.ingestClipboardText(SHOP_TEXT, T0)
-        ClipboardTransientLexicon.removeSource(SHOP_TEXT)
-        assertTrue(ClipboardTransientLexicon.lookup("binshousi", T0).isEmpty())
-        assertEquals(0, ClipboardTransientLexicon.sourceCountForTest())
+        lexicon.ingestClipboardText(SHOP_TEXT, T0)
+        lexicon.removeSource(SHOP_TEXT)
+        assertTrue(lexicon.lookup("binshousi", T0).isEmpty())
+        assertEquals(0, lexicon.sourceCount)
 
         // Batch delete removes every listed source.
-        ClipboardTransientLexicon.ingestClipboardText(SHOP_TEXT, T0)
-        ClipboardTransientLexicon.ingestClipboardText("今天去吃徐家汇店", T0)
-        assertEquals(2, ClipboardTransientLexicon.sourceCountForTest())
-        ClipboardTransientLexicon.removeSources(listOf(SHOP_TEXT, "今天去吃徐家汇店"))
-        assertEquals(0, ClipboardTransientLexicon.sourceCountForTest())
-        assertTrue(ClipboardTransientLexicon.lookup("xujiahuidian", T0).isEmpty())
+        lexicon.ingestClipboardText(SHOP_TEXT, T0)
+        lexicon.ingestClipboardText("今天去吃徐家汇店", T0)
+        assertEquals(2, lexicon.sourceCount)
+        lexicon.removeSources(listOf(SHOP_TEXT, "今天去吃徐家汇店"))
+        assertEquals(0, lexicon.sourceCount)
+        assertTrue(lexicon.lookup("xujiahuidian", T0).isEmpty())
     }
 
     @Test
     fun pinyinEngineShowsBorrowedTermInTopTwoButNeverInNoLearningFields() {
         val rareShopText = "今天去吃曜澜居（静安寺店）"
-        ClipboardTransientLexicon.ingestClipboardText(SHOP_TEXT, T0)
-        ClipboardTransientLexicon.ingestClipboardText(rareShopText, T0 + 1_000L)
+        lexicon.ingestClipboardText(SHOP_TEXT, T0)
+        lexicon.ingestClipboardText(rareShopText, T0 + 1_000L)
         val settings = PadKeySettings()
 
         // 1. `binshousi` has `滨寿司` in Top-2 (normal full-pinyin path, non-symbol)
-        val binCands = PinyinEngine.queryCandidates(
+        val binCands = pinyinEngine.queryCandidates(
             "binshousi", emptyMap(), settings, now = T0 + 2_000L, isNoLearningField = false
         )
         val binIdx = binCands.indexOfFirst { it.text == "滨寿司" }
@@ -148,7 +156,7 @@ class ClipboardTransientLexiconTest {
         assertEquals("binshousi".length, binCands[binIdx].consumedLength)
 
         // 2. 3-letter abbr `bss` borrows `滨寿司` into Top-2 with "剪贴板" annotation
-        val bssCands = PinyinEngine.queryCandidates(
+        val bssCands = pinyinEngine.queryCandidates(
             "bss", emptyMap(), settings, now = T0 + 2_000L, isNoLearningField = false
         )
         val bssIdx = bssCands.indexOfFirst { it.text == "滨寿司" }
@@ -161,7 +169,7 @@ class ClipboardTransientLexiconTest {
         assertEquals("bss".length, bssCands[bssIdx].consumedLength)
 
         // 3. Rare OOV full-pinyin term `yaolanju` -> `曜澜居` borrows into Top-2 with "剪贴板"
-        val rareCands = PinyinEngine.queryCandidates(
+        val rareCands = pinyinEngine.queryCandidates(
             "yaolanju", emptyMap(), settings, now = T0 + 2_000L, isNoLearningField = false
         )
         val rareIdx = rareCands.indexOfFirst { it.text == "曜澜居" }
@@ -174,17 +182,17 @@ class ClipboardTransientLexiconTest {
         assertEquals("yaolanju".length, rareCands[rareIdx].consumedLength)
 
         // 4. Password / incognito (`isNoLearningField = true`) strictly forbids clipboard recall
-        val noLearningBin = PinyinEngine.queryCandidates(
+        val noLearningBin = pinyinEngine.queryCandidates(
             "binshousi", emptyMap(), settings, now = T0 + 2_000L, isNoLearningField = true
         )
         assertTrue("no-learning field must never show clipboard borrows", noLearningBin.none { it.annotation == "剪贴板" })
 
-        val noLearningBss = PinyinEngine.queryCandidates(
+        val noLearningBss = pinyinEngine.queryCandidates(
             "bss", emptyMap(), settings, now = T0 + 2_000L, isNoLearningField = true
         )
         assertTrue("no-learning field must never recall 滨寿司 via abbr", noLearningBss.none { it.text == "滨寿司" })
 
-        val noLearningRare = PinyinEngine.queryCandidates(
+        val noLearningRare = pinyinEngine.queryCandidates(
             "yaolanju", emptyMap(), settings, now = T0 + 2_000L, isNoLearningField = true
         )
         assertTrue("no-learning field must never recall OOV borrowed term", noLearningRare.none { it.text == "曜澜居" })
