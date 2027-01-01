@@ -163,6 +163,9 @@ internal fun PadKeyImeService.createImeHostBridge(): ImeHostBridge = object : Im
         }
     }
 
+    override fun ensureEnglishDictLoadedAsync() =
+        this@createImeHostBridge.ensureEnglishDictLoadedAsync()
+
     override fun scheduleCloudQuery(lang: InputLanguage, raw: String, query: String) {
         val expectedSeq = composingCoordinator.currentSeq()
         cloudJob = serviceScope.launch {

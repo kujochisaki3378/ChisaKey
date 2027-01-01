@@ -293,7 +293,23 @@ object PinyinFuzzyCorrector {
         return indices
     }
 
-    fun expandSyllable(syl: String, settings: PadKeySettings): List<Pair<String, Double>> {
+    fun expandSyllable(syl: String, settings: PadKeySettings): List<Pair<String, Double>> =
+        expandSyllable(syl, DecoderOptions.from(settings))
+
+    internal fun expandSyllable(syl: String, options: DecoderOptions): List<Pair<String, Double>> {
+        if (syl.isEmpty()) return listOf(syl to 0.0)
+        val c0 = syl[0]
+        val cLast = syl[syl.length - 1]
+        val mayRetro = options.fuzzyRetroflex && (c0 == 'z' || c0 == 'c' || c0 == 's')
+        val mayNasal = options.fuzzyNasal && (cLast == 'n' || cLast == 'g')
+        val maySouthern = options.fuzzyInitialNLFR && (c0 == 'n' || c0 == 'l' || c0 == 'r' || c0 == 'f' || c0 == 'h')
+        if (!mayRetro && !mayNasal && !maySouthern) {
+            return when (syl) {
+                "ni" -> listOf("ni" to 0.0, "nin" to -0.55)
+                "nin" -> listOf("nin" to 0.0, "ni" to -3.80)
+                else -> listOf(syl to 0.0)
+            }
+        }
         val map = LinkedHashMap<String, Double>(6)
         map[syl] = 0.0
 
@@ -311,7 +327,7 @@ object PinyinFuzzyCorrector {
         if (syl == "nin") addIfValid("ni", -3.80)
 
         // Retroflex: zh <-> z, ch <-> c, sh <-> s (calibrated so exact spelling stays #1 for common words)
-        if (settings.fuzzyRetroflex) {
+        if (mayRetro) {
             val baseList = map.entries.toList()
             for ((k, p) in baseList) {
                 val swapped = when {
@@ -330,7 +346,7 @@ object PinyinFuzzyCorrector {
                         k.startsWith("sh") || k.startsWith("s") -> "s_sh"
                         else -> null
                     }
-                    if (pairId != null && settings.isFuzzyPairEnabled(pairId)) {
+                    if (pairId != null && options.isFuzzyPairEnabled(pairId)) {
                         addIfValid(swapped, p - 2.15)
                     }
                 }
@@ -338,7 +354,7 @@ object PinyinFuzzyCorrector {
         }
 
         // Nasal finals: an <-> ang, en <-> eng, in <-> ing (covers ian/iang, uan/uang)
-        if (settings.fuzzyNasal) {
+        if (mayNasal) {
             val baseList = map.entries.toList()
             for ((k, p) in baseList) {
                 val swapped = when {
@@ -357,7 +373,7 @@ object PinyinFuzzyCorrector {
                         k.endsWith("ing") || k.endsWith("in") -> "in_ing"
                         else -> null
                     }
-                    if (pairId != null && settings.isFuzzyPairEnabled(pairId)) {
+                    if (pairId != null && options.isFuzzyPairEnabled(pairId)) {
                         addIfValid(swapped, p - 2.15)
                     }
                 }
@@ -365,35 +381,35 @@ object PinyinFuzzyCorrector {
         }
 
         // Southern initial fuzzies: n <-> l, f <-> h, r <-> l
-        if (settings.fuzzyInitialNLFR) {
+        if (maySouthern) {
             val baseList = map.entries.toList()
             for ((k, p) in baseList) {
                 when {
                     k.startsWith("n") -> {
-                        if (settings.isFuzzyPairEnabled("n_l")) {
+                        if (options.isFuzzyPairEnabled("n_l")) {
                             addIfValid("l" + k.substring(1), p - 2.15)
                         }
                     }
                     k.startsWith("l") -> {
-                        if (settings.isFuzzyPairEnabled("n_l")) {
+                        if (options.isFuzzyPairEnabled("n_l")) {
                             addIfValid("n" + k.substring(1), p - 2.15)
                         }
-                        if (settings.isFuzzyPairEnabled("r_l")) {
+                        if (options.isFuzzyPairEnabled("r_l")) {
                             addIfValid("r" + k.substring(1), p - 2.30)
                         }
                     }
                     k.startsWith("r") -> {
-                        if (settings.isFuzzyPairEnabled("r_l")) {
+                        if (options.isFuzzyPairEnabled("r_l")) {
                             addIfValid("l" + k.substring(1), p - 2.30)
                         }
                     }
                     k.startsWith("f") -> {
-                        if (settings.isFuzzyPairEnabled("f_h")) {
+                        if (options.isFuzzyPairEnabled("f_h")) {
                             addIfValid("h" + k.substring(1), p - 2.15)
                         }
                     }
                     k.startsWith("h") -> {
-                        if (settings.isFuzzyPairEnabled("f_h")) {
+                        if (options.isFuzzyPairEnabled("f_h")) {
                             addIfValid("f" + k.substring(1), p - 2.15)
                         }
                     }
@@ -401,6 +417,7 @@ object PinyinFuzzyCorrector {
             }
         }
 
+        if (map.size == 1) return listOf(syl to 0.0)
         return map.entries.sortedByDescending { it.value }.map { it.key to it.value }
     }
 
@@ -408,25 +425,55 @@ object PinyinFuzzyCorrector {
         syllables: List<String>,
         settings: PadKeySettings,
         maxCombos: Int = 20
+    ): List<Pair<String, Double>> = expandChunkCodes(syllables, DecoderOptions.from(settings), maxCombos)
+
+    internal fun expandChunkCodes(
+        syllables: List<String>,
+        options: DecoderOptions,
+        maxCombos: Int = 20
     ): List<Pair<String, Double>> {
         if (syllables.isEmpty()) return emptyList()
+        if (syllables.size == 1) {
+            val single = expandSyllable(syllables[0], options)
+            return if (single.size > maxCombos) single.subList(0, maxCombos) else single
+        }
+        if (!options.hasAnyFuzzy) {
+            var hasNiOrNin = false
+            for (i in syllables.indices) {
+                val s = syllables[i]
+                if (s == "ni" || s == "nin") {
+                    hasNiOrNin = true
+                    break
+                }
+            }
+            if (!hasNiOrNin) {
+                val joined = if (syllables.size == 1) syllables[0] else buildString(16) {
+                    for (i in syllables.indices) append(syllables[i])
+                }
+                return listOf(joined to 0.0)
+            }
+        }
         val maxPenaltyCutoff = when (syllables.size) {
             1 -> -5.20
             else -> -7.80
         }
         var acc = listOf("" to 0.0)
-        for (syl in syllables) {
-            val variants = expandSyllable(syl, settings).take(4)
-            val next = ArrayList<Pair<String, Double>>(acc.size * variants.size)
-            for ((prefix, p1) in acc) {
-                for ((v, p2) in variants) {
+        for (i in syllables.indices) {
+            val syl = syllables[i]
+            val variants = expandSyllable(syl, options)
+            val vLimit = minOf(4, variants.size)
+            val next = ArrayList<Pair<String, Double>>(acc.size * vLimit)
+            for (ai in acc.indices) {
+                val (prefix, p1) = acc[ai]
+                for (vi in 0 until vLimit) {
+                    val (v, p2) = variants[vi]
                     val totalP = p1 + p2
                     if (totalP >= maxPenaltyCutoff) {
                         next.add((prefix + v) to totalP)
                     }
                 }
             }
-            next.sortByDescending { it.second }
+            if (next.size > 1) next.sortByDescending { it.second }
             acc = if (next.size > maxCombos) next.subList(0, maxCombos) else next
         }
         return acc

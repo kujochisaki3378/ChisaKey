@@ -1,9 +1,17 @@
 package com.padkeyext
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import com.padkeyext.data.db.AppDatabase
+import com.padkeyext.data.english.EnglishBigramIndex
+import com.padkeyext.data.english.EnglishDictIndex
+import com.padkeyext.data.japanese.JapaneseDictIndex
+import com.padkeyext.data.pinyin.ChineseScriptConverter
+import com.padkeyext.data.pinyin.PinyinLatticeDecoder
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.CrashGuard
+import com.padkeyext.data.symbol.RadicalDictIndex
+import com.padkeyext.ime.PadKeyImeService
 
 class PadKeyExtApp : Application() {
 
@@ -14,6 +22,27 @@ class PadKeyExtApp : Application() {
         instance = this
         CrashGuard.install(this)
         runCatching { AppPrefs.init(this) }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level < ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) return
+        EnglishDictIndex.clearPrefixCache()
+        PinyinLatticeDecoder.clearPrefixCache()
+        if (!PadKeyImeService.isSessionActive) {
+            if (JapaneseDictIndex.loadedCount.value > 0) JapaneseDictIndex.release()
+            if (RadicalDictIndex.loadedCount.value > 0) RadicalDictIndex.release()
+            if (EnglishBigramIndex.isLoaded()) EnglishBigramIndex.release()
+            if (!AppPrefs.settings.value.enableTraditionalChinese && ChineseScriptConverter.isLoaded) {
+                ChineseScriptConverter.release()
+            }
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW &&
+                !AppPrefs.settings.value.enableMixedCnEnInput &&
+                EnglishDictIndex.isLoaded()
+            ) {
+                EnglishDictIndex.release()
+            }
+        }
     }
 
     companion object {

@@ -1,5 +1,7 @@
 package com.padkeyext.ime
 
+import com.padkeyext.data.english.EnglishBigramIndex
+import com.padkeyext.data.english.EnglishDictIndex
 import com.padkeyext.data.english.EnglishEngine
 import com.padkeyext.data.japanese.JapaneseDictIndex
 import com.padkeyext.data.pinyin.ChineseScriptConverter
@@ -179,6 +181,10 @@ internal class ImeSessionController(
             InputLanguage.CHINESE -> {
                 if (raw.length >= 2 && raw.startsWith("u") && RadicalDictIndex.loadedCount.value == 0) {
                     host.ensureRadicalDictLoadedAsync(refreshComposing = true, refreshSymbols = false)
+                } else if (settings.enableMixedCnEnInput && raw.length >= 2 &&
+                    (!EnglishDictIndex.isLoaded() || !EnglishBigramIndex.isLoaded())
+                ) {
+                    host.ensureEnglishDictLoadedAsync()
                 }
             }
             InputLanguage.JAPANESE -> {
@@ -186,7 +192,11 @@ internal class ImeSessionController(
                     host.ensureJapaneseDictLoadedAsync(raw, safeCursor)
                 }
             }
-            InputLanguage.ENGLISH -> Unit
+            InputLanguage.ENGLISH -> {
+                if (!EnglishDictIndex.isLoaded() || !EnglishBigramIndex.isLoaded()) {
+                    host.ensureEnglishDictLoadedAsync()
+                }
+            }
         }
 
         val immediateDisplay = ImeSessionHelpers.computeImmediateDisplay(baseRequest)

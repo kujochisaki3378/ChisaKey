@@ -299,6 +299,28 @@ object PinyinDictIndex {
             return out
         }
 
+        /**
+         * Streaming zero-list full-code scan: reads only `word` & `weight` for entries matching
+         * [requiredSyllableCount] and stops early as soon as [action] returns `false`.
+         */
+        fun forEachFullWord(
+            code: String,
+            requiredSyllableCount: Int,
+            action: (word: String, weight: Int) -> Boolean
+        ) {
+            val fkIdx = findFullKeyIndex(code)
+            if (fkIdx < 0) return
+            val eCount = fkEntryCount(fkIdx)
+            val eStart = fkEntryStart(fkIdx)
+            for (i in 0 until eCount) {
+                val packed = buf.getLong(entriesOff + (eStart + i) * 8)
+                if ((entrySylPack(packed) and 0x7) != requiredSyllableCount) continue
+                val word = readWord(entryWOff(packed), entryWLen(packed))
+                val weight = decodeWeightF16(entryWF16(packed))
+                if (!action(word, weight)) break
+            }
+        }
+
         /** Zero-allocation O(1) top-weight lookup (avoids unpacking entire entry bucket). */
         fun lookupTopWeight(code: String): Int {
             val fkIdx = findFullKeyIndex(code)
@@ -691,6 +713,23 @@ object PinyinDictIndex {
     fun lookupFull(code: String): List<DictWord> {
         val m = mappedDict
         return m?.lookupFull(code) ?: legacyFullMap[code].orEmpty()
+    }
+
+    internal fun forEachFullWord(
+        code: String,
+        requiredSyllableCount: Int,
+        action: (word: String, weight: Int) -> Boolean
+    ) {
+        val m = mappedDict
+        if (m != null) {
+            m.forEachFullWord(code, requiredSyllableCount, action)
+            return
+        }
+        val list = legacyFullMap[code] ?: return
+        for (i in list.indices) {
+            val dw = list[i]
+            if (dw.syllableCount == requiredSyllableCount && !action(dw.word, dw.weight)) break
+        }
     }
 
     fun lookupAbbr(abbr: String): List<DictWord> {

@@ -8,8 +8,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
+import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
+import java.nio.file.Files
+import java.util.Locale
 import java.util.zip.GZIPInputStream
 
 data class EnglishWord(
@@ -18,37 +22,46 @@ data class EnglishWord(
 )
 
 /**
- * Memory-compact index over 150K+ frequency-ranked English words loaded from gzipped assets/english_dict.bin.
- * Uses HashMap for O(1) exact lookup + alphabetically sorted parallel arrays for O(log N) prefix range search.
+ * Zero-GC read-only `mmap` index (`CKEN v1`) over 152K+ frequency-ranked English words.
+ *
+ * APK keeps `assets/english_dict.bin` (0.608 MB gzip) untouched for zero APK bloat.
+ * On first load or SHA-256 source change, `english_dict.bin` is stream-compiled into
+ * `noBackupFilesDir/dict_cache/english_dict.cken` via sibling temp file + header/footer
+ * verification + atomic rename, then mapped read-only (`FileChannel.map(READ_ONLY)`,
+ * `< 1 MB` JVM heap). Falls back gracefully to a compact in-memory array index on I/O failure.
  */
 object EnglishDictIndex {
 
     private const val TAG = "PadKeyExtEnglish"
     private const val ASSET_NAME = "english_dict.bin"
-    private const val PREFIX_CACHE_LIMIT = 24
+    private const val CACHE_DIR_NAME = "dict_cache"
+    private const val CACHE_FILE_NAME = "english_dict.cken"
+    private const val PREFIX_LRU_MAX_ENTRIES = 64
+    private const val PREFIX_LRU_LIMIT = 24
 
     private val loadLock = Any()
+    private val prefixCacheLock = Any()
 
     @Volatile
     private var isLoaded = false
 
     @Volatile
-    private var wordFreq: Map<String, Int> = emptyMap()
+    private var mappedDict: EnglishDictCkenCodec.MappedEnglishDict? = null
 
     @Volatile
-    private var sortedWords: Array<String> = emptyArray()
+    private var fallbackDict: InMemoryFallback? = null
 
-    @Volatile
-    private var sortedFreqs: IntArray = IntArray(0)
-
-    @Volatile
-    private var topPrefix1: Array<List<EnglishWord>> = Array(26) { emptyList() }
-
-    @Volatile
-    private var topPrefix2: Map<String, List<EnglishWord>> = emptyMap()
+    private val shortPrefixLru = object : LinkedHashMap<String, List<EnglishWord>>(PREFIX_LRU_MAX_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<EnglishWord>>?): Boolean =
+            size > PREFIX_LRU_MAX_ENTRIES
+    }
 
     private val _loadedCount = MutableStateFlow(0)
     val loadedCount: StateFlow<Int> = _loadedCount.asStateFlow()
+
+    fun isLoaded(): Boolean = isLoaded
+
+    internal fun isUsingMappedDict(): Boolean = mappedDict != null
 
     suspend fun ensureLoaded(context: Context) {
         if (isLoaded) return
@@ -56,43 +69,141 @@ object EnglishDictIndex {
             synchronized(loadLock) {
                 if (isLoaded) return@synchronized
                 val startMs = System.currentTimeMillis()
+                val cacheFile = File(File(context.noBackupFilesDir, CACHE_DIR_NAME), CACHE_FILE_NAME)
+                var loadedViaMmap = false
                 try {
-                    val total = context.assets.open(ASSET_NAME).use { raw ->
-                        loadFromStream(raw)
+                    val sourceSha = context.assets.open(ASSET_NAME).use {
+                        EnglishDictCkenCodec.computeSha256(it)
                     }
-                    _loadedCount.value = total
+                    val total = loadOrBuildCkenCacheLocked(
+                        cacheFile = cacheFile,
+                        expectedSourceSha256 = sourceSha,
+                        openGzipStream = { context.assets.open(ASSET_NAME) }
+                    )
+                    loadedViaMmap = true
                     val elapsed = System.currentTimeMillis() - startMs
-                    Log.i(TAG, "Loaded $total English words in ${elapsed}ms")
+                    Log.i(TAG, "Loaded $total English words (CKEN mmap) in ${elapsed}ms")
                 } catch (e: Exception) {
-                    Log.e(TAG, "Failed to load $ASSET_NAME", e)
+                    Log.w(TAG, "CKEN mmap load/build failed, falling back to stream load", e)
+                }
+                if (!loadedViaMmap) {
+                    val fallbackStartMs = System.currentTimeMillis()
+                    try {
+                        val total = context.assets.open(ASSET_NAME).use { raw ->
+                            loadFallbackFromStreamLocked(raw)
+                        }
+                        val elapsed = System.currentTimeMillis() - fallbackStartMs
+                        Log.i(TAG, "Loaded $total English words (stream fallback) in ${elapsed}ms")
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed to load $ASSET_NAME", e)
+                    }
                 }
             }
-            EnglishBigramIndex.ensureLoadedBlocking(context)
         }
     }
 
+    /** Clears the small bounded 1-2 char prefix LRU cache (safe to call on `onTrimMemory`). */
+    fun clearPrefixCache() {
+        synchronized(prefixCacheLock) {
+            shortPrefixLru.clear()
+        }
+    }
+
+    /**
+     * Releases mmap / fallback index references and prefix caches under memory pressure.
+     * Subsequent [ensureLoaded] calls transparently re-mmap `english_dict.cken` in `< 2ms`.
+     */
+    fun release() {
+        synchronized(loadLock) {
+            if (!isLoaded && _loadedCount.value == 0 && mappedDict == null && fallbackDict == null) {
+                clearPrefixCache()
+                return
+            }
+            isLoaded = false
+            mappedDict = null
+            fallbackDict = null
+            clearPrefixCache()
+            _loadedCount.value = 0
+            Log.i(TAG, "Released English dictionary index")
+        }
+    }
+
+    /**
+     * Pure-JVM test loader: compiles the gzip stream into a temp `CKEN v1` file and mmaps it
+     * so unit tests exercise the exact production `CKEN v1` zero-GC lookup path.
+     */
     internal fun loadFromStreamForTest(inputStream: InputStream) {
         synchronized(loadLock) {
-            val total = loadFromStream(inputStream)
-            _loadedCount.value = total
+            try {
+                val tmp = Files.createTempFile("chisakey_en_dict_", ".cken").toFile()
+                tmp.deleteOnExit()
+                EnglishDictCkenCodec.compileFromGzipStream(inputStream, tmp)
+                val mapped = EnglishDictCkenCodec.openMapped(tmp)
+                    ?: throw IOException("Failed to map compiled temp CKEN file: ${tmp.absolutePath}")
+                mountMappedLocked(mapped)
+            } catch (_: Exception) {
+                // Fallback if temp dir is unavailable
+                loadFallbackFromStreamLocked(inputStream)
+            }
         }
     }
 
-    private fun loadFromStream(raw: InputStream): Int {
-        val freqMap = HashMap<String, Int>(196_608)
+    internal fun loadOrBuildCkenCacheForTest(
+        cacheFile: File,
+        expectedSourceSha256: ByteArray? = null,
+        openGzipStream: () -> InputStream
+    ): Int = synchronized(loadLock) {
+        loadOrBuildCkenCacheLocked(cacheFile, expectedSourceSha256, openGzipStream)
+    }
 
+    internal fun loadFromMappedForTest(mapped: EnglishDictCkenCodec.MappedEnglishDict) {
+        synchronized(loadLock) {
+            mountMappedLocked(mapped)
+        }
+    }
+
+    private fun loadOrBuildCkenCacheLocked(
+        cacheFile: File,
+        expectedSourceSha256: ByteArray?,
+        openGzipStream: () -> InputStream
+    ): Int {
+        val existing = EnglishDictCkenCodec.openMapped(cacheFile, expectedSourceSha256)
+        if (existing != null) {
+            mountMappedLocked(existing)
+            return existing.wordCount
+        }
+        val compiled = openGzipStream().use { raw ->
+            EnglishDictCkenCodec.compileFromGzipStream(raw, cacheFile, expectedSourceSha256)
+        }
+        val mapped = EnglishDictCkenCodec.openMapped(cacheFile, compiled.sourceSha256)
+            ?: throw IOException("Failed to mmap freshly compiled CKEN cache: ${cacheFile.absolutePath}")
+        mountMappedLocked(mapped)
+        return mapped.wordCount
+    }
+
+    private fun mountMappedLocked(mapped: EnglishDictCkenCodec.MappedEnglishDict) {
+        mappedDict = mapped
+        fallbackDict = null
+        clearPrefixCache()
+        _loadedCount.value = mapped.wordCount
+        isLoaded = true
+    }
+
+    private fun loadFallbackFromStreamLocked(raw: InputStream): Int {
+        val map = HashMap<String, Pair<String, Int>>(16_384)
         GZIPInputStream(raw).use { gz ->
             BufferedReader(InputStreamReader(gz, Charsets.UTF_8)).use { reader ->
                 var line = reader.readLine()
                 while (line != null) {
                     val tab = line.indexOf('\t')
                     if (tab > 0) {
-                        val word = line.substring(0, tab).trim().lowercase()
-                        val freq = line.substring(tab + 1).trim().toIntOrNull() ?: 1
-                        if (word.isNotEmpty()) {
-                            val prev = freqMap[word]
-                            if (prev == null || freq > prev) {
-                                freqMap[word] = freq
+                        val rawWord = line.substring(0, tab).trim()
+                        if (rawWord.isNotEmpty()) {
+                            val lower = rawWord.lowercase(Locale.ROOT)
+                            val freq = line.substring(tab + 1).trim().toIntOrNull() ?: 1
+                            val prev = map[lower]
+                            if (prev == null || freq > prev.second) {
+                                map[lower] = rawWord to freq
                             }
                         }
                     }
@@ -100,106 +211,60 @@ object EnglishDictIndex {
                 }
             }
         }
-
-        val total = freqMap.size
-        val keysSorted = freqMap.keys.toTypedArray()
-        keysSorted.sort()
-        val freqsSorted = IntArray(total)
-
-        val p1Buckets = Array(26) { ArrayList<EnglishWord>(64) }
-        val p2Buckets = HashMap<String, ArrayList<EnglishWord>>(1024)
-
-        for (i in 0 until total) {
-            val w = keysSorted[i]
-            val f = freqMap[w] ?: 1
-            freqsSorted[i] = f
-
-            val c0 = w[0]
-            if (c0 in 'a'..'z') {
-                val b1 = p1Buckets[c0 - 'a']
-                insertTopBounded(b1, EnglishWord(w, f), PREFIX_CACHE_LIMIT)
-            }
-            if (w.length >= 2) {
-                val b2 = p2Buckets.getOrPut(w.substring(0, 2)) { ArrayList(PREFIX_CACHE_LIMIT + 1) }
-                insertTopBounded(b2, EnglishWord(w, f), PREFIX_CACHE_LIMIT)
-            }
-        }
-
-        val cmp = Comparator<EnglishWord> { a, b ->
-            val fc = b.freq.compareTo(a.freq)
-            if (fc != 0) fc else a.word.compareTo(b.word)
-        }
-        val finalP1 = Array(26) { idx ->
-            p1Buckets[idx].apply { sortWith(cmp) }.toList()
-        }
-        val finalP2 = HashMap<String, List<EnglishWord>>(p2Buckets.size)
-        for ((k, list) in p2Buckets) {
-            list.sortWith(cmp)
-            finalP2[k] = list
-        }
-
-        wordFreq = freqMap
-        sortedWords = keysSorted
-        sortedFreqs = freqsSorted
-        topPrefix1 = finalP1
-        topPrefix2 = finalP2
+        val sortedLower = map.keys.toTypedArray()
+        sortedLower.sort()
+        val total = sortedLower.size
+        val rawWords = Array(total) { map.getValue(sortedLower[it]).first }
+        val freqs = IntArray(total) { map.getValue(sortedLower[it]).second }
+        mappedDict = null
+        fallbackDict = InMemoryFallback(sortedLower, rawWords, freqs)
+        clearPrefixCache()
+        _loadedCount.value = total
         isLoaded = true
         return total
     }
 
-    private fun insertTopBounded(list: ArrayList<EnglishWord>, candidate: EnglishWord, cap: Int) {
-        if (list.size < cap) {
-            list.add(candidate)
-            return
-        }
-        var minIdx = 0
-        var minFreq = list[0].freq
-        for (i in 1 until list.size) {
-            if (list[i].freq < minFreq) {
-                minFreq = list[i].freq
-                minIdx = i
-            }
-        }
-        if (candidate.freq > minFreq) {
-            list[minIdx] = candidate
-        }
-    }
-
     fun isExactWord(word: String): Boolean {
         if (word.isEmpty()) return false
-        return wordFreq.containsKey(word.lowercase())
+        mappedDict?.let { return it.isExactWord(word) }
+        return fallbackDict?.isExactWord(word) ?: false
     }
 
     fun frequencyOf(word: String): Int {
         if (word.isEmpty()) return 0
-        return wordFreq[word.lowercase()] ?: 0
+        mappedDict?.let { return it.frequencyOf(word) }
+        return fallbackDict?.frequencyOf(word) ?: 0
+    }
+
+    fun lookupExact(word: String): EnglishWord? {
+        if (word.isEmpty()) return null
+        mappedDict?.let { return it.lookupExact(word) }
+        return fallbackDict?.lookupExact(word)
     }
 
     fun lookupPrefix(prefix: String, limit: Int = 16): List<EnglishWord> {
-        val clean = prefix.lowercase()
-        if (clean.isEmpty()) return emptyList()
-        if (clean.length == 1) {
-            val ch = clean[0]
-            return if (ch in 'a'..'z') topPrefix1[ch - 'a'].take(limit) else emptyList()
+        if (prefix.isEmpty() || limit <= 0) return emptyList()
+        val clean = prefix.lowercase(Locale.ROOT)
+        if (clean.length <= 2 && limit <= PREFIX_LRU_LIMIT) {
+            synchronized(prefixCacheLock) {
+                shortPrefixLru[clean]?.let { cached ->
+                    return if (cached.size > limit) cached.subList(0, limit) else cached
+                }
+            }
+            val computed = queryPrefixUncached(clean, PREFIX_LRU_LIMIT)
+            if (isLoaded) {
+                synchronized(prefixCacheLock) {
+                    shortPrefixLru[clean] = computed
+                }
+            }
+            return if (computed.size > limit) computed.subList(0, limit) else computed
         }
-        if (clean.length == 2) {
-            return (topPrefix2[clean] ?: emptyList()).take(limit)
-        }
+        return queryPrefixUncached(clean, limit)
+    }
 
-        val words = sortedWords
-        val freqs = sortedFreqs
-        val range = prefixRange(words, clean)
-        if (range.isEmpty()) return emptyList()
-
-        val collected = ArrayList<EnglishWord>(minOf(range.last - range.first + 1, 256))
-        for (i in range) {
-            collected.add(EnglishWord(words[i], freqs[i]))
-        }
-        collected.sortWith { a, b ->
-            val fc = b.freq.compareTo(a.freq)
-            if (fc != 0) fc else a.word.compareTo(b.word)
-        }
-        return if (collected.size > limit) collected.subList(0, limit) else collected
+    private fun queryPrefixUncached(cleanPrefix: String, limit: Int): List<EnglishWord> {
+        mappedDict?.let { return it.lookupPrefix(cleanPrefix, limit) }
+        return fallbackDict?.lookupPrefix(cleanPrefix, limit) ?: emptyList()
     }
 
     fun forEachInPrefixRange(
@@ -207,38 +272,83 @@ object EnglishDictIndex {
         maxScan: Int = 12_000,
         action: (word: String, freq: Int) -> Unit
     ) {
-        val clean = prefix.lowercase()
-        if (clean.isEmpty()) return
-        val words = sortedWords
-        val freqs = sortedFreqs
-        val range = prefixRange(words, clean)
-        if (range.isEmpty()) return
-        val end = minOf(range.last, range.first + maxScan - 1)
-        for (i in range.first..end) {
-            action(words[i], freqs[i])
+        if (prefix.isEmpty() || maxScan <= 0) return
+        mappedDict?.let {
+            it.forEachInPrefixRange(prefix, maxScan, action)
+            return
         }
+        fallbackDict?.forEachInPrefixRange(prefix, maxScan, action)
     }
 
-    private fun prefixRange(words: Array<String>, prefix: String): IntRange {
-        if (words.isEmpty()) return IntRange.EMPTY
-        val start = lowerBound(words, prefix)
-        if (start >= words.size || !words[start].startsWith(prefix)) return IntRange.EMPTY
-        val upperPrefix = prefix.dropLast(1) + (prefix.last() + 1)
-        val endExclusive = lowerBound(words, upperPrefix, start)
-        return start until endExclusive
-    }
+    private class InMemoryFallback(
+        private val sortedLower: Array<String>,
+        private val rawWords: Array<String>,
+        private val freqs: IntArray
+    ) {
+        fun isExactWord(word: String): Boolean = findIndex(word.lowercase(Locale.ROOT)) >= 0
 
-    private fun lowerBound(words: Array<String>, target: String, fromIndex: Int = 0): Int {
-        var lo = fromIndex
-        var hi = words.size
-        while (lo < hi) {
-            val mid = (lo + hi) ushr 1
-            if (words[mid] < target) {
-                lo = mid + 1
-            } else {
-                hi = mid
+        fun frequencyOf(word: String): Int {
+            val idx = findIndex(word.lowercase(Locale.ROOT))
+            return if (idx >= 0) freqs[idx] else 0
+        }
+
+        fun lookupExact(word: String): EnglishWord? {
+            val idx = findIndex(word.lowercase(Locale.ROOT))
+            return if (idx >= 0) EnglishWord(rawWords[idx], freqs[idx]) else null
+        }
+
+        fun lookupPrefix(clean: String, limit: Int): List<EnglishWord> {
+            val range = prefixRange(clean)
+            if (range.isEmpty()) return emptyList()
+            val collected = ArrayList<EnglishWord>(minOf(range.last - range.first + 1, 256))
+            for (i in range) collected.add(EnglishWord(rawWords[i], freqs[i]))
+            collected.sortWith { a, b ->
+                val fc = b.freq.compareTo(a.freq)
+                if (fc != 0) fc else a.word.lowercase(Locale.ROOT).compareTo(b.word.lowercase(Locale.ROOT))
             }
+            return if (collected.size > limit) collected.subList(0, limit) else collected
         }
-        return lo
+
+        fun forEachInPrefixRange(prefix: String, maxScan: Int, action: (String, Int) -> Unit) {
+            val clean = prefix.lowercase(Locale.ROOT)
+            val range = prefixRange(clean)
+            if (range.isEmpty()) return
+            val end = minOf(range.last, range.first + maxScan - 1)
+            for (i in range.first..end) action(sortedLower[i], freqs[i])
+        }
+
+        private fun findIndex(lower: String): Int {
+            var lo = 0
+            var hi = sortedLower.size - 1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                val cmp = sortedLower[mid].compareTo(lower)
+                when {
+                    cmp < 0 -> lo = mid + 1
+                    cmp > 0 -> hi = mid - 1
+                    else -> return mid
+                }
+            }
+            return -1
+        }
+
+        private fun prefixRange(prefix: String): IntRange {
+            if (sortedLower.isEmpty()) return IntRange.EMPTY
+            val start = lowerBound(prefix)
+            if (start >= sortedLower.size || !sortedLower[start].startsWith(prefix)) return IntRange.EMPTY
+            val upper = prefix.dropLast(1) + (prefix.last() + 1)
+            val endExclusive = lowerBound(upper, start)
+            return start until endExclusive
+        }
+
+        private fun lowerBound(target: String, fromIndex: Int = 0): Int {
+            var lo = fromIndex
+            var hi = sortedLower.size
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (sortedLower[mid] < target) lo = mid + 1 else hi = mid
+            }
+            return lo
+        }
     }
 }

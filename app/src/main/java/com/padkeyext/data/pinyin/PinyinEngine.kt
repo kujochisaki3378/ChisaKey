@@ -454,6 +454,7 @@ object PinyinEngine {
         val clean: String,
         val typoVariants: List<Pair<String, Double>>,
         val settings: PadKeySettings,
+        val decoderOptions: DecoderOptions = DecoderOptions.from(settings),
         val now: Long,
         val contextWord: String,
         val secondaryContextWord: String,
@@ -1055,9 +1056,7 @@ object PinyinEngine {
                 val isThrottledInvalidRaw = !isMutated && inv > 0 && q.minInvalid == 0 && !q.isValidMixed && !q.trailingIncomplete
                 val latticeInput = if (!isMutated && q.rawHasApostrophe) q.rawInput else variantCode
                 val latticeResults = PinyinLatticeDecoder.composeLatticeSentencesDetailed(
-                    rawInput = latticeInput,
-                    settings = q.settings,
-                    now = q.now,
+                    rawInput = latticeInput, options = q.decoderOptions, now = q.now,
                     beamWidth = when {
                         isMutated -> 14
                         isThrottledInvalidRaw -> 12

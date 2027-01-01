@@ -53,33 +53,119 @@ object PinyinSegmenter {
         "za", "zai", "zan", "zang", "zao", "ze", "zei", "zen", "zeng", "zha", "zhai", "zhan", "zhang", "zhao", "zhe", "zhei", "zhen", "zheng", "zhi", "zhong", "zhou", "zhu", "zhua", "zhuai", "zhuan", "zhuang", "zhui", "zhun", "zhuo", "zi", "zong", "zou", "zu", "zuan", "zui", "zun", "zuo"
     )
 
-    private val syllablePrefixes: Set<String> = HashSet<String>(1024).apply {
-        for (syl in syllables) {
-            for (len in 1..syl.length) {
-                add(syl.substring(0, len))
-            }
-        }
-    }
-
     private val validInitials: Set<String> = hashSetOf(
         "b", "p", "m", "f", "d", "t", "n", "l",
         "g", "k", "h", "j", "q", "x",
         "zh", "ch", "sh", "r", "z", "c", "s", "y", "w"
     )
 
-    fun isValidSyllable(s: String): Boolean = s in syllables
+    // Compact flat ASCII Trie (~30 KB) for zero-allocation slice validation and canonical string reuse.
+    private val trieChildren: ShortArray
+    private val trieIsSyllable: BooleanArray
+    private val trieIsPrefix: BooleanArray
+    private val trieIsInitial: BooleanArray
+    private val trieCanonical: Array<String?>
 
-    fun isValidPrefix(prefix: String): Boolean = prefix in syllablePrefixes
+    init {
+        var cap = 1024
+        var children = ShortArray(cap * 26)
+        var isSyl = BooleanArray(cap)
+        var isPref = BooleanArray(cap)
+        var isInit = BooleanArray(cap)
+        var canonical = arrayOfNulls<String>(cap)
+        var nodeCount = 1
 
-    fun isValidInitial(s: String): Boolean = s in validInitials
+        fun ensureNodeCapacity(nextNode: Int) {
+            if (nextNode < cap) return
+            val newCap = cap * 2
+            children = children.copyOf(newCap * 26)
+            isSyl = isSyl.copyOf(newCap)
+            isPref = isPref.copyOf(newCap)
+            isInit = isInit.copyOf(newCap)
+            canonical = canonical.copyOf(newCap)
+            cap = newCap
+        }
+
+        fun insertWord(word: String, markSyllable: Boolean, markPrefix: Boolean, markInitial: Boolean) {
+            var node = 0
+            for (i in 0 until word.length) {
+                val ci = word[i].code - 'a'.code
+                if (ci !in 0..25) return
+                val slot = node * 26 + ci
+                var child = children[slot].toInt()
+                if (child == 0) {
+                    ensureNodeCapacity(nodeCount + 1)
+                    child = nodeCount++
+                    children[slot] = child.toShort()
+                }
+                node = child
+                if (markPrefix) isPref[node] = true
+            }
+            if (markSyllable) isSyl[node] = true
+            if (markInitial) isInit[node] = true
+            if (canonical[node] == null) canonical[node] = word
+        }
+
+        for (syl in syllables) insertWord(syl, markSyllable = true, markPrefix = true, markInitial = false)
+        for (initStr in validInitials) insertWord(initStr, markSyllable = false, markPrefix = false, markInitial = true)
+
+        trieChildren = children.copyOf(nodeCount * 26)
+        trieIsSyllable = isSyl.copyOf(nodeCount)
+        trieIsPrefix = isPref.copyOf(nodeCount)
+        trieIsInitial = isInit.copyOf(nodeCount)
+        trieCanonical = canonical.copyOf(nodeCount)
+    }
+
+    private fun lookupTrieNode(seq: CharSequence, start: Int, end: Int): Int {
+        val len = end - start
+        if (len !in 1..6 || start < 0 || end > seq.length) return 0
+        var node = 0
+        for (i in start until end) {
+            val ci = seq[i].code - 'a'.code
+            if (ci !in 0..25) return 0
+            node = trieChildren[node * 26 + ci].toInt()
+            if (node == 0) return 0
+        }
+        return node
+    }
+
+    fun isValidSyllable(s: String): Boolean = isValidSyllable(s, 0, s.length)
+
+    /** Zero-allocation slice overload for hot lattice & DP loops. */
+    fun isValidSyllable(seq: CharSequence, start: Int, end: Int): Boolean {
+        val node = lookupTrieNode(seq, start, end)
+        return node != 0 && trieIsSyllable[node]
+    }
+
+    fun isValidPrefix(prefix: String): Boolean = isValidPrefix(prefix, 0, prefix.length)
+
+    /** Zero-allocation slice overload for checking valid syllable prefixes. */
+    fun isValidPrefix(seq: CharSequence, start: Int, end: Int): Boolean {
+        val node = lookupTrieNode(seq, start, end)
+        return node != 0 && trieIsPrefix[node]
+    }
+
+    fun isValidInitial(s: String): Boolean = isValidInitial(s, 0, s.length)
+
+    /** Zero-allocation slice overload for checking valid consonant initials. */
+    fun isValidInitial(seq: CharSequence, start: Int, end: Int): Boolean {
+        val node = lookupTrieNode(seq, start, end)
+        return node != 0 && trieIsInitial[node]
+    }
 
     fun allValidSyllables(): Set<String> = syllables
 
     fun isValidMixedSegmentation(segmented: List<String>): Boolean {
-        return segmented.isNotEmpty() && segmented.all { it in syllables || it in validInitials }
+        return segmented.isNotEmpty() && segmented.all { isValidSyllable(it) || isValidInitial(it) }
     }
 
-    fun countInvalidFragments(segmented: List<String>): Int = segmented.count { it !in syllables }
+    fun countInvalidFragments(segmented: List<String>): Int {
+        var count = 0
+        for (i in segmented.indices) {
+            if (!isValidSyllable(segmented[i])) count++
+        }
+        return count
+    }
 
     /**
      * Normalizes user-typed `v` as `ü` after `j`/`q`/`x`/`y` (e.g. `jve` -> `jue`, `xve` -> `xue`,
@@ -104,12 +190,31 @@ object PinyinSegmenter {
     }
 
     fun segment(raw: String): List<String> {
-        val parts = normalizeJqxyV(raw).lowercase().split('\'').filter { it.isNotEmpty() }
-        val result = ArrayList<String>()
-        for (part in parts) {
-            result.addAll(segmentContiguous(part))
+        val norm = normalizeJqxyV(raw)
+        if (!norm.contains('\'')) {
+            val lower = toLowerAsciiFast(norm)
+            return if (lower.isEmpty()) emptyList() else segmentContiguous(lower)
+        }
+        val lower = toLowerAsciiFast(norm)
+        val result = ArrayList<String>(8)
+        var start = 0
+        for (i in 0..lower.length) {
+            if (i == lower.length || lower[i] == '\'') {
+                if (i > start) {
+                    result.addAll(segmentContiguous(lower.substring(start, i)))
+                }
+                start = i + 1
+            }
         }
         return result
+    }
+
+    private fun toLowerAsciiFast(s: String): String {
+        for (i in 0 until s.length) {
+            val c = s[i]
+            if (c in 'A'..'Z' || c.code >= 0x80) return s.lowercase()
+        }
+        return s
     }
 
     /**
@@ -118,43 +223,67 @@ object PinyinSegmenter {
      * merge across a user-specified separator (e.g. `xi'an` strictly separates `xi` and `an`).
      */
     fun buildSyllableLattice(raw: String): SyllableLattice {
-        val lower = normalizeJqxyV(raw).lowercase()
-        val sb = StringBuilder(lower.length)
-        val boundaryPositions = ArrayList<Int>(4)
-        for (ch in lower) {
-            if (ch == '\'') {
-                if (sb.isNotEmpty()) boundaryPositions.add(sb.length)
-            } else if (ch in 'a'..'z') {
-                sb.append(ch)
+        val lower = toLowerAsciiFast(normalizeJqxyV(raw))
+        var isAlreadyClean = true
+        for (i in 0 until lower.length) {
+            val ch = lower[i]
+            if (ch !in 'a'..'z') {
+                isAlreadyClean = false
+                break
             }
         }
-        val clean = sb.toString()
-        val n = clean.length
-        val hardBoundaries = BooleanArray(n + 1)
-        hardBoundaries[0] = true
-        hardBoundaries[n] = true
-        for (pos in boundaryPositions) {
-            if (pos in 1 until n) hardBoundaries[pos] = true
+        val clean: String
+        val hardBoundaries: BooleanArray
+        if (isAlreadyClean) {
+            clean = lower
+            val n = clean.length
+            hardBoundaries = BooleanArray(n + 1)
+            hardBoundaries[0] = true
+            hardBoundaries[n] = true
+        } else {
+            val sb = StringBuilder(lower.length)
+            val boundaryPositions = ArrayList<Int>(4)
+            for (i in 0 until lower.length) {
+                val ch = lower[i]
+                if (ch == '\'') {
+                    if (sb.isNotEmpty()) boundaryPositions.add(sb.length)
+                } else if (ch in 'a'..'z') {
+                    sb.append(ch)
+                }
+            }
+            clean = sb.toString()
+            val n = clean.length
+            hardBoundaries = BooleanArray(n + 1)
+            hardBoundaries[0] = true
+            hardBoundaries[n] = true
+            for (pIdx in boundaryPositions.indices) {
+                val pos = boundaryPositions[pIdx]
+                if (pos in 1 until n) hardBoundaries[pos] = true
+            }
         }
-
+        val n = clean.length
         val edgesFrom = Array<List<LatticeEdge>>(n) { emptyList() }
         for (i in 0 until n) {
             val out = ArrayList<LatticeEdge>(6)
             val maxLen = minOf(6, n - i)
             var foundFullOrInit = false
+            var node = 0
             for (len in 1..maxLen) {
                 val end = i + len
                 // Never cross an interior user-specified apostrophe boundary
                 if (len > 1 && hardBoundaries[end - 1]) break
-                val sub = clean.substring(i, end)
-                val isSyl = sub in syllables
-                val isInit = !isSyl && (sub in validInitials)
+                val ci = clean[end - 1].code - 'a'.code
+                if (ci !in 0..25) break
+                node = trieChildren[node * 26 + ci].toInt()
+                if (node == 0) break
+                val isSyl = trieIsSyllable[node]
+                val isInit = !isSyl && trieIsInitial[node]
                 if (isSyl) {
                     out.add(
                         LatticeEdge(
                             start = i,
                             end = end,
-                            text = sub,
+                            text = trieCanonical[node] ?: clean.substring(i, end),
                             isFullSyllable = true,
                             isInitialAbbr = false
                         )
@@ -165,19 +294,19 @@ object PinyinSegmenter {
                         LatticeEdge(
                             start = i,
                             end = end,
-                            text = sub,
+                            text = trieCanonical[node] ?: clean.substring(i, end),
                             isFullSyllable = false,
                             isInitialAbbr = true
                         )
                     )
                     foundFullOrInit = true
-                } else if (end == n && len >= 2 && sub in syllablePrefixes) {
+                } else if (end == n && len >= 2 && trieIsPrefix[node]) {
                     // Trailing incomplete syllable prefix (e.g. "zhongguor" / "niha")
                     out.add(
                         LatticeEdge(
                             start = i,
                             end = end,
-                            text = sub,
+                            text = clean.substring(i, end),
                             isFullSyllable = false,
                             isInitialAbbr = false,
                             isPrefix = true
@@ -187,15 +316,16 @@ object PinyinSegmenter {
             }
             if (!foundFullOrInit && out.isEmpty()) {
                 // Fallback single character edge so DAG never dead-ends on unusual input
-                val sub = clean.substring(i, i + 1)
+                val n1 = lookupTrieNode(clean, i, i + 1)
+                val sub = if (n1 != 0) trieCanonical[n1] ?: clean.substring(i, i + 1) else clean.substring(i, i + 1)
                 out.add(
                     LatticeEdge(
                         start = i,
                         end = i + 1,
                         text = sub,
                         isFullSyllable = false,
-                        isInitialAbbr = sub in validInitials,
-                        isPrefix = sub in syllablePrefixes
+                        isInitialAbbr = n1 != 0 && trieIsInitial[n1],
+                        isPrefix = n1 != 0 && trieIsPrefix[n1]
                     )
                 )
             }
@@ -218,32 +348,31 @@ object PinyinSegmenter {
         for (i in 0 until n) {
             val maxLen = minOf(6, n - i)
             for (len in maxLen downTo 1) {
-                val sub = s.substring(i, i + len)
-                val isSyl = sub in syllables
+                val end = i + len
+                val node = lookupTrieNode(s, i, end)
+                val isSyl = node != 0 && trieIsSyllable[node]
                 val validBonus = if (isSyl) 10 else if (len == 1) 1 else 0
-                if (!isSyl && len > 1 && !hasSyllableWithPrefix(sub)) continue
+                if (!isSyl && len > 1 && (node == 0 || !trieIsPrefix[node])) continue
 
                 val candCount = dpCount[i] + 1
                 val candValid = dpValid[i] + validBonus
-                val next = i + len
-                if (candCount < dpCount[next] || (candCount == dpCount[next] && candValid > dpValid[next])) {
-                    dpCount[next] = candCount
-                    dpValid[next] = candValid
-                    prevIdx[next] = i
+                if (candCount < dpCount[end] || (candCount == dpCount[end] && candValid > dpValid[end])) {
+                    dpCount[end] = candCount
+                    dpValid[end] = candValid
+                    prevIdx[end] = i
                 }
             }
         }
 
-        val out = ArrayList<String>()
+        val out = ArrayList<String>(8)
         var cur = n
         while (cur > 0) {
             val p = prevIdx[cur].let { if (it < 0) cur - 1 else it }
-            out.add(s.substring(p, cur))
+            val node = lookupTrieNode(s, p, cur)
+            out.add((if (node != 0) trieCanonical[node] else null) ?: s.substring(p, cur))
             cur = p
         }
         out.reverse()
         return out
     }
-
-    private fun hasSyllableWithPrefix(prefix: String): Boolean = prefix in syllablePrefixes
 }

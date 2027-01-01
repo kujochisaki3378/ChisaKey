@@ -29,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import com.padkeyext.data.db.AppDatabase
+import com.padkeyext.data.english.EnglishBigramIndex
 import com.padkeyext.data.english.EnglishDictIndex
 import com.padkeyext.data.english.EnglishEngine
 import com.padkeyext.data.japanese.JapaneseDictIndex
@@ -38,6 +39,7 @@ import com.padkeyext.data.pinyin.PinyinBigramIndex
 import com.padkeyext.data.pinyin.PinyinCollocationLm
 import com.padkeyext.data.pinyin.PinyinDictIndex
 import com.padkeyext.data.pinyin.PinyinEngine
+import com.padkeyext.data.pinyin.PinyinLatticeDecoder
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.CandidatePositionMode
 import com.padkeyext.data.prefs.InputLanguage
@@ -659,6 +661,7 @@ class PadKeyImeService : InputMethodService() {
             requestCursorTracking(true)
             inlineLexicon.syncFloatingImeBar()
             refreshEnglishAutoCap()
+            if (_uiState.value.inputLanguage == InputLanguage.ENGLISH) ensureEnglishDictLoadedAsync()
         } else {
             requestCursorTracking(false)
             inlineLexicon.hideFloatingImeBar()
@@ -941,6 +944,7 @@ class PadKeyImeService : InputMethodService() {
 
     private fun switchLanguageAtomically(next: InputLanguage) {
         if (_uiState.value.composingRaw.isNotEmpty()) commitRawComposing()
+        if (next == InputLanguage.ENGLISH) ensureEnglishDictLoadedAsync()
         val (shouldCap, shouldCapsLock) = computeEnglishAutoCapFlags(next, "")
         _uiState.update {
             it.copy(inputLanguage = next, englishAutoCapRequested = shouldCap, englishAutoCapCapsLock = shouldCapsLock)
@@ -1136,26 +1140,37 @@ class PadKeyImeService : InputMethodService() {
             (state.inputLanguage == InputLanguage.CHINESE && state.composingRaw.startsWith("u", ignoreCase = true)) ||
             (state.overlayState.mode == PanelMode.SYMBOL && state.overlayState.activeTabIndex == SymbolRepository.CAT_RADICAL)
 
+    internal fun ensureEnglishDictLoadedAsync() {
+        if (EnglishDictIndex.isLoaded() && EnglishBigramIndex.isLoaded()) return
+        serviceScope.launch(Dispatchers.IO) {
+            if (!EnglishDictIndex.isLoaded()) EnglishDictIndex.ensureLoaded(applicationContext)
+            if (!EnglishBigramIndex.isLoaded()) EnglishBigramIndex.ensureLoaded(applicationContext)
+        }
+    }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level < ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) return
+        EnglishDictIndex.clearPrefixCache()
+        PinyinLatticeDecoder.clearPrefixCache()
         val st = _uiState.value
-        val currentSettings = AppPrefs.settings.value
-        val canReleaseJa = st.inputLanguage != InputLanguage.JAPANESE && JapaneseDictIndex.loadedCount.value > 0
-        val canReleaseRad = !isUsingRadicalIndex(st) && RadicalDictIndex.loadedCount.value > 0
-        val canReleaseS2t = !currentSettings.enableTraditionalChinese && ChineseScriptConverter.isLoaded
-        if (!canReleaseJa && !canReleaseRad && !canReleaseS2t) return
+        val s = AppPrefs.settings.value
+        val trimEnDict = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        val needWork = (st.inputLanguage != InputLanguage.JAPANESE && JapaneseDictIndex.loadedCount.value > 0) ||
+            (!isUsingRadicalIndex(st) && RadicalDictIndex.loadedCount.value > 0) ||
+            (!s.enableTraditionalChinese && ChineseScriptConverter.isLoaded) ||
+            (st.inputLanguage != InputLanguage.ENGLISH && EnglishBigramIndex.isLoaded()) ||
+            (trimEnDict && st.inputLanguage != InputLanguage.ENGLISH && !s.enableMixedCnEnInput && EnglishDictIndex.isLoaded())
+        if (!needWork) return
         serviceScope.launch(Dispatchers.IO) {
             val latest = _uiState.value
             val latestSettings = AppPrefs.settings.value
-            if (latest.inputLanguage != InputLanguage.JAPANESE && JapaneseDictIndex.loadedCount.value > 0) {
-                JapaneseDictIndex.release()
-            }
-            if (!isUsingRadicalIndex(latest) && RadicalDictIndex.loadedCount.value > 0) {
-                RadicalDictIndex.release()
-            }
-            if (!latestSettings.enableTraditionalChinese && ChineseScriptConverter.isLoaded) {
-                ChineseScriptConverter.release()
+            if (latest.inputLanguage != InputLanguage.JAPANESE && JapaneseDictIndex.loadedCount.value > 0) JapaneseDictIndex.release()
+            if (!isUsingRadicalIndex(latest) && RadicalDictIndex.loadedCount.value > 0) RadicalDictIndex.release()
+            if (!latestSettings.enableTraditionalChinese && ChineseScriptConverter.isLoaded) ChineseScriptConverter.release()
+            if (latest.inputLanguage != InputLanguage.ENGLISH && EnglishBigramIndex.isLoaded()) EnglishBigramIndex.release()
+            if (trimEnDict && latest.inputLanguage != InputLanguage.ENGLISH && !latestSettings.enableMixedCnEnInput && EnglishDictIndex.isLoaded()) {
+                EnglishDictIndex.release()
             }
         }
     }

@@ -88,12 +88,20 @@ internal object PinyinDisplayFormatter {
         spanSyllables: List<String>,
         settings: PadKeySettings,
         maxKeys: Int = 4
+    ): List<String> = expandFuzzyAbbrs(spanSyllables, DecoderOptions.from(settings), maxKeys)
+
+    internal fun expandFuzzyAbbrs(
+        spanSyllables: List<String>,
+        options: DecoderOptions,
+        maxKeys: Int = 4
     ): List<String> {
-        val base = buildString(spanSyllables.size) { spanSyllables.forEach { append(it[0]) } }
-        if (!settings.fuzzyInitialNLFR) return listOf(base)
-        val nLEnabled = settings.isFuzzyPairEnabled("n_l")
-        val rLEnabled = settings.isFuzzyPairEnabled("r_l")
-        val fhEnabled = settings.isFuzzyPairEnabled("f_h")
+        val base = buildString(spanSyllables.size) {
+            for (i in spanSyllables.indices) append(spanSyllables[i][0])
+        }
+        if (!options.fuzzyInitialNLFR) return listOf(base)
+        val nLEnabled = options.isFuzzyPairEnabled("n_l")
+        val rLEnabled = options.isFuzzyPairEnabled("r_l")
+        val fhEnabled = options.isFuzzyPairEnabled("f_h")
         var acc = listOf("")
         for (syl in spanSyllables) {
             val c = syl[0]
@@ -126,6 +134,12 @@ internal object PinyinDisplayFormatter {
         pyField: String,
         spanSyllables: List<String>,
         settings: PadKeySettings
+    ): Double? = matchMixedSyllables(pyField, spanSyllables, DecoderOptions.from(settings))
+
+    internal fun matchMixedSyllables(
+        pyField: String,
+        spanSyllables: List<String>,
+        options: DecoderOptions
     ): Double? {
         if (pyField.isEmpty()) return null
         val wordSyls = pyField.split(' ')
@@ -136,7 +150,7 @@ internal object PinyinDisplayFormatter {
             val target = wordSyls[k]
             if (input == target) continue
             if (PinyinSegmenter.isValidSyllable(input)) {
-                val fuzzyMatch = PinyinFuzzyCorrector.expandSyllable(input, settings)
+                val fuzzyMatch = PinyinFuzzyCorrector.expandSyllable(input, options)
                     .firstOrNull { it.first == target } ?: return null
                 penalty += fuzzyMatch.second
             } else if (PinyinSegmenter.isValidInitial(input)) {
@@ -144,21 +158,21 @@ internal object PinyinDisplayFormatter {
                 if (exactInitial) {
                     penalty += if (input.length == 2) -0.75 else -0.85
                 } else {
-                    val retroflexFuzzy = settings.fuzzyRetroflex && (
-                        (input == "zh" && target.startsWith("z") && settings.isFuzzyPairEnabled("z_zh")) ||
-                            (input == "ch" && target.startsWith("c") && settings.isFuzzyPairEnabled("c_ch")) ||
-                            (input == "sh" && target.startsWith("s") && settings.isFuzzyPairEnabled("s_sh")) ||
-                            (input == "z" && target.startsWith("zh") && settings.isFuzzyPairEnabled("z_zh")) ||
-                            (input == "c" && target.startsWith("ch") && settings.isFuzzyPairEnabled("c_ch")) ||
-                            (input == "s" && target.startsWith("sh") && settings.isFuzzyPairEnabled("s_sh"))
+                    val retroflexFuzzy = options.fuzzyRetroflex && (
+                        (input == "zh" && target.startsWith("z") && options.isFuzzyPairEnabled("z_zh")) ||
+                            (input == "ch" && target.startsWith("c") && options.isFuzzyPairEnabled("c_ch")) ||
+                            (input == "sh" && target.startsWith("s") && options.isFuzzyPairEnabled("s_sh")) ||
+                            (input == "z" && target.startsWith("zh") && options.isFuzzyPairEnabled("z_zh")) ||
+                            (input == "c" && target.startsWith("ch") && options.isFuzzyPairEnabled("c_ch")) ||
+                            (input == "s" && target.startsWith("sh") && options.isFuzzyPairEnabled("s_sh"))
                         )
-                    val southernFuzzy = settings.fuzzyInitialNLFR && (
-                        (input == "n" && target.startsWith("l") && settings.isFuzzyPairEnabled("n_l")) ||
-                            (input == "l" && target.startsWith("n") && settings.isFuzzyPairEnabled("n_l")) ||
-                            (input == "l" && target.startsWith("r") && settings.isFuzzyPairEnabled("r_l")) ||
-                            (input == "r" && target.startsWith("l") && settings.isFuzzyPairEnabled("r_l")) ||
-                            (input == "f" && target.startsWith("h") && settings.isFuzzyPairEnabled("f_h")) ||
-                            (input == "h" && target.startsWith("f") && settings.isFuzzyPairEnabled("f_h"))
+                    val southernFuzzy = options.fuzzyInitialNLFR && (
+                        (input == "n" && target.startsWith("l") && options.isFuzzyPairEnabled("n_l")) ||
+                            (input == "l" && target.startsWith("n") && options.isFuzzyPairEnabled("n_l")) ||
+                            (input == "l" && target.startsWith("r") && options.isFuzzyPairEnabled("r_l")) ||
+                            (input == "r" && target.startsWith("l") && options.isFuzzyPairEnabled("r_l")) ||
+                            (input == "f" && target.startsWith("h") && options.isFuzzyPairEnabled("f_h")) ||
+                            (input == "h" && target.startsWith("f") && options.isFuzzyPairEnabled("f_h"))
                         )
                     if (!retroflexFuzzy && !southernFuzzy) return null
                     // Strong acoustic-channel cost for fuzzy initial substitution so exact initials always win

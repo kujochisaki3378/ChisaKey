@@ -48,6 +48,7 @@ internal interface ImeHostBridge {
     fun refreshEnglishAutoCap()
     fun ensureRadicalDictLoadedAsync(refreshComposing: Boolean, refreshSymbols: Boolean)
     fun ensureJapaneseDictLoadedAsync(raw: String, cursorPos: Int)
+    fun ensureEnglishDictLoadedAsync() {}
     fun scheduleCloudQuery(lang: InputLanguage, raw: String, query: String)
     fun cancelCloudQuery()
     fun recordChineseWordCommit(code: String, word: String)
