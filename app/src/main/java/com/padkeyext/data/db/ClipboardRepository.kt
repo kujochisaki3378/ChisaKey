@@ -18,11 +18,9 @@ import kotlinx.coroutines.sync.withLock
 /**
  * Single source of truth for clipboard capture, persistence and overlay filtering.
  *
- * Before this object existed the IME ([com.padkeyext.ime.ImeClipboardController]) and the
- * accessibility overlay ([com.padkeyext.service.KeyInterceptAccessibilityService]) each carried
- * their own copy of `isSensitiveClip` / `extractSafeClipboardText` / `saveClipboardText` /
- * `buildFilteredClipItems`. The two copies were behaviorally identical; this repository is the
- * union of them, so both callers keep the exact same ordering/filtering/trim semantics.
+ * Centralizes `isSensitiveClip` / `extractSafeClipboardText` / `saveClipboardText` /
+ * `buildFilteredClipItems` so IME clipboard capture and overlay display keep identical
+ * ordering, filtering, and trim semantics.
  */
 object ClipboardRepository {
 
@@ -42,7 +40,7 @@ object ClipboardRepository {
 
     /**
      * Short-term dedupe window to prevent duplicate concurrent Room writes for the exact same
-     * clipboard text (e.g. when both IME and AccessibilityService observe a copy or startup).
+     * clipboard text (e.g. when repeated system callbacks or startup sync observe the same copy).
      */
     const val DUPLICATE_SAVE_WINDOW_MS = 1_000L
 

@@ -29,7 +29,7 @@
 
 ## 3. Git 仓库大文件卫生规范
 
-1. **禁止提交原始语料/中间产物**：`.gram`、解压后的 `.yaml` / `.tsv` 字典、`__pycache__/` 均不得提交进 Git。
+1. **禁止提交原始语料/中间产物**：`.gram`、解压后的 `.yaml` / `.tsv`（含历史 `scripts/pinyin_dict_source.tsv.gz`）字典、`__pycache__/` 均不得提交进 Git。如需本地重建 `pinyin_dict.bin` / `pinyin_bigram.bin`，请从 GitHub `amzxyz/rime-wanxiang-data`（CC-BY-4.0，`dict-nightly` Release）下载词库压缩包解压到仓库外目录后执行 `py scripts/build_pinyin_mmap.py --wanxiang-dir <unpacked_dicts_dir> --tier full50`。
 2. **许可证红线**：仅允许使用 CC-BY-4.0 万象数据，**严禁**复制 GPLv3 数据（如 `rime-ice` 词库）进正式资产。
 3. **每次更新 `.bin` 后必须校验**：
    ```bash

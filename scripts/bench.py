@@ -60,7 +60,6 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
 
 DEFAULT_JAVA_HOME = r"C:\Program Files\Java\jdk-21.0.12"
-DEFAULT_ANDROID_HOME = r"C:\Users\kaoruko\AppData\Local\Android\Sdk"
 
 DEFAULT_DATASET = "benchmark/datasets/zh_pinyin_v01.jsonl"
 DEFAULT_OUTPUT = "benchmark/results/latest.json"
@@ -183,7 +182,7 @@ def print_table(headers, rows, aligns=None):
 
 
 def shell_join(command):
-    if os.name == "nt":
+    if sys.platform.startswith("win"):
         return subprocess.list2cmdline(command)
     return " ".join(shlex.quote(part) for part in command)
 
@@ -366,15 +365,67 @@ def worst_cases(cases, limit=10):
 
 
 def _default_java_home():
-    if os.name == "nt":
+    if sys.platform.startswith("win"):
         return DEFAULT_JAVA_HOME
     return os.environ.get("JAVA_HOME") or ""
 
 
-def _default_android_home():
-    if os.name == "nt":
-        return DEFAULT_ANDROID_HOME
-    return os.environ.get("ANDROID_HOME") or ""
+def _unescape_java_properties(raw):
+    out = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = raw[i + 1]
+            if nxt == "n":
+                out.append("\n")
+            elif nxt == "r":
+                out.append("\r")
+            elif nxt == "t":
+                out.append("\t")
+            else:
+                out.append(nxt)
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _read_local_properties_sdk_dir(repo_root):
+    props_path = Path(repo_root) / "local.properties"
+    if not props_path.is_file():
+        return None
+    try:
+        lines = props_path.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return None
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#") or line.startswith("!"):
+            continue
+        if "=" in line:
+            key, val = line.split("=", 1)
+        elif ":" in line:
+            key, val = line.split(":", 1)
+        else:
+            continue
+        if key.strip() == "sdk.dir":
+            resolved = _unescape_java_properties(val.strip())
+            return resolved or None
+    return None
+
+
+def _resolve_android_sdk(env, repo_root):
+    for var_name in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        val = (env.get(var_name) or "").strip()
+        if val:
+            return val, var_name
+    local_sdk = _read_local_properties_sdk_dir(repo_root)
+    if local_sdk:
+        return local_sdk, "local.properties"
+    return None, None
 
 
 def seed_gradle_wrapper(gradle_user_home, user_gradle_home):
@@ -462,25 +513,39 @@ def prepare_run_environment():
     java_home = env.get("JAVA_HOME")
     if not java_home:
         java_home = _default_java_home()
-        if java_home:
+        if java_home and Path(java_home).is_dir():
             env["JAVA_HOME"] = java_home
             info.append("JAVA_HOME       : " + java_home + " (auto-set)")
-            if os.name == "nt" and not Path(java_home).is_dir():
-                warnings.append("JAVA_HOME does not exist: " + java_home)
+        elif java_home:
+            warnings.append("JAVA_HOME default path does not exist: " + java_home)
     else:
         info.append("JAVA_HOME       : " + java_home + " (inherited)")
 
-    android_home = env.get("ANDROID_HOME") or _default_android_home()
-    if not env.get("ANDROID_HOME") and android_home:
+    android_home, android_src = _resolve_android_sdk(env, REPO_ROOT)
+    if not android_home:
+        die(
+            "Android SDK not found. Set ANDROID_HOME or ANDROID_SDK_ROOT, "
+            "or configure sdk.dir in " + str(REPO_ROOT / "local.properties")
+        )
+    if not Path(android_home).is_dir():
+        die(
+            "Android SDK directory not found ("
+            + str(android_src)
+            + "): "
+            + android_home
+            + "\nSet ANDROID_HOME / ANDROID_SDK_ROOT or fix sdk.dir in "
+            + str(REPO_ROOT / "local.properties")
+        )
+    if not env.get("ANDROID_HOME"):
         env["ANDROID_HOME"] = android_home
-        info.append("ANDROID_HOME    : " + android_home + " (auto-set)")
+        info.append("ANDROID_HOME    : " + android_home + " (from " + str(android_src) + ")")
     else:
-        info.append("ANDROID_HOME    : " + str(env.get("ANDROID_HOME") or "-") + " (inherited)")
-    if not env.get("ANDROID_SDK_ROOT") and android_home:
+        info.append("ANDROID_HOME    : " + android_home + " (inherited)")
+    if not env.get("ANDROID_SDK_ROOT"):
         env["ANDROID_SDK_ROOT"] = android_home
-        info.append("ANDROID_SDK_ROOT: " + android_home + " (auto-set)")
-    if android_home and not Path(android_home).is_dir():
-        warnings.append("Android SDK directory not found: " + android_home)
+        info.append("ANDROID_SDK_ROOT: " + android_home + " (from " + str(android_src) + ")")
+    else:
+        info.append("ANDROID_SDK_ROOT: " + env["ANDROID_SDK_ROOT"] + " (inherited)")
 
     user_gradle_home = Path.home() / ".gradle"
     gradle_user_home = env.get("GRADLE_USER_HOME")
@@ -528,7 +593,8 @@ def prepare_run_environment():
 
 
 def gradle_command(offline):
-    wrapper = REPO_ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew")
+    is_win = sys.platform.startswith("win")
+    wrapper = REPO_ROOT / ("gradlew.bat" if is_win else "gradlew")
     if not wrapper.is_file():
         die("Gradle wrapper not found: " + str(wrapper))
     arguments = [
@@ -542,7 +608,7 @@ def gradle_command(offline):
     ]
     if offline:
         arguments.append("--offline")
-    if os.name == "nt":
+    if is_win:
         return ["cmd.exe", "/c", str(wrapper)] + arguments
     if os.access(str(wrapper), os.X_OK):
         return [str(wrapper)] + arguments

@@ -18,7 +18,6 @@
 | `ui/` | 设置 App 主壳（9 Tab）与预览/编辑页面 | `MainActivity.kt`、`SettingsHomeAndLexiconPages.kt`、`SettingsPinyinAndCandidateSection.kt`、`SettingsSoftKeyboardSections.kt`、`SettingsSymbolsSection.kt`、`SettingsAppearanceSection.kt`、`SettingsGeneralAndHardwareSections.kt`、`SettingsLexiconSection.kt`、`SettingsVisualHub.kt`、`SettingsLivePreview.kt` |
 | `ui/overlay/` | 剪贴板与符号面板悬浮 UI | `OverlayPanel.kt`、`OverlaySymbolPanel.kt`、`OverlaySymbolTrackpad.kt`、`OverlayClipboardPanel.kt` |
 | `overlay/` | 悬浮窗定位、候选条跟随窗口生命周期管理 | `OverlayWindowManager.kt`、`FloatingImeBarManager.kt`、`CandidatePositionCalculator.kt` |
-| `service/` | 无障碍剪贴板监听与文本注入辅助 | `KeyInterceptAccessibilityService.kt`、`TextInjector.kt` |
 | `data/input/` | 智能标点、洗链、括号回中、光标位置映射、动态键位热区模型 | `SmartInputHelper.kt`、`DynamicKeyHitModel.kt` |
 
 ---
@@ -67,7 +66,7 @@ _uiState: MutableStateFlow<ImeUiState>
 4. **不要在 `@Composable` 正文直接读 `StateFlow.value`**：会导致 Compose Lint `StateFlowValueCalledInComposition` 报错；请用 `collectAsState()`（窄 Slice）或 `LaunchedEffect(Unit) { flow.collect { ... } }`。
 5. **保持模块门面稳定**：`PinyinEngine` 对 `PinyinDisplayFormatter`、`PinyinExtraRecall`、`PinyinLatticeDecoder`、`PinyinContextPredictor` 保持薄门面转发，由 `pinyinModularFacadesMatchExtractedModules` 守卫。
 6. **单向分层红线**：`data/` 下任何文件不得反向依赖 `ime/` 或 `ui/`，由 `dataLayerNeverDependsOnImeOrUi` 守卫（纯数学模型 `DynamicKeyHitModel` 已迁入 `data/input/`）。
-7. **单文件行数上限红线**：新增及已拆分文件严格 `<= 900` 行，历史大文件登记在只减不增的 `legacyCeilings` 清单中，由 `refactoredFilesRespectLineCeiling` 守卫（当前遗留 19 个）。
+7. **单文件行数上限红线**：新增及已拆分文件严格 `<= 900` 行，历史大文件登记在只减不增的 `legacyCeilings` 清单中，由 `refactoredFilesRespectLineCeiling` 守卫（当前遗留 18 个）。
 8. **词库缓存显式纪元**：所有词库、二元、LM 与热词重载/变更必须递增 `PinyinLexiconEpoch`，解码器前缀缓存键读取该纪元自动失效。
 
 ---

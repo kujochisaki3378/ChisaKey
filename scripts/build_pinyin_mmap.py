@@ -4,8 +4,10 @@ Builds two zero-GC, uncompressed mmap-ready binary assets for ChisaKey (~20 MB R
   1. app/src/main/assets/pinyin_dict.bin   (magic "CKPD", v3)
   2. app/src/main/assets/pinyin_bigram.bin (magic "CKBG", v1)
 
-Supports compiling directly from CC-BY-4.0 Wanxiang Pinyin (`amzxyz/rime-wanxiang-data`)
-via `--wanxiang-dir <unpacked_dicts_dir>`, with automatic fallback to `scripts/pinyin_dict_source.tsv.gz`.
+Supports compiling directly from CC-BY-4.0 Wanxiang Pinyin (`amzxyz/rime-wanxiang-data`,
+`dict-nightly` release) via `--wanxiang-dir <unpacked_dicts_dir>`.
+Raw source corpora (such as legacy `pinyin_dict_source.tsv.gz`) are intentionally excluded
+from Git per `docs/ASSETS_MANIFEST.md` section 3; keep unpacked corpora outside the repo.
 """
 
 from __future__ import annotations
@@ -916,6 +918,12 @@ def main():
             build_bigram_binary(bigram_entries, max_vocab=58_000, max_edges=520_000)
     else:
         entries = load_legacy_source_entries()
+        if not entries:
+            raise SystemExit(
+                "No dictionary source found. Raw corpora are not tracked in Git.\n"
+                "Download CC-BY-4.0 `amzxyz/rime-wanxiang-data` (`dict-nightly`) locally and run:\n"
+                "  py scripts/build_pinyin_mmap.py --wanxiang-dir <unpacked_dicts_dir> --tier full50"
+            )
         print(f"Loaded {len(entries)} source entries from {SRC_GZ.name}")
         build_dict_binary(entries)
         if not args.skip_bigram:

@@ -408,24 +408,119 @@ class SettingsAndArchitectureContractTest {
 
     @Test
     fun dataLayerNeverDependsOnImeOrUi() {
+        val forbiddenRef = Regex("""com\.padkeyext\.(ime|ui|overlay|service)\.""")
+        // Self-check: ensure both imports and FQN calls are caught while comments are stripped.
+        assertTrue(forbiddenRef.containsMatchIn(stripKotlinComments("import com.padkeyext.ime.Foo")))
+        assertTrue(forbiddenRef.containsMatchIn(stripKotlinComments("val x = com.padkeyext.ime.SoftHapticFeedback.isVivoOriginOs")))
+        assertTrue(forbiddenRef.containsMatchIn(stripKotlinComments("val y = com.padkeyext.overlay.OverlayWindowManager")))
+        assertFalse(forbiddenRef.containsMatchIn(stripKotlinComments("// com.padkeyext.ime.Foo\n/* com.padkeyext.service.Bar */")))
+
         val dataDir = resolveProjectFile("src/main/java/com/padkeyext/data")
         val violations = mutableListOf<String>()
         dataDir.walkTopDown()
             .filter { it.isFile && it.extension == "kt" }
             .forEach { file ->
-                file.readLines(Charsets.UTF_8).forEachIndexed { idx, line ->
-                    val trimmed = line.trim()
-                    if (trimmed.startsWith("import com.padkeyext.ime.") ||
-                        trimmed.startsWith("import com.padkeyext.ui.")
-                    ) {
-                        violations.add("${file.name}:${idx + 1} -> $trimmed")
+                val stripped = stripKotlinComments(file.readText(Charsets.UTF_8))
+                stripped.lines().forEachIndexed { idx, line ->
+                    if (forbiddenRef.containsMatchIn(line)) {
+                        violations.add("${file.name}:${idx + 1} -> ${line.trim()}")
                     }
                 }
             }
         assertTrue(
-            "Unidirectional layering violation (data/* must not import ime/* or ui/*): $violations",
+            "Unidirectional layering violation (data/* must not reference ime/*, ui/*, overlay/*, or service/*): $violations",
             violations.isEmpty()
         )
+    }
+
+    /**
+     * Strips Kotlin single-line (`// ...`) and block (`/* ... */`, including nested) comments
+     * while preserving newlines (so reported line numbers stay accurate) and string/char literals.
+     */
+    private fun stripKotlinComments(source: String): String {
+        val out = StringBuilder(source.length)
+        var i = 0
+        val n = source.length
+        while (i < n) {
+            val c = source[i]
+            when {
+                // Raw triple-quoted string
+                c == '"' && i + 2 < n && source[i + 1] == '"' && source[i + 2] == '"' -> {
+                    out.append("\"\"\"")
+                    i += 3
+                    while (i < n) {
+                        if (source[i] == '"' && i + 2 < n && source[i + 1] == '"' && source[i + 2] == '"') {
+                            out.append("\"\"\"")
+                            i += 3
+                            break
+                        }
+                        out.append(source[i])
+                        i++
+                    }
+                }
+                // Normal string literal
+                c == '"' -> {
+                    out.append(c)
+                    i++
+                    while (i < n) {
+                        val sc = source[i]
+                        out.append(sc)
+                        i++
+                        if (sc == '\\' && i < n) {
+                            out.append(source[i])
+                            i++
+                        } else if (sc == '"') {
+                            break
+                        }
+                    }
+                }
+                // Char literal
+                c == '\'' -> {
+                    out.append(c)
+                    i++
+                    while (i < n) {
+                        val cc = source[i]
+                        out.append(cc)
+                        i++
+                        if (cc == '\\' && i < n) {
+                            out.append(source[i])
+                            i++
+                        } else if (cc == '\'') {
+                            break
+                        }
+                    }
+                }
+                // Single-line comment
+                c == '/' && i + 1 < n && source[i + 1] == '/' -> {
+                    i += 2
+                    while (i < n && source[i] != '\n') {
+                        i++
+                    }
+                }
+                // Block comment (supports Kotlin nesting)
+                c == '/' && i + 1 < n && source[i + 1] == '*' -> {
+                    var depth = 1
+                    i += 2
+                    while (i < n && depth > 0) {
+                        if (source[i] == '/' && i + 1 < n && source[i + 1] == '*') {
+                            depth++
+                            i += 2
+                        } else if (source[i] == '*' && i + 1 < n && source[i + 1] == '/') {
+                            depth--
+                            i += 2
+                        } else {
+                            if (source[i] == '\n') out.append('\n')
+                            i++
+                        }
+                    }
+                }
+                else -> {
+                    out.append(c)
+                    i++
+                }
+            }
+        }
+        return out.toString()
     }
 
     @Test
@@ -445,7 +540,6 @@ class SettingsAndArchitectureContractTest {
             "ime/ImeHardwareKeyboardRouter.kt" to 1032,
             "ui/overlay/OverlayClipboardPanel.kt" to 1028,
             "data/symbol/SymbolRepository.kt" to 1009,
-            "data/pinyin/PinyinDictIndex.kt" to 945,
             "ui/overlay/OverlayPanel.kt" to 936,
             "ui/SettingsAppearanceSection.kt" to 934,
             "data/english/EnglishEngine.kt" to 929,

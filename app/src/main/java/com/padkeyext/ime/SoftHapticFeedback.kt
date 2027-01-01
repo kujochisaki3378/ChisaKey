@@ -6,6 +6,7 @@ import android.view.HapticFeedbackConstants
 import android.view.View
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.CrashGuard
+import com.padkeyext.data.prefs.DeviceRomCompat
 import com.padkeyext.data.prefs.SoftHapticStrength
 
 enum class SoftHapticKind {
@@ -30,11 +31,8 @@ enum class SoftHapticKind {
  */
 object SoftHapticFeedback {
 
-    val isVivoOriginOs: Boolean by lazy {
-        val m = (Build.MANUFACTURER ?: "").lowercase()
-        val b = (Build.BRAND ?: "").lowercase()
-        m.contains("vivo") || b.contains("vivo") || b.contains("iqoo")
-    }
+    val isVivoOriginOs: Boolean
+        get() = DeviceRomCompat.isVivoOriginOs
 
     @Volatile
     private var lastLoggedSignature: String? = null

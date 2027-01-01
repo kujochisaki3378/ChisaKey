@@ -38,7 +38,6 @@ RESULTS_DIR = ROOT / "benchmark" / "results"
 COMPETITORS_DIR = ROOT / "benchmark" / "competitors"
 
 DEFAULT_JAVA_HOME = r"C:\Program Files\Java\jdk-21.0.12"
-DEFAULT_ANDROID_HOME = r"C:\Users\kaoruko\AppData\Local\Android\Sdk"
 DEFAULT_BASELINE = RESULTS_DIR / "chisa_v173_p25_blind.json"
 
 DATASETS = (
@@ -111,12 +110,96 @@ def configure_stdio() -> None:
                 pass
 
 
+def _unescape_java_properties(raw: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = raw[i + 1]
+            if nxt == "n":
+                out.append("\n")
+            elif nxt == "r":
+                out.append("\r")
+            elif nxt == "t":
+                out.append("\t")
+            else:
+                out.append(nxt)
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def read_local_properties_sdk_dir(repo_root: Path) -> str | None:
+    props_path = repo_root / "local.properties"
+    if not props_path.is_file():
+        return None
+    try:
+        lines = props_path.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return None
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#") or line.startswith("!"):
+            continue
+        if "=" in line:
+            key, val = line.split("=", 1)
+        elif ":" in line:
+            key, val = line.split(":", 1)
+        else:
+            continue
+        if key.strip() == "sdk.dir":
+            resolved = _unescape_java_properties(val.strip())
+            return resolved or None
+    return None
+
+
+def resolve_android_sdk(env: dict[str, str], repo_root: Path) -> tuple[str, str]:
+    for var_name in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        val = (env.get(var_name) or "").strip()
+        if val:
+            if not Path(val).is_dir():
+                raise RuntimeError(
+                    f"Android SDK directory from {var_name} does not exist: {val}"
+                )
+            return val, var_name
+    local_sdk = read_local_properties_sdk_dir(repo_root)
+    if local_sdk:
+        if not Path(local_sdk).is_dir():
+            raise RuntimeError(
+                f"Android SDK directory from local.properties (sdk.dir) does not exist: {local_sdk}"
+            )
+        return local_sdk, "local.properties"
+    raise RuntimeError(
+        "Android SDK not found. Set ANDROID_HOME or ANDROID_SDK_ROOT, "
+        f"or configure sdk.dir in {repo_root / 'local.properties'}."
+    )
+
+
+def gradle_wrapper_cmd() -> list[str]:
+    if sys.platform.startswith("win"):
+        wrapper = ROOT / "gradlew.bat"
+        if not wrapper.is_file():
+            raise RuntimeError(f"Gradle wrapper not found: {wrapper}")
+        return ["cmd.exe", "/c", str(wrapper)]
+    wrapper = ROOT / "gradlew"
+    if not wrapper.is_file():
+        raise RuntimeError(f"Gradle wrapper not found: {wrapper}")
+    if os.access(str(wrapper), os.X_OK):
+        return [str(wrapper)]
+    return ["sh", str(wrapper)]
+
+
 def build_env() -> dict[str, str]:
     env = os.environ.copy()
-    if not env.get("JAVA_HOME") and Path(DEFAULT_JAVA_HOME).is_dir():
+    if sys.platform.startswith("win") and not env.get("JAVA_HOME") and Path(DEFAULT_JAVA_HOME).is_dir():
         env["JAVA_HOME"] = DEFAULT_JAVA_HOME
-    if not env.get("ANDROID_HOME") and Path(DEFAULT_ANDROID_HOME).is_dir():
-        env["ANDROID_HOME"] = DEFAULT_ANDROID_HOME
+    android_sdk, _ = resolve_android_sdk(env, ROOT)
+    env["ANDROID_HOME"] = android_sdk
+    env["ANDROID_SDK_ROOT"] = android_sdk
     return env
 
 
@@ -185,7 +268,11 @@ def main() -> int:
     args = parser.parse_args()
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-    env = build_env()
+    try:
+        env = build_env()
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     py_exe = sys.executable
     t_all = time.perf_counter()
 
@@ -203,7 +290,7 @@ def main() -> int:
 
     # ── Stage 2: Full JVM unit tests (+ optional lint) ──
     if not args.quick:
-        gradle_cmd = ["cmd.exe", "/c", str(ROOT / "gradlew.bat"), ":app:testDebugUnitTest"]
+        gradle_cmd = gradle_wrapper_cmd() + [":app:testDebugUnitTest"]
         if args.with_lint:
             gradle_cmd.append(":app:lintDebug")
         gradle_cmd.append("--console=plain")

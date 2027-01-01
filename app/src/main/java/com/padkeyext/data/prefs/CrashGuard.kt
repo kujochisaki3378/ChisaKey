@@ -255,7 +255,7 @@ object CrashGuard {
             }?.joinToString("; ").orEmpty()
         }.getOrDefault("err")
 
-        val isVivo = com.padkeyext.ime.SoftHapticFeedback.isVivoOriginOs
+        val isVivo = DeviceRomCompat.isVivoOriginOs
         val compatEff = s.softHapticCompatChannel || isVivo
         val dictsSummary = runCatching {
             "pinyin=${com.padkeyext.data.pinyin.PinyinDictIndex.loadedCount.value}, " +

@@ -2,7 +2,6 @@ package com.padkeyext.data.pinyin
 
 import android.content.Context
 import android.util.Log
-import com.padkeyext.data.prefs.AppPrefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -13,8 +12,6 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
@@ -30,8 +27,8 @@ data class DictWord(
 )
 
 /**
- * Zero-GC memory-mapped index over ~100K rime-ice single characters, base phrases, and idioms
- * (`pinyin_dict.bin`, magic "CKPD" v2), plus optional local hotwords cache.
+ * Zero-GC memory-mapped index over offline single characters, base phrases, and idioms
+ * (`pinyin_dict.bin`, magic "CKPD" v2..v4).
  *
  * On Android, `pinyin_dict.bin` is stored uncompressed (`noCompress += "bin"`) and mapped directly
  * via `AssetFileDescriptor` + `FileChannel.map(READ_ONLY)` so base dictionary queries allocate
@@ -42,8 +39,6 @@ object PinyinDictIndex {
     private const val TAG = "PadKeyExtPinyin"
     private const val ASSET_NAME = "pinyin_dict.bin"
     private const val MAGIC_CKPD = 0x44504B43 // "CKPD" LE
-    private const val HOTWORDS_CACHE_FILE = "hotwords_cache.tsv"
-    private const val HOTWORDS_URL = "https://raw.githubusercontent.com/iDvel/rime-ice/main/cn_dicts/ext.dict.yaml"
 
     private class MappedDict(
         val buf: ByteBuffer,
@@ -504,12 +499,6 @@ object PinyinDictIndex {
     @Volatile
     private var legacyPrefix1Map: Map<Char, List<DictWord>> = emptyMap()
 
-    @Volatile
-    private var hotFullMap: Map<String, List<DictWord>> = emptyMap()
-
-    @Volatile
-    private var hotAbbrMap: Map<String, List<DictWord>> = emptyMap()
-
     private val _loadedCount = MutableStateFlow(0)
     val loadedCount: StateFlow<Int> = _loadedCount.asStateFlow()
 
@@ -521,11 +510,10 @@ object PinyinDictIndex {
                 val startMs = System.currentTimeMillis()
                 try {
                     val total = loadFromAssetInternal(context)
-                    val hotCount = loadCachedHotwordsInternal(context)
-                    _loadedCount.value = baseTotalCount + hotCount
+                    _loadedCount.value = baseTotalCount
                     val elapsed = System.currentTimeMillis() - startMs
                     val mode = if (mappedDict != null) "zero-GC mmap" else "legacy gzip"
-                    Log.i(TAG, "Loaded $total base + $hotCount hotword pinyin entries in ${elapsed}ms ($mode)")
+                    Log.i(TAG, "Loaded $total base pinyin entries in ${elapsed}ms ($mode)")
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to load $ASSET_NAME", e)
                 }
@@ -561,8 +549,6 @@ object PinyinDictIndex {
     internal fun loadFromStreamForTest(inputStream: InputStream) {
         synchronized(loadLock) {
             val total = loadBaseFromStream(inputStream)
-            hotFullMap = emptyMap()
-            hotAbbrMap = emptyMap()
             _loadedCount.value = total
         }
     }
@@ -577,8 +563,6 @@ object PinyinDictIndex {
                     clearLegacyMaps()
                     baseTotalCount = parsed.totalEntries
                     isLoaded = true
-                    hotFullMap = emptyMap()
-                    hotAbbrMap = emptyMap()
                     _loadedCount.value = parsed.totalEntries
                     PinyinLexiconEpoch.bump()
                     return
@@ -699,122 +683,19 @@ object PinyinDictIndex {
         )
     }
 
-    private fun loadCachedHotwordsInternal(context: Context): Int {
-        val file = File(context.filesDir, HOTWORDS_CACHE_FILE)
-        if (!file.exists()) return 0
-        val hFull = HashMap<String, MutableList<DictWord>>(8192)
-        val hAbbr = HashMap<String, MutableList<DictWord>>(4096)
-        var count = 0
-        try {
-            file.bufferedReader(Charsets.UTF_8).useLines { lines ->
-                lines.forEach { line ->
-                    val dw = parseTsvLine(line) ?: return@forEach
-                    hFull.getOrPut(dw.fullCode) { ArrayList(2) }.add(dw)
-                    if (dw.syllableCount in 2..6) {
-                        val list = hAbbr.getOrPut(dw.abbrCode) { ArrayList(2) }
-                        if (list.size < 16) list.add(dw)
-                    }
-                    count++
-                }
-            }
-            hotFullMap = hFull
-            hotAbbrMap = hAbbr
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to load cached hotwords", e)
-        }
-        return count
-    }
-
-    suspend fun syncHotwords(context: Context): Result<Int> = withContext(Dispatchers.IO) {
-        var conn: HttpURLConnection? = null
-        try {
-            val url = URL(HOTWORDS_URL)
-            conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 10_000
-                readTimeout = 12_000
-                setRequestProperty("User-Agent", "ChisaKey-IME/1.7")
-            }
-            if (conn.responseCode != HttpURLConnection.HTTP_OK) {
-                return@withContext Result.failure(IllegalStateException("HTTP ${conn.responseCode}"))
-            }
-
-            val entries = ArrayList<String>(30_000)
-            val pyRegex = Regex("^[a-z ]+$")
-            var afterHeader = false
-            BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
-                var line = reader.readLine()
-                while (line != null && entries.size < 30_000) {
-                    if (!afterHeader) {
-                        if (line.trim() == "...") afterHeader = true
-                        line = reader.readLine()
-                        continue
-                    }
-                    if (line.isNotEmpty() && !line.startsWith("#")) {
-                        val parts = line.split('\t')
-                        if (parts.size >= 2) {
-                            val word = parts[0].trim()
-                            val py = parts[1].trim().lowercase()
-                            val wt = parts.getOrNull(2)?.trim()?.toIntOrNull() ?: 500
-                            if (word.length in 2..6 && pyRegex.matches(py)) {
-                                entries.add("$word\t$py\t$wt")
-                            }
-                        }
-                    }
-                    line = reader.readLine()
-                }
-            }
-
-            val cacheFile = File(context.filesDir, HOTWORDS_CACHE_FILE)
-            cacheFile.bufferedWriter(Charsets.UTF_8).use { writer ->
-                for (entry in entries) {
-                    writer.write(entry)
-                    writer.newLine()
-                }
-            }
-
-            val loaded = loadCachedHotwordsInternal(context)
-            richInitialCache.clear()
-            _loadedCount.value = baseTotalCount + loaded
-            PinyinLexiconEpoch.bump()
-            AppPrefs.setLastHotwordSyncTime(System.currentTimeMillis())
-            Log.i(TAG, "Synced $loaded hotwords cleanly")
-            Result.success(loaded)
-        } catch (e: Exception) {
-            Log.e(TAG, "Hotword sync failed", e)
-            Result.failure(e)
-        } finally {
-            conn?.disconnect()
-        }
-    }
-
     fun lookupTopWeight(code: String): Int {
         val m = mappedDict
-        val baseW = m?.lookupTopWeight(code) ?: legacyFullMap[code]?.firstOrNull()?.weight ?: 0
-        val hotW = hotFullMap[code]?.firstOrNull()?.weight ?: 0
-        return maxOf(baseW, hotW)
+        return m?.lookupTopWeight(code) ?: legacyFullMap[code]?.firstOrNull()?.weight ?: 0
     }
 
     fun lookupFull(code: String): List<DictWord> {
         val m = mappedDict
-        val base = m?.lookupFull(code) ?: legacyFullMap[code]
-        val hot = hotFullMap[code]
-        return when {
-            hot == null -> base.orEmpty()
-            base.isNullOrEmpty() -> hot
-            else -> (base + hot).sortedByDescending { it.weight }
-        }
+        return m?.lookupFull(code) ?: legacyFullMap[code].orEmpty()
     }
 
     fun lookupAbbr(abbr: String): List<DictWord> {
         val m = mappedDict
-        val base = m?.lookupAbbr(abbr) ?: legacyAbbrMap[abbr]
-        val hot = hotAbbrMap[abbr]
-        return when {
-            hot == null -> base.orEmpty()
-            base.isNullOrEmpty() -> hot
-            else -> (base + hot).sortedByDescending { it.weight }
-        }
+        return m?.lookupAbbr(abbr) ?: legacyAbbrMap[abbr].orEmpty()
     }
 
     fun lookupPrefix(prefix: String, limit: Int = 18): List<DictWord> {
@@ -931,11 +812,7 @@ object PinyinDictIndex {
         if (word.length < 2) return false
         val m = mappedDict
         if (m != null) {
-            if (m.containsMultiCharWord(word)) return true
-            for (list in hotFullMap.values) {
-                if (list.any { it.word == word }) return true
-            }
-            return false
+            return m.containsMultiCharWord(word)
         }
         for (list in legacyFullMap.values) {
             if (list.any { it.word == word }) return true

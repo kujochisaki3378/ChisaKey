@@ -1,10 +1,9 @@
 # ChisaKey Release R8 / ProGuard Rules
 
-# Preserve Android entry points (Application, Activity, IME Service, Accessibility Service)
+# Preserve Android entry points (Application, Activity, IME Service)
 -keep public class com.padkeyext.PadKeyExtApp { *; }
 -keep public class com.padkeyext.ui.MainActivity { *; }
 -keep public class com.padkeyext.ime.PadKeyImeService { *; }
--keep public class com.padkeyext.service.KeyInterceptAccessibilityService { *; }
 
 # Preserve Room database, entities, and DAOs
 -keep class com.padkeyext.data.db.** { *; }
