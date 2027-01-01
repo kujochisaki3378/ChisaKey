@@ -10,6 +10,7 @@ import com.padkeyext.data.english.EnglishEngine
 import com.padkeyext.data.input.SmartInputHelper
 import com.padkeyext.data.pinyin.ExtensionDictManager
 import com.padkeyext.data.pinyin.PinyinFuzzyCorrector
+import com.padkeyext.data.pinyin.expandSyllable
 import com.padkeyext.data.pinyin.PinyinBigramIndex
 import com.padkeyext.data.pinyin.PinyinDictIndex
 import com.padkeyext.data.pinyin.PinyinEngine

@@ -1,6 +1,7 @@
 package com.padkeyext.data.pinyin
 
 import android.content.Context
+import com.padkeyext.data.net.NetworkClient
 import com.padkeyext.data.prefs.AppPrefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -10,8 +11,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.text.Normalizer
@@ -677,27 +676,18 @@ object ExtensionDictManager {
         connectTimeoutMs: Int = 8_000,
         readTimeoutMs: Int = 22_000
     ): ByteArray {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = connectTimeoutMs
-            readTimeout = readTimeoutMs
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "ChisaKey-IME/1.8")
-            setRequestProperty("Accept", "text/plain, */*")
+        val resp = NetworkClient.get(
+            url = urlStr,
+            headers = mapOf("Accept" to "text/plain, */*"),
+            maxBytes = maxBytes,
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = readTimeoutMs,
+            requireHttps = true
+        )
+        if (!resp.isSuccessful) {
+            error("HTTP ${resp.code}")
         }
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                error("HTTP $code")
-            }
-            val declaredLen = conn.contentLengthLong
-            if (declaredLen > maxBytes.toLong()) {
-                throw IOException("扩展词库 Content-Length ($declaredLen B) 超过 $maxBytes 字节上限，已拒绝下载")
-            }
-            return ExtensionDictCatalog.readBytesBounded(conn.inputStream, maxBytes)
-        } finally {
-            conn.disconnect()
-        }
+        return resp.body
     }
 
     private fun countLinesFast(file: File): Int = ExtensionDictCkedCodec.countLinesZeroGc(file)
@@ -705,8 +695,6 @@ object ExtensionDictManager {
 
 /**
  * Reads at most [maxBytes] bytes from [input] and decodes them as UTF-8 text.
- * Aborts with a clear [IOException] as soon as the cap is exceeded instead of buffering
- * an unbounded / hostile HTTP response into memory.
  */
 internal fun readTextBounded(input: InputStream, maxBytes: Int): String =
     ExtensionDictCatalog.readBytesBounded(input, maxBytes).toString(Charsets.UTF_8)

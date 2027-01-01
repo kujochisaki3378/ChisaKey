@@ -6,6 +6,7 @@ import com.padkeyext.data.pinyin.PinyinDictIndex
 import com.padkeyext.data.pinyin.PinyinEngine
 import com.padkeyext.data.pinyin.T9PinyinEngine
 import com.padkeyext.data.pinyin.VModeEngine
+import com.padkeyext.data.pinyin.matchCustomPersonNames
 import com.padkeyext.data.prefs.ChineseKeyLayout
 import com.padkeyext.data.prefs.PadKeySettings
 import com.padkeyext.data.symbol.CustomLexiconStore

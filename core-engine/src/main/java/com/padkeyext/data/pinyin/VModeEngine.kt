@@ -1,25 +1,74 @@
 package com.padkeyext.data.pinyin
 
-import com.padkeyext.data.db.SymbolUsageEntity
-import com.padkeyext.data.symbol.CustomLexiconStore
-import com.padkeyext.data.symbol.SymbolAssetsIndex
-import com.padkeyext.data.symbol.SymbolRepository
+import com.padkeyext.data.prefs.ChineseKeyLayout
+import com.padkeyext.data.symbol.CustomVGroupItem
 import java.text.DecimalFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.ServiceLoader
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
+data class VModeSymbolItem(
+    val symbol: String,
+    val name: String
+)
+
+data class VModeCustomHit(
+    val groupTitle: String,
+    val groupPrefix: String,
+    val item: CustomVGroupItem
+)
+
+/**
+ * Pluggable symbol/custom-V-group lookup provider decoupling [VModeEngine] in `:core-engine`
+ * from `:app`-layer repositories and Room entities.
+ */
+interface VModeDataProvider {
+    fun searchCustomVByPrefix(sub: String, limit: Int): List<VModeCustomHit> = emptyList()
+    fun searchAllCustomVItems(query: String, limit: Int): List<VModeCustomHit> = emptyList()
+    fun searchKaomoji(
+        query: String,
+        usageMap: Map<String, Any>,
+        nowMs: Long,
+        limit: Int,
+        compactLayout: ChineseKeyLayout = ChineseKeyLayout.QWERTY_26
+    ): List<VModeSymbolItem> = emptyList()
+
+    fun searchEmoji(
+        query: String,
+        usageMap: Map<String, Any>,
+        nowMs: Long,
+        limit: Int,
+        compactLayout: ChineseKeyLayout = ChineseKeyLayout.QWERTY_26
+    ): List<VModeSymbolItem> = emptyList()
+
+    fun searchCuratedSymbols(
+        query: String,
+        usageMap: Map<String, Any>,
+        nowMs: Long,
+        limit: Int
+    ): List<VModeSymbolItem> = emptyList()
+}
+
+object EmptyVModeDataProvider : VModeDataProvider
+
 /**
  * Unified inline 'v' quick-input mode (Chinese pinyin has no syllables starting with 'v'):
- * - v + y... : Kaomoji inline quick search (from kaomoji_dict.bin + frecency)
- * - v + b... : Emoji inline quick search (from emoji_dict.bin + frecency)
+ * - v + y... : Kaomoji inline quick search
+ * - v + b... : Emoji inline quick search
+ * - v + c... : Chemical formula quick input
+ * - v + f... : Curated symbol quick search
  * - v + date / rq / time / sj / xq : Date, time, weekday quick formats
  * - v + digits / arithmetic : Chinese lower/upper financial numerals, circled numbers, calculator
  */
 object VModeEngine {
+
+    @Volatile
+    var dataProvider: VModeDataProvider =
+        ServiceLoader.load(VModeDataProvider::class.java).firstOrNull() ?: EmptyVModeDataProvider
 
     private val numberRegex = Regex("^\\d+(\\.\\d+)?$")
     private val mathCharsRegex = Regex("^[0-9.+\\-*/()\\s]+$")
@@ -55,9 +104,10 @@ object VModeEngine {
 
     fun query(
         rawInput: String,
-        usageMap: Map<String, SymbolUsageEntity>,
+        usageMap: Map<String, Any>,
         nowMs: Long = System.currentTimeMillis(),
-        compactLayout: com.padkeyext.data.prefs.ChineseKeyLayout = com.padkeyext.data.prefs.ChineseKeyLayout.QWERTY_26
+        compactLayout: ChineseKeyLayout = ChineseKeyLayout.QWERTY_26,
+        provider: VModeDataProvider = dataProvider
     ): PinyinQueryResult {
         val len = rawInput.length
         if (len == 0 || !rawInput.startsWith("v", ignoreCase = true)) {
@@ -68,8 +118,8 @@ object VModeEngine {
         val low = sub.lowercase(Locale.ROOT)
         val out = ArrayList<ImeCandidate>(16)
 
-        // 0. User-defined custom V-mode prefix groups (e.g. `vm`, `vcy`, `vtex...`) take highest priority!
-        val customPrefixHits = if (sub.isNotEmpty()) CustomLexiconStore.searchCustomVByPrefix(sub, limit = 24) else emptyList()
+        // 0. User-defined custom V-mode prefix groups take highest priority
+        val customPrefixHits = if (sub.isNotEmpty()) provider.searchCustomVByPrefix(sub, limit = 24) else emptyList()
         if (customPrefixHits.isNotEmpty()) {
             for (hit in customPrefixHits) {
                 val ann = buildString {
@@ -99,7 +149,7 @@ object VModeEngine {
             sub.isEmpty() -> {
                 addDateCandidates(out, len, nowMs, limit = 2)
                 addTimeCandidates(out, len, nowMs, limit = 1)
-                for (hit in CustomLexiconStore.searchAllCustomVItems("", limit = 3)) {
+                for (hit in provider.searchAllCustomVItems("", limit = 3)) {
                     out.add(
                         ImeCandidate(
                             text = if (hit.item.content.length > 16 && hit.item.label.isNotEmpty()) hit.item.label else hit.item.content,
@@ -110,8 +160,8 @@ object VModeEngine {
                         )
                     )
                 }
-                val shortcuts = SymbolAssetsIndex.searchKaomoji("", usageMap, nowMs, limit = 2) +
-                    SymbolAssetsIndex.searchEmoji("", usageMap, nowMs, limit = 3)
+                val shortcuts = provider.searchKaomoji("", usageMap, nowMs, limit = 2) +
+                    provider.searchEmoji("", usageMap, nowMs, limit = 3)
                 for (entry in shortcuts) {
                     if (out.size >= 8) break
                     val isMulti = entry.symbol.contains('\n')
@@ -129,7 +179,7 @@ object VModeEngine {
 
             low.startsWith("y") -> {
                 val q = sub.substring(1)
-                val entries = SymbolAssetsIndex.searchKaomoji(q, usageMap, nowMs, limit = 24, compactLayout = compactLayout)
+                val entries = provider.searchKaomoji(q, usageMap, nowMs, limit = 24, compactLayout = compactLayout)
                 for (entry in entries) {
                     val isMulti = entry.symbol.contains('\n')
                     out.add(
@@ -146,7 +196,7 @@ object VModeEngine {
 
             low.startsWith("b") -> {
                 val q = sub.substring(1)
-                val entries = SymbolAssetsIndex.searchEmoji(q, usageMap, nowMs, limit = 24, compactLayout = compactLayout)
+                val entries = provider.searchEmoji(q, usageMap, nowMs, limit = 24, compactLayout = compactLayout)
                 for (entry in entries) {
                     out.add(
                         ImeCandidate(
@@ -166,7 +216,7 @@ object VModeEngine {
 
             low.startsWith("f") -> {
                 val q = sub.substring(1)
-                val entries = SymbolRepository.searchCuratedSymbols(q, usageMap, nowMs, limit = 24)
+                val entries = provider.searchCuratedSymbols(q, usageMap, nowMs, limit = 24)
                 for (entry in entries) {
                     out.add(
                         ImeCandidate(
@@ -215,10 +265,8 @@ object VModeEngine {
             }
         }
 
-        // Cross-group fast retrieval: exact custom V-group item keys (e.g. `vyx` -> email) lead ahead of
-        // built-in `vy`/`vb`/`vf` prefix buckets; partial cross-group matches still act as fallback when empty.
         if (sub.isNotEmpty()) {
-            val crossHits = CustomLexiconStore.searchAllCustomVItems(sub, limit = 20)
+            val crossHits = provider.searchAllCustomVItems(sub, limit = 20)
             val exactCross = crossHits.filter { hit -> hit.item.effectiveTriggers().any { it.equals(low, ignoreCase = true) } }
             val toInsert = if (out.isEmpty()) crossHits else exactCross
             if (toInsert.isNotEmpty()) {
@@ -249,10 +297,9 @@ object VModeEngine {
             }
         }
 
-        val display = if (sub.isNotEmpty() && rawInput.length > 1) rawInput else rawInput
         return PinyinQueryResult(
             candidates = out,
-            displayInfo = ComposingDisplayInfo(displayText = display),
+            displayInfo = ComposingDisplayInfo(displayText = rawInput),
             cloudQuery = ""
         )
     }
@@ -353,7 +400,6 @@ object VModeEngine {
             val lowerFrac = fracStr.map { lowerDigits[it - '0'] }.joinToString("")
             val upperFrac = fracStr.map { upperDigits[it - '0'] }.joinToString("")
 
-            // Financial RMB format for up to 2 decimal places (e.g. 12.5 -> 壹拾贰元伍角)
             if (fracStr.length in 1..2) {
                 val jiao = fracStr[0] - '0'
                 val fen = fracStr.getOrNull(1)?.let { it - '0' } ?: 0
@@ -372,7 +418,7 @@ object VModeEngine {
         }
     }
 
-    internal fun intToChinese(num: Long, upper: Boolean): String {
+    fun intToChinese(num: Long, upper: Boolean): String {
         val digits = if (upper) upperDigits else lowerDigits
         val units = if (upper) upperUnits else lowerUnits
         if (num == 0L) return digits[0]
@@ -403,7 +449,6 @@ object VModeEngine {
         }
 
         val res = sb.toString()
-        // For lowercase 10..19, standard idiom omits leading '一' ("十二" instead of "一十二")
         if (!upper && res.startsWith("一十")) {
             return res.substring(1)
         }
@@ -432,7 +477,7 @@ object VModeEngine {
         return sb.toString()
     }
 
-    internal fun evaluateExpression(expr: String): Double? {
+    fun evaluateExpression(expr: String): Double? {
         val clean = expr.replace(" ", "")
         if (clean.isEmpty()) return null
         val parser = ExprParser(clean)

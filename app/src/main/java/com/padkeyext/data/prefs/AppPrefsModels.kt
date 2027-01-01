@@ -41,12 +41,6 @@ enum class TriggerHotkey(
     }
 }
 
-enum class InputLanguage(val shortLabel: String) {
-    CHINESE("中"),
-    ENGLISH("EN"),
-    JAPANESE("日")
-}
-
 enum class CandidatePositionMode(val id: String, val label: String) {
     SMART_FOLLOW("smart_follow", "智能跟随光标"),
     FIXED_BOTTOM("fixed_bottom", "固定屏幕底部");
@@ -110,17 +104,6 @@ enum class CursorGlideMode(val code: Int, val label: String) {
 
     companion object {
         fun fromCode(code: Int): CursorGlideMode = entries.firstOrNull { it.code == code } ?: FULL_KEYBOARD
-    }
-}
-
-enum class ChineseKeyLayout(val id: String, val label: String, val shortLabel: String) {
-    QWERTY_26("qwerty26", "26键", "26键"),
-    COMPACT_18("compact18", "18键", "18键"),
-    COMPACT_14("compact14", "14键", "14键"),
-    T9_9("t9", "九键", "九键");
-
-    companion object {
-        fun fromId(id: String?): ChineseKeyLayout = entries.firstOrNull { it.id == id } ?: QWERTY_26
     }
 }
 

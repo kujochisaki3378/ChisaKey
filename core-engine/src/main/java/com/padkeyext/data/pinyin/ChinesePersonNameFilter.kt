@@ -322,7 +322,7 @@ object ChinesePersonNameFilter {
     fun matchCustomPersonNames(
         cleanInput: String,
         customEntries: List<String>,
-        pinyinLookup: (Char) -> List<String> = { ch -> PinyinDictIndex.lookupPinyinsForChar(ch) }
+        pinyinLookup: (Char) -> List<String>
     ): List<String> {
         if (cleanInput.length < 2 || customEntries.isEmpty()) return emptyList()
         val out = ArrayList<String>(4)

@@ -2,6 +2,7 @@ package com.padkeyext.data.pinyin
 
 import android.content.Context
 import android.util.Log
+import com.padkeyext.data.net.NetworkClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -16,8 +17,6 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
-import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -570,7 +569,8 @@ object ExternalGramManager {
         dest: File,
         partMetaFile: File,
         packId: String,
-        fallbackTotalBytes: Long
+        fallbackTotalBytes: Long,
+        requireHttps: Boolean = true
     ) {
         try {
             downloadResumableOnce(
@@ -579,7 +579,8 @@ object ExternalGramManager {
                 partMetaFile = partMetaFile,
                 packId = packId,
                 fallbackTotalBytes = fallbackTotalBytes,
-                allowResume = true
+                allowResume = true,
+                requireHttps = requireHttps
             )
         } catch (mismatch: PartialMismatchException) {
             Log.w(TAG, "Resetting mismatched partial before fresh retry from $urlStr: ${mismatch.message}")
@@ -591,7 +592,8 @@ object ExternalGramManager {
                 partMetaFile = partMetaFile,
                 packId = packId,
                 fallbackTotalBytes = fallbackTotalBytes,
-                allowResume = false
+                allowResume = false,
+                requireHttps = requireHttps
             )
         }
     }
@@ -602,7 +604,8 @@ object ExternalGramManager {
         partMetaFile: File,
         packId: String,
         fallbackTotalBytes: Long,
-        allowResume: Boolean
+        allowResume: Boolean,
+        requireHttps: Boolean
     ) {
         var partMeta = readPartialMeta(partMetaFile)
         var existingLen = if (allowResume && dest.isFile) dest.length() else 0L
@@ -623,29 +626,29 @@ object ExternalGramManager {
         val overlapBytes = if (existingLen > 0L) minOf(RESUME_OVERLAP_BYTES, existingLen) else 0L
         val rangeStart = existingLen - overlapBytes
 
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 8_000
-            readTimeout = 25_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "ChisaKey-IME/1.8")
-            if (existingLen > 0L) {
-                setRequestProperty("Range", "bytes=$rangeStart-")
-                if (!isCrossMirror && partMeta.etag.isNotEmpty()) {
-                    setRequestProperty("If-Range", partMeta.etag)
-                }
+        val reqHeaders = LinkedHashMap<String, String>(4)
+        if (existingLen > 0L) {
+            reqHeaders["Range"] = "bytes=$rangeStart-"
+            if (!isCrossMirror && partMeta.etag.isNotEmpty()) {
+                reqHeaders["If-Range"] = partMeta.etag
             }
         }
-        try {
-            val code = conn.responseCode
-            val contentType = conn.contentType.orEmpty().lowercase(Locale.ROOT)
+        NetworkClient.openStream(
+            url = urlStr,
+            headers = reqHeaders,
+            connectTimeoutMs = 8_000,
+            readTimeoutMs = 25_000,
+            requireHttps = requireHttps
+        ).use { resp ->
+            val code = resp.code
+            val contentType = resp.contentType.lowercase(Locale.ROOT)
             if (contentType.contains("text/html")) {
                 throw IOException("镜像返回 HTML 页面而非模型文件")
             }
-            val respEtag = conn.getHeaderField("ETag")?.trim().orEmpty()
+            val respEtag = resp.header("ETag")?.trim().orEmpty()
             when {
-                code == HttpURLConnection.HTTP_PARTIAL && existingLen > 0L -> {
-                    val cr = parseContentRange(conn.getHeaderField("Content-Range"))
+                code == 206 && existingLen > 0L -> {
+                    val cr = parseContentRange(resp.header("Content-Range"))
                         ?: throw PartialMismatchException("HTTP 206 缺少有效 Content-Range 响应头")
                     if (cr.start != rangeStart) {
                         throw PartialMismatchException("Content-Range 起始偏移不匹配（${cr.start} != $rangeStart）")
@@ -658,11 +661,11 @@ object ExternalGramManager {
                     if (bothStrongEtags && partMeta.etag != respEtag) {
                         throw PartialMismatchException("跨镜像 ETag 不一致（$respEtag != ${partMeta.etag}）")
                     }
-                    val remaining = conn.contentLengthLong.takeIf { it > 0L }
+                    val remaining = resp.contentLength.takeIf { it > 0L }
                         ?: ((cr.end - cr.start + 1L).coerceAtLeast(0L))
                     val resolvedTotal = cr.total
                         ?: maxOf(rangeStart + remaining, fallbackTotalBytes)
-                    conn.inputStream.use { input ->
+                    resp.stream.use { input ->
                         if (overlapBytes > 0L) {
                             val overlapLen = overlapBytes.toInt()
                             val incomingOverlap = readExactBytes(input, overlapLen)
@@ -691,7 +694,7 @@ object ExternalGramManager {
                     }
                 }
                 code in 200..299 -> {
-                    val contentLen = conn.contentLengthLong.takeIf { it > 0L } ?: 0L
+                    val contentLen = resp.contentLength.takeIf { it > 0L } ?: 0L
                     val total = if (contentLen > 0L) contentLen else fallbackTotalBytes
                     writePartialMeta(
                         partMetaFile,
@@ -702,7 +705,7 @@ object ExternalGramManager {
                             etag = respEtag
                         )
                     )
-                    conn.inputStream.use { input ->
+                    resp.stream.use { input ->
                         copyStreamWithProgress(input, dest, append = false, startBytes = 0L, expectedTotalBytes = total)
                     }
                 }
@@ -716,8 +719,6 @@ object ExternalGramManager {
                 }
                 else -> throw IOException("HTTP $code")
             }
-        } finally {
-            conn.disconnect()
         }
     }
 

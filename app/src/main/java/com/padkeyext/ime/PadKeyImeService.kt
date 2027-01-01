@@ -37,6 +37,7 @@ import com.padkeyext.data.pinyin.ChineseScriptConverter
 import com.padkeyext.data.pinyin.ImeCandidate
 import com.padkeyext.data.pinyin.PinyinBigramIndex
 import com.padkeyext.data.pinyin.PinyinCollocationLm
+import com.padkeyext.data.pinyin.ensureLoaded
 import com.padkeyext.data.pinyin.PinyinDictIndex
 import com.padkeyext.data.pinyin.PinyinEngine
 import com.padkeyext.data.pinyin.PinyinLatticeDecoder

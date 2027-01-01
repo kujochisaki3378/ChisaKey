@@ -21,4 +21,5 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "PadKeyExt"
+include(":core-engine")
 include(":app")

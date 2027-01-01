@@ -1,18 +1,15 @@
 package com.padkeyext.data.symbol
 
 import android.content.Context
+import com.padkeyext.data.net.NetworkClient
 import com.padkeyext.data.prefs.GithubMirrorRouter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
-import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -188,7 +185,8 @@ object SymbolPackManager {
     internal fun downloadVerifiedPack(
         candidates: List<String>,
         spec: SymbolPackSpec,
-        fetcher: (String) -> ByteArray = ::downloadBytes
+        requireHttps: Boolean = true,
+        fetcher: (String) -> ByteArray = { url -> downloadBytes(url, requireHttps = requireHttps) }
     ): Pair<ByteArray, Int> {
         var lastErr: Throwable? = null
         for (url in candidates) {
@@ -454,34 +452,15 @@ object SymbolPackManager {
         return sb.toString()
     }
 
-    private fun downloadBytes(urlStr: String): ByteArray {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 6_500
-            readTimeout = 15_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "ChisaKey-IME/1.8")
-        }
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) error("HTTP $code")
-            return readBoundedBytes(conn.inputStream, MAX_PACK_BYTES)
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray {
-        val buf = ByteArray(16 * 1024)
-        val out = ByteArrayOutputStream(16 * 1024)
-        var total = 0
-        while (true) {
-            val n = input.read(buf)
-            if (n < 0) break
-            total += n
-            if (total > maxBytes) throw IOException("扩展包大小超过限制")
-            out.write(buf, 0, n)
-        }
-        return out.toByteArray()
+    private fun downloadBytes(urlStr: String, requireHttps: Boolean = true): ByteArray {
+        val resp = NetworkClient.get(
+            url = urlStr,
+            maxBytes = MAX_PACK_BYTES,
+            connectTimeoutMs = 6_500,
+            readTimeoutMs = 15_000,
+            requireHttps = requireHttps
+        )
+        if (!resp.isSuccessful) error("HTTP ${resp.code}")
+        return resp.body
     }
 }

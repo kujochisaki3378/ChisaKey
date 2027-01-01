@@ -143,7 +143,7 @@ object ShuangpinEngine {
         if (scheme != ShuangpinScheme.MSPY && scheme != ShuangpinScheme.SOGOU) return false
         if (composingRaw.isEmpty()) return false
         if (composingRaw[0] in '2'..'9') return false
-        if (PinyinEngine.isUrlOrEmailRaw(composingRaw)) return false
+        if (PinyinUrlDetector.isUrlOrEmailRaw(composingRaw)) return false
         val isExplicitVMode = composingRaw.startsWith("v", ignoreCase = true) && (
             (composingRaw.length >= 2 && composingRaw[1].isDigit()) ||
                 (ChemFormulaEngine.isChemModeRaw(composingRaw) &&

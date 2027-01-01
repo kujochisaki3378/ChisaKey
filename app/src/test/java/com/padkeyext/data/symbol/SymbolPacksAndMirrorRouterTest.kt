@@ -2,6 +2,7 @@ package com.padkeyext.data.symbol
 
 import com.padkeyext.data.prefs.AppUpdateChecker
 import com.padkeyext.data.prefs.GithubMirrorRouter
+import com.padkeyext.data.prefs.SimpleJson
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -144,7 +145,7 @@ class SymbolPacksAndMirrorRouterTest {
               "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.1"
             }
         """.trimIndent()
-        val payload = AppUpdateChecker.canonicalManifestPayload(AppUpdateChecker.parseFlatJsonScalars(unsigned))
+        val payload = AppUpdateChecker.canonicalManifestPayload(SimpleJson.parseObject(unsigned)!!)
         val sigB64 = Base64.getEncoder().encodeToString(
             Signature.getInstance("SHA256withECDSA").run {
                 initSign(kp.private)
@@ -298,7 +299,8 @@ class SymbolPacksAndMirrorRouterTest {
                     "http://127.0.0.1:$port/bad",
                     "http://127.0.0.1:$port/good"
                 ),
-                spec = spec
+                spec = spec,
+                requireHttps = false
             )
             assertEquals(1, httpCount)
             assertEquals(validSha, SymbolPackManager.computeSha256(httpBytes))

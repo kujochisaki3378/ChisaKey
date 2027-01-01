@@ -5,6 +5,7 @@ import android.graphics.Paint
 import android.util.Log
 import com.padkeyext.data.db.SymbolUsageEntity
 import com.padkeyext.data.pinyin.PinyinFuzzyCorrector
+import com.padkeyext.data.pinyin.expandSyllable
 import com.padkeyext.data.pinyin.PinyinSegmenter
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.PadKeySettings

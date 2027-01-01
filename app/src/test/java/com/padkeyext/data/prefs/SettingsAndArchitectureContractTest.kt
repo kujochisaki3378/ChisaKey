@@ -415,21 +415,66 @@ class SettingsAndArchitectureContractTest {
         assertTrue(forbiddenRef.containsMatchIn(stripKotlinComments("val y = com.padkeyext.overlay.OverlayWindowManager")))
         assertFalse(forbiddenRef.containsMatchIn(stripKotlinComments("// com.padkeyext.ime.Foo\n/* com.padkeyext.service.Bar */")))
 
-        val dataDir = resolveProjectFile("src/main/java/com/padkeyext/data")
+        val dataDirs = listOf(
+            resolveProjectFile("src/main/java/com/padkeyext/data"),
+            resolveCoreEngineFile("src/main/java/com/padkeyext/data")
+        )
         val violations = mutableListOf<String>()
-        dataDir.walkTopDown()
+        dataDirs.forEach { dataDir ->
+            dataDir.walkTopDown()
+                .filter { it.isFile && it.extension == "kt" }
+                .forEach { file ->
+                    val stripped = stripKotlinComments(file.readText(Charsets.UTF_8))
+                    stripped.lines().forEachIndexed { idx, line ->
+                        if (forbiddenRef.containsMatchIn(line)) {
+                            violations.add("${file.name}:${idx + 1} -> ${line.trim()}")
+                        }
+                    }
+                }
+        }
+        assertTrue(
+            "Unidirectional layering violation (data/* must not reference ime/*, ui/*, overlay/*, or service/*): $violations",
+            violations.isEmpty()
+        )
+    }
+
+    @Test
+    fun coreEngineHasZeroAndroidDependenciesAndMainHasZeroHttpUrlConnection() {
+        val coreRoot = resolveCoreEngineFile("src/main/java/com/padkeyext")
+        val appRoot = resolveProjectFile("src/main/java/com/padkeyext")
+        val androidRef = Regex("""\bandroid(x)?\.""")
+        val coreAndroidViolations = mutableListOf<String>()
+        coreRoot.walkTopDown()
             .filter { it.isFile && it.extension == "kt" }
             .forEach { file ->
                 val stripped = stripKotlinComments(file.readText(Charsets.UTF_8))
                 stripped.lines().forEachIndexed { idx, line ->
-                    if (forbiddenRef.containsMatchIn(line)) {
-                        violations.add("${file.name}:${idx + 1} -> ${line.trim()}")
+                    if (androidRef.containsMatchIn(line)) {
+                        coreAndroidViolations.add("${file.name}:${idx + 1} -> ${line.trim()}")
                     }
                 }
             }
         assertTrue(
-            "Unidirectional layering violation (data/* must not reference ime/*, ui/*, overlay/*, or service/*): $violations",
-            violations.isEmpty()
+            ":core-engine must remain pure JVM with zero android.*/androidx.* references: $coreAndroidViolations",
+            coreAndroidViolations.isEmpty()
+        )
+
+        val httpUrlConnViolations = mutableListOf<String>()
+        listOf(appRoot, coreRoot).forEach { root ->
+            root.walkTopDown()
+                .filter { it.isFile && it.extension == "kt" }
+                .forEach { file ->
+                    val stripped = stripKotlinComments(file.readText(Charsets.UTF_8))
+                    stripped.lines().forEachIndexed { idx, line ->
+                        if (line.contains("HttpURLConnection")) {
+                            httpUrlConnViolations.add("${file.name}:${idx + 1} -> ${line.trim()}")
+                        }
+                    }
+                }
+        }
+        assertTrue(
+            "Legacy HttpURLConnection found in main sources (use NetworkClient / HttpTransport): $httpUrlConnViolations",
+            httpUrlConnViolations.isEmpty()
         )
     }
 
@@ -546,18 +591,23 @@ class SettingsAndArchitectureContractTest {
             "ui/SettingsVisualHub.kt" to 920,
             "ime/ImeSoftBodySections.kt" to 915
         )
-        val rootDir = resolveProjectFile("src/main/java/com/padkeyext")
+        val sourceRoots = listOf(
+            "app" to resolveProjectFile("src/main/java/com/padkeyext"),
+            "core-engine" to resolveCoreEngineFile("src/main/java/com/padkeyext")
+        )
         val violations = mutableListOf<String>()
-        rootDir.walkTopDown()
-            .filter { it.isFile && it.extension == "kt" }
-            .forEach { file ->
-                val rel = file.relativeTo(rootDir).path.replace('\\', '/')
-                val lines = file.readLines(Charsets.UTF_8).size
-                val ceiling = legacyCeilings[rel] ?: 900
-                if (lines > ceiling) {
-                    violations.add("$rel ($lines lines > ceiling $ceiling)")
+        sourceRoots.forEach { (moduleName, rootDir) ->
+            rootDir.walkTopDown()
+                .filter { it.isFile && it.extension == "kt" }
+                .forEach { file ->
+                    val rel = file.relativeTo(rootDir).path.replace('\\', '/')
+                    val lines = file.readLines(Charsets.UTF_8).size
+                    val ceiling = if (moduleName == "app") (legacyCeilings[rel] ?: 900) else 900
+                    if (lines > ceiling) {
+                        violations.add("$moduleName/$rel ($lines lines > ceiling $ceiling)")
+                    }
                 }
-            }
+        }
         assertTrue(
             "File line ceiling exceeded (split into focused modules): $violations",
             violations.isEmpty()
@@ -584,5 +634,13 @@ class SettingsAndArchitectureContractTest {
         val fromRoot = File("app", appRelativePath)
         if (fromRoot.exists()) return fromRoot
         error("Could not locate $appRelativePath from working directory ${File(".").absolutePath}")
+    }
+
+    private fun resolveCoreEngineFile(coreRelativePath: String): File {
+        val fromRoot = File("core-engine", coreRelativePath)
+        if (fromRoot.exists()) return fromRoot
+        val fromApp = File("../core-engine", coreRelativePath)
+        if (fromApp.exists()) return fromApp
+        error("Could not locate core-engine/$coreRelativePath from working directory ${File(".").absolutePath}")
     }
 }

@@ -1,14 +1,10 @@
 package com.padkeyext.data.prefs
 
+import com.padkeyext.data.net.NetworkClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.io.InputStream
-import java.net.HttpURLConnection
 import java.net.URI
-import java.net.URL
 import java.security.KeyFactory
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
@@ -70,13 +66,6 @@ object AppUpdateChecker {
     private val TRUSTED_MIRROR_HOSTS: Set<String> = GithubMirrorRouter.RELEASE_MIRROR_PREFIXES
         .mapNotNull { runCatching { URI(it).host?.lowercase(Locale.ROOT) }.getOrNull() }
         .toSet()
-
-    internal sealed class JsonScalar {
-        data class Str(val value: String) : JsonScalar()
-        data class IntNum(val value: Long) : JsonScalar()
-        data class Bool(val value: Boolean) : JsonScalar()
-        object NullVal : JsonScalar()
-    }
 
     internal fun isTrustedDirectGithubUrl(urlStr: String): Boolean {
         val trimmed = urlStr.trim()
@@ -182,23 +171,24 @@ object AppUpdateChecker {
         sourceLabel: String = "",
         publicKeySpkiB64: String = MANIFEST_PUBLIC_KEY_SPKI_B64
     ): AppReleaseInfo {
-        val scalars = parseFlatJsonScalars(body)
-        verifyManifestSignature(scalars, publicKeySpkiB64)
+        val obj = SimpleJson.parseObject(body)
+            ?: throw IllegalArgumentException("更新清单 JSON 解析失败")
+        verifyManifestSignature(obj, publicKeySpkiB64)
 
-        val rawVer = (scalars.str("version").ifBlank { scalars.str("tag") })
+        val rawVer = (SimpleJson.optString(obj, "version").ifBlank { SimpleJson.optString(obj, "tag") })
             .trim().removePrefix("v").removePrefix("V")
         if (rawVer.isEmpty()) throw IllegalArgumentException("未读取到远程版本号")
 
-        val parsedVersionCode = parseOptionalVersionCode(scalars["version_code"])
-        val rawSha256 = scalars.str("sha256").trim().lowercase(Locale.ROOT)
+        val parsedVersionCode = parseOptionalVersionCode(obj["version_code"])
+        val rawSha256 = SimpleJson.optString(obj, "sha256").trim().lowercase(Locale.ROOT)
         if (rawSha256.isNotEmpty() && !SHA256_HEX_REGEX.matches(rawSha256)) {
             throw IllegalArgumentException("更新清单中的 sha256 格式非法")
         }
 
-        val tag = scalars.str("tag").trim().ifBlank { "v$rawVer" }
-        val title = scalars.str("title").trim().ifBlank { "ChisaKey v$rawVer" }
-        val notes = scalars.str("notes").trim().ifBlank { "前往 Release 页面查看详细更新日志。" }
-        val rawReleaseUrl = scalars.str("release_url").trim()
+        val tag = SimpleJson.optString(obj, "tag").trim().ifBlank { "v$rawVer" }
+        val title = SimpleJson.optString(obj, "title").trim().ifBlank { "ChisaKey v$rawVer" }
+        val notes = SimpleJson.optString(obj, "notes").trim().ifBlank { "前往 Release 页面查看详细更新日志。" }
+        val rawReleaseUrl = SimpleJson.optString(obj, "release_url").trim()
         if (rawReleaseUrl.isNotEmpty() && !isTrustedDirectGithubUrl(rawReleaseUrl)) {
             throw IllegalArgumentException("更新清单中的 release_url 不在可信域名白名单内")
         }
@@ -208,8 +198,8 @@ object AppUpdateChecker {
             }
             "https://github.com/$REPO_OWNER/$REPO_NAME/releases/tag/$tag"
         }
-        val apkName = scalars.str("apk_name").trim()
-        val rawApkUrl = scalars.str("apk_url").trim()
+        val apkName = SimpleJson.optString(obj, "apk_name").trim()
+        val rawApkUrl = SimpleJson.optString(obj, "apk_url").trim()
         if (rawApkUrl.isNotEmpty() && !isTrustedDirectGithubUrl(rawApkUrl)) {
             throw IllegalArgumentException("更新清单中的 apk_url 不在可信域名白名单内")
         }
@@ -226,7 +216,7 @@ object AppUpdateChecker {
         if (!isTrustedDirectGithubUrl(releaseUrl) || !isTrustedDirectGithubUrl(directApkUrl)) {
             throw IllegalArgumentException("更新清单中的下载或发布链接未通过可信域名校验")
         }
-        val rawMirrorApk = scalars.str("mirror_apk_url").trim()
+        val rawMirrorApk = SimpleJson.optString(obj, "mirror_apk_url").trim()
         if (rawMirrorApk.isNotEmpty() && !isTrustedMirrorUrl(rawMirrorApk)) {
             throw IllegalArgumentException("更新清单中的 mirror_apk_url 不在可信镜像域名白名单内")
         }
@@ -249,14 +239,14 @@ object AppUpdateChecker {
         )
     }
 
-    private fun Map<String, JsonScalar>.str(key: String): String =
-        (this[key] as? JsonScalar.Str)?.value.orEmpty()
-
-    private fun parseOptionalVersionCode(raw: JsonScalar?): Int? {
+    private fun parseOptionalVersionCode(raw: Any?): Int? {
         if (raw == null) return null
         val value = when (raw) {
-            is JsonScalar.IntNum -> raw.value
-            is JsonScalar.Str -> raw.value.trim().toLongOrNull()
+            is Long -> raw
+            is Int -> raw.toLong()
+            is Short -> raw.toLong()
+            is Byte -> raw.toLong()
+            is String -> raw.trim().toLongOrNull()
                 ?: throw IllegalArgumentException("更新清单中的 version_code 必须为正整数")
             else -> throw IllegalArgumentException("更新清单中的 version_code 类型非法")
         }
@@ -269,24 +259,37 @@ object AppUpdateChecker {
     /**
      * Produces the exact canonical UTF-8 JSON bytes signed by `scripts/sign_manifest.py`:
      * flat top-level scalar fields excluding `signature` & `sig_alg`, sorted by key name,
-     * compact RFC 8259 JSON with no extra whitespace and raw UTF-8 characters.
+     * compact RFC 8259 JSON with no extra whitespace, exact integer encoding, and raw UTF-8.
      */
-    internal fun canonicalManifestPayload(scalars: Map<String, JsonScalar>): ByteArray {
+    internal fun canonicalManifestPayload(obj: Map<String, Any?>): ByteArray {
         val sb = StringBuilder(256)
         sb.append('{')
         var first = true
-        for (key in scalars.keys.sorted()) {
+        for (key in obj.keys.sorted()) {
             if (key in EXCLUDED_SIG_KEYS) continue
-            val scalar = scalars[key] ?: continue
+            val value = obj[key]
+            if (value is Map<*, *> || value is List<*>) continue
+            if (value is Double || value is Float) {
+                throw IllegalArgumentException("更新清单不支持浮点字段 '$key'")
+            }
             if (!first) sb.append(',')
             first = false
-            appendJsonString(sb, key)
-            sb.append(':')
-            when (scalar) {
-                is JsonScalar.Str -> appendJsonString(sb, scalar.value)
-                is JsonScalar.IntNum -> sb.append(scalar.value)
-                is JsonScalar.Bool -> sb.append(if (scalar.value) "true" else "false")
-                JsonScalar.NullVal -> sb.append("null")
+            sb.append('"')
+            SimpleJson.appendEscapedString(sb, key)
+            sb.append("\":")
+            when (value) {
+                null -> sb.append("null")
+                is String -> {
+                    sb.append('"')
+                    SimpleJson.appendEscapedString(sb, value)
+                    sb.append('"')
+                }
+                is Long -> sb.append(value)
+                is Int -> sb.append(value)
+                is Short -> sb.append(value.toInt())
+                is Byte -> sb.append(value.toInt())
+                is Boolean -> sb.append(if (value) "true" else "false")
+                else -> throw IllegalArgumentException("更新清单字段 '$key' 类型非法")
             }
         }
         sb.append('}')
@@ -294,18 +297,18 @@ object AppUpdateChecker {
     }
 
     internal fun verifyManifestSignature(
-        scalars: Map<String, JsonScalar>,
+        obj: Map<String, Any?>,
         publicKeySpkiB64: String
     ) {
         val pubB64 = publicKeySpkiB64.trim()
         if (pubB64.isEmpty()) {
             throw SecurityException("未配置更新清单验签公钥，已拒绝未验签静态清单")
         }
-        val sigAlg = scalars.str("sig_alg").trim()
+        val sigAlg = SimpleJson.optString(obj, "sig_alg").trim()
         if (sigAlg != EXPECTED_SIG_ALG) {
             throw SecurityException("更新清单缺少或使用不支持的签名算法（sig_alg='$sigAlg'）")
         }
-        val sigB64 = scalars.str("signature").trim()
+        val sigB64 = SimpleJson.optString(obj, "signature").trim()
         if (sigB64.isEmpty()) {
             throw SecurityException("更新清单缺少 ECDSA 签名（signature）")
         }
@@ -320,7 +323,7 @@ object AppUpdateChecker {
         } catch (e: Exception) {
             throw SecurityException("更新清单验签公钥格式无效", e)
         }
-        val payload = canonicalManifestPayload(scalars)
+        val payload = canonicalManifestPayload(obj)
         val valid = try {
             Signature.getInstance("SHA256withECDSA").run {
                 initVerify(pubKey)
@@ -335,167 +338,29 @@ object AppUpdateChecker {
         }
     }
 
-    private fun appendJsonString(sb: StringBuilder, text: String) {
-        sb.append('"')
-        for (ch in text) {
-            when (ch) {
-                '"' -> sb.append("\\\"")
-                '\\' -> sb.append("\\\\")
-                '\b' -> sb.append("\\b")
-                '\u000C' -> sb.append("\\f")
-                '\n' -> sb.append("\\n")
-                '\r' -> sb.append("\\r")
-                '\t' -> sb.append("\\t")
-                else -> if (ch.code < 0x20) {
-                    sb.append("\\u%04x".format(Locale.ROOT, ch.code))
-                } else {
-                    sb.append(ch)
-                }
-            }
-        }
-        sb.append('"')
-    }
-
-    /**
-     * Backward-compatible string-field view over flat manifest JSON objects.
-     */
-    internal fun parseFlatJsonStrings(json: String): Map<String, String> {
-        val out = LinkedHashMap<String, String>()
-        for ((k, v) in parseFlatJsonScalars(json)) {
-            if (v is JsonScalar.Str) out[k] = v.value
-        }
-        return out
-    }
-
-    /**
-     * Lightweight RFC-8259 scalar-field parser for flat manifest JSON objects.
-     * Avoids Android `org.json.JSONObject` stubbing in JVM unit tests while accurately
-     * decoding strings (`\n`, `\"`, `\\`, `\uXXXX`), integers (`version_code`), booleans, and null,
-     * and safely skipping nested objects/arrays.
-     */
-    internal fun parseFlatJsonScalars(json: String): Map<String, JsonScalar> {
-        val out = LinkedHashMap<String, JsonScalar>()
-        var i = 0
-        val n = json.length
-        fun skipWs() {
-            while (i < n && json[i].isWhitespace()) i++
-        }
-        fun readJsonString(): String? {
-            skipWs()
-            if (i >= n || json[i] != '"') return null
-            i++
-            val sb = StringBuilder()
-            while (i < n) {
-                val c = json[i++]
-                if (c == '"') return sb.toString()
-                if (c == '\\' && i < n) {
-                    when (val esc = json[i++]) {
-                        '"', '\\', '/' -> sb.append(esc)
-                        'n' -> sb.append('\n')
-                        'r' -> sb.append('\r')
-                        't' -> sb.append('\t')
-                        'b' -> sb.append('\b')
-                        'f' -> sb.append('\u000C')
-                        'u' -> if (i + 4 <= n) {
-                            val code = json.substring(i, i + 4).toIntOrNull(16)
-                            if (code != null) sb.append(code.toChar())
-                            i += 4
-                        }
-                        else -> sb.append(esc)
-                    }
-                } else {
-                    sb.append(c)
-                }
-            }
-            return null
-        }
-
-        fun skipNested(): Boolean {
-            val stack = ArrayList<Char>(8)
-            while (i < n) {
-                when (json[i]) {
-                    '"' -> if (readJsonString() == null) return false
-                    '{' -> {
-                        stack.add('}')
-                        i++
-                    }
-                    '[' -> {
-                        stack.add(']')
-                        i++
-                    }
-                    '}', ']' -> {
-                        if (stack.isEmpty() || stack[stack.lastIndex] != json[i]) return false
-                        stack.removeAt(stack.lastIndex)
-                        i++
-                        if (stack.isEmpty()) return true
-                    }
-                    else -> i++
-                }
-            }
-            return false
-        }
-
-        skipWs()
-        if (i >= n || json[i] != '{') return out
-        i++
-        while (i < n) {
-            skipWs()
-            if (i >= n || json[i] == '}') break
-            val key = readJsonString() ?: break
-            skipWs()
-            if (i >= n || json[i] != ':') break
-            i++
-            skipWs()
-            if (i >= n) break
-            when (json[i]) {
-                '"' -> {
-                    val value = readJsonString() ?: break
-                    out[key] = JsonScalar.Str(value)
-                }
-                '{', '[' -> {
-                    if (!skipNested()) break
-                }
-                else -> {
-                    val start = i
-                    while (i < n && json[i] != ',' && json[i] != '}' && json[i] != ']' && !json[i].isWhitespace()) i++
-                    if (i <= start) break
-                    val token = json.substring(start, i)
-                    when {
-                        token == "true" -> out[key] = JsonScalar.Bool(true)
-                        token == "false" -> out[key] = JsonScalar.Bool(false)
-                        token == "null" -> out[key] = JsonScalar.NullVal
-                        token.toLongOrNull() != null -> out[key] = JsonScalar.IntNum(token.toLong())
-                    }
-                }
-            }
-            skipWs()
-            if (i < n && json[i] == ',') i++
-        }
-        return out
-    }
-
+    @Suppress("UNCHECKED_CAST")
     internal fun parseGithubReleaseApi(body: String, currentVersionName: String): AppReleaseInfo {
-        val json = JSONObject(body)
-        val tagName = json.optString("tag_name").trim().removePrefix("v").removePrefix("V")
+        val json = SimpleJson.parseObject(body) ?: error("GitHub Release API JSON 解析失败")
+        val tagName = SimpleJson.optString(json, "tag_name").trim().removePrefix("v").removePrefix("V")
         if (tagName.isEmpty()) error("未读取到远程版本号")
 
-        val rawHtmlUrl = json.optString("html_url").trim()
+        val rawHtmlUrl = SimpleJson.optString(json, "html_url").trim()
         val htmlUrl = if (rawHtmlUrl.isNotEmpty() && isTrustedDirectGithubUrl(rawHtmlUrl)) {
             rawHtmlUrl
         } else {
             FALLBACK_RELEASES_PAGE
         }
-        val title = json.optString("name").ifBlank { "ChisaKey v$tagName" }
-        val notes = json.optString("body").trim().ifBlank { "前往 GitHub Release 页面查看详细更新日志。" }
+        val title = SimpleJson.optString(json, "name").ifBlank { "ChisaKey v$tagName" }
+        val notes = SimpleJson.optString(json, "body").trim().ifBlank { "前往 GitHub Release 页面查看详细更新日志。" }
 
         var apkUrl = ""
-        val assets = json.optJSONArray("assets")
+        val assets = SimpleJson.optArray(json, "assets")
         if (assets != null) {
-            for (i in 0 until assets.length()) {
-                val a = assets.optJSONObject(i) ?: continue
-                val name = a.optString("name")
+            for (item in assets) {
+                val a = item as? Map<String, Any?> ?: continue
+                val name = SimpleJson.optString(a, "name")
                 if (name.endsWith(".apk", ignoreCase = true)) {
-                    apkUrl = a.optString("browser_download_url").trim()
+                    apkUrl = SimpleJson.optString(a, "browser_download_url").trim()
                     break
                 }
             }
@@ -525,22 +390,20 @@ object AppUpdateChecker {
         readTimeoutMs: Int,
         accept: String = "application/json, text/plain, */*"
     ): String {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = connectTimeoutMs
-            readTimeout = readTimeoutMs
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "ChisaKey/$currentVersionName")
-            setRequestProperty("Accept", accept)
-            setRequestProperty("Cache-Control", "no-cache")
-        }
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) error("HTTP $code")
-            return readTextBounded(conn.inputStream, MAX_RESPONSE_BYTES)
-        } finally {
-            conn.disconnect()
-        }
+        val resp = NetworkClient.get(
+            url = urlStr,
+            headers = mapOf(
+                "User-Agent" to "ChisaKey/$currentVersionName",
+                "Accept" to accept,
+                "Cache-Control" to "no-cache"
+            ),
+            maxBytes = MAX_RESPONSE_BYTES,
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = readTimeoutMs,
+            requireHttps = true
+        )
+        if (!resp.isSuccessful) error("HTTP ${resp.code}")
+        return resp.bodyAsText()
     }
 
     internal fun isNewerVersion(remote: String, local: String): Boolean {
@@ -591,19 +454,5 @@ object AppUpdateChecker {
             bn != null -> 1
             else -> a.compareTo(b)
         }
-    }
-
-    private fun readTextBounded(input: InputStream, maxBytes: Int): String {
-        val buffer = ByteArray(16 * 1024)
-        val out = ByteArrayOutputStream(16 * 1024)
-        var total = 0
-        while (true) {
-            val read = input.read(buffer)
-            if (read < 0) break
-            total += read
-            if (total > maxBytes) throw IOException("检查更新响应超过 $maxBytes 字节上限，已中止读取")
-            out.write(buffer, 0, read)
-        }
-        return out.toByteArray().toString(Charsets.UTF_8)
     }
 }

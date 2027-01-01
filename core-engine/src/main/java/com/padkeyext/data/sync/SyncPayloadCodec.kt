@@ -476,61 +476,7 @@ object SyncPayloadCodec {
 
     // ---- Pure-Kotlin JSON Writer ----
 
-    fun toJsonString(value: Any?): String {
-        val sb = StringBuilder(256)
-        writeJsonValue(sb, value)
-        return sb.toString()
-    }
-
-    private fun writeJsonValue(sb: StringBuilder, value: Any?) {
-        when (value) {
-            null -> sb.append("null")
-            is Boolean -> sb.append(if (value) "true" else "false")
-            is Double -> if (value.isNaN() || value.isInfinite()) sb.append("null") else sb.append(value)
-            is Float -> if (value.isNaN() || value.isInfinite()) sb.append("null") else sb.append(value)
-            is Number -> sb.append(value)
-            is CharSequence -> {
-                sb.append('"')
-                sb.append(SimpleJson.escapeString(value.toString()))
-                sb.append('"')
-            }
-            is Map<*, *> -> {
-                sb.append('{')
-                var first = true
-                for ((k, v) in value) {
-                    if (k == null) continue
-                    if (!first) sb.append(',')
-                    first = false
-                    sb.append('"').append(SimpleJson.escapeString(k.toString())).append("\":")
-                    writeJsonValue(sb, v)
-                }
-                sb.append('}')
-            }
-            is Iterable<*> -> {
-                sb.append('[')
-                var first = true
-                for (el in value) {
-                    if (!first) sb.append(',')
-                    first = false
-                    writeJsonValue(sb, el)
-                }
-                sb.append(']')
-            }
-            is Array<*> -> {
-                sb.append('[')
-                value.forEachIndexed { idx, el ->
-                    if (idx > 0) sb.append(',')
-                    writeJsonValue(sb, el)
-                }
-                sb.append(']')
-            }
-            else -> {
-                sb.append('"')
-                sb.append(SimpleJson.escapeString(value.toString()))
-                sb.append('"')
-            }
-        }
-    }
+    fun toJsonString(value: Any?): String = SimpleJson.stringify(value)
 
     // ---- Parsing Helpers ----
 

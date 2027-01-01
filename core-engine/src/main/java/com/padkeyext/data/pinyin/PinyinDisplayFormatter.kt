@@ -1,32 +1,44 @@
 package com.padkeyext.data.pinyin
 
-import com.padkeyext.data.prefs.AppPrefs
-import com.padkeyext.data.prefs.PadKeySettings
+import java.util.ServiceLoader
 
 /**
- * Pure formatting, syllable-cursor mapping, and fuzzy/mixed-initial matching helpers extracted from
- * [PinyinEngine] so composing display logic stays decoupled from candidate recall and ranking.
+ * Pure formatting, syllable-cursor mapping, and fuzzy/mixed-initial matching helpers.
+ * Decoupled from Android/AppPrefs via [PinyinDisplayHooks] so it runs in `:core-engine`.
  */
-internal object PinyinDisplayFormatter {
+interface PinyinDisplayHooks {
+    fun formatRadicalComposingDisplay(rawInput: String): ComposingDisplayInfo = ComposingDisplayInfo(rawInput)
+    fun hasFullDictMatch(code: String): Boolean = true
+    fun defaultTypoCorrectionEnabled(): Boolean = true
+}
+
+object DefaultPinyinDisplayHooks : PinyinDisplayHooks
+
+object PinyinDisplayFormatter {
+
+    @Volatile
+    var hooks: PinyinDisplayHooks =
+        ServiceLoader.load(PinyinDisplayHooks::class.java).firstOrNull() ?: DefaultPinyinDisplayHooks
 
     fun formatComposingDisplay(
         rawInput: String,
-        settings: PadKeySettings = AppPrefs.settings.value
+        enablePinyinTypoCorrection: Boolean = hooks.defaultTypoCorrectionEnabled(),
+        activeHooks: PinyinDisplayHooks = hooks
     ): ComposingDisplayInfo {
         if (rawInput.isEmpty()) return ComposingDisplayInfo("")
         if (rawInput.startsWith("u") && rawInput.length >= 2) {
-            return PinyinExtraRecall.formatRadicalComposingDisplay(rawInput)
+            return activeHooks.formatRadicalComposingDisplay(rawInput)
         }
         val clean = rawInput.lowercase().replace("'", "")
         if (clean.isEmpty() || PinyinFuzzyCorrector.hasTripleRepeat(clean)) {
             return ComposingDisplayInfo(rawInput)
         }
-        val typoVariants = if (settings.enablePinyinTypoCorrection) {
+        val typoVariants = if (enablePinyinTypoCorrection) {
             PinyinFuzzyCorrector.correctRawInput(clean)
         } else {
             listOf(clean to 0.0)
         }
-        return formatComposingDisplayInternal(rawInput, clean, typoVariants)
+        return formatComposingDisplayInternal(rawInput, clean, typoVariants, activeHooks = activeHooks)
     }
 
     fun formatComposingDisplayInternal(
@@ -34,11 +46,12 @@ internal object PinyinDisplayFormatter {
         clean: String,
         typoVariants: List<Pair<String, Double>>,
         precomputedRawSeg: List<String>? = null,
-        precomputedRawInvalid: Int = -1
+        precomputedRawInvalid: Int = -1,
+        activeHooks: PinyinDisplayHooks = hooks
     ): ComposingDisplayInfo {
         if (rawInput.isEmpty()) return ComposingDisplayInfo("")
         if (rawInput.startsWith("u") && rawInput.length >= 2) {
-            return PinyinExtraRecall.formatRadicalComposingDisplay(rawInput)
+            return activeHooks.formatRadicalComposingDisplay(rawInput)
         }
         if (clean.isEmpty() || PinyinFuzzyCorrector.hasTripleRepeat(clean)) {
             return ComposingDisplayInfo(displayText = rawInput, correctedHint = "")
@@ -56,15 +69,11 @@ internal object PinyinDisplayFormatter {
         val trailingIncomplete = isTrailingIncompletePrefix(rawSeg)
         val isValidMixed = PinyinSegmenter.isValidMixedSegmentation(rawSeg)
         var correctedHint = ""
-        // A genuinely valid mixed (initial/full pinyin) segmentation with NO invalid fragments is
-        // intentional user input: never emit a typo-correction hint for a mutated variant there.
-        // When the mixed segmentation still contains invalid fragments (e.g. a typo like `zhneg`),
-        // the hint is useful and must be shown.
         val intentionalMixed = isValidMixed && rawInvalid == 0
         if (rawInvalid > 0 && !intentionalMixed) {
             for ((variant, _) in typoVariants) {
                 if (variant == clean) continue
-                if (trailingIncomplete && PinyinDictIndex.lookupFull(variant).isEmpty()) continue
+                if (trailingIncomplete && !activeHooks.hasFullDictMatch(variant)) continue
                 val vSeg = PinyinSegmenter.segment(variant)
                 val vInv = PinyinSegmenter.countInvalidFragments(vSeg)
                 if (isValidMixed && vInv > 0) continue
@@ -85,12 +94,6 @@ internal object PinyinDisplayFormatter {
     }
 
     fun expandFuzzyAbbrs(
-        spanSyllables: List<String>,
-        settings: PadKeySettings,
-        maxKeys: Int = 4
-    ): List<String> = expandFuzzyAbbrs(spanSyllables, DecoderOptions.from(settings), maxKeys)
-
-    internal fun expandFuzzyAbbrs(
         spanSyllables: List<String>,
         options: DecoderOptions,
         maxKeys: Int = 4
@@ -133,12 +136,6 @@ internal object PinyinDisplayFormatter {
     fun matchMixedSyllables(
         pyField: String,
         spanSyllables: List<String>,
-        settings: PadKeySettings
-    ): Double? = matchMixedSyllables(pyField, spanSyllables, DecoderOptions.from(settings))
-
-    internal fun matchMixedSyllables(
-        pyField: String,
-        spanSyllables: List<String>,
         options: DecoderOptions
     ): Double? {
         if (pyField.isEmpty()) return null
@@ -175,7 +172,6 @@ internal object PinyinDisplayFormatter {
                             (input == "h" && target.startsWith("f") && options.isFuzzyPairEnabled("f_h"))
                         )
                     if (!retroflexFuzzy && !southernFuzzy) return null
-                    // Strong acoustic-channel cost for fuzzy initial substitution so exact initials always win
                     penalty += (if (input.length == 2) -0.75 else -0.85) - 6.60
                 }
             } else {

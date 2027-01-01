@@ -1,16 +1,86 @@
 package com.padkeyext.data.pinyin
 
-import com.padkeyext.data.prefs.PadKeySettings
+import java.util.ServiceLoader
+import kotlin.math.ln
 
 /**
- * Full-coverage Syllable Lattice DAG + Top-K Beam Search sentence decoder extracted from
- * [PinyinEngine] so sentence decoding and Bigram transition scoring evolve independently.
+ * Zero-allocation callback-based lexicon & bigram backend decoupling [PinyinLatticeDecoder] in
+ * `:core-engine` from `:app`-layer mmap dictionaries, Room user-word tables, and extension dicts.
  */
-internal object PinyinLatticeDecoder {
+interface LatticeLexiconBackend {
+    fun isBigramLoaded(): Boolean = false
+    fun resolveWordId(word: String): Int = -1
+    fun resolveLastCharId(word: String): Int = -1
+    fun contextualBigramBonus(contextWord: String, secondaryContextWord: String, word: String): Double = 0.0
+    fun bigramBonusFast(
+        prevWord: String,
+        prevWordId: Int,
+        prevLastCharId: Int,
+        word: String,
+        wordId: Int
+    ): Double = 0.0
 
-    internal const val LATTICE_BEAM_WIDTH = 35
+    fun forEachUserWord(
+        code: String,
+        now: Long,
+        extraPenalty: Double,
+        minWordLen: Int,
+        visitor: (word: String, score: Double) -> Unit
+    ) {}
+
+    fun forEachExtWord(
+        code: String,
+        limit: Int,
+        visitor: (word: String, weight: Int) -> Unit
+    ) {}
+
+    fun normalizedExtWeight(word: String, rawWeight: Int): Int = rawWeight
+
+    fun forEachFullWord(
+        code: String,
+        syllableLen: Int,
+        visitor: (word: String, weight: Int) -> Boolean
+    ) {}
+
+    fun forEachAbbrWord(
+        abbr: String,
+        visitor: (word: String, weight: Int, pyField: String) -> Boolean
+    ) {}
+
+    fun forEachInitialSingleChar(
+        initial: Char,
+        limit: Int,
+        visitor: (word: String, weight: Int) -> Unit
+    ) {}
+
+    fun forEachPrefixWord(
+        prefix: String,
+        limit: Int,
+        visitor: (word: String, weight: Int, syllableCount: Int) -> Boolean
+    ) {}
+
+    fun dictChunkScore(
+        weight: Int,
+        extraPenalty: Double,
+        exactMultiSyllableBonus: Boolean = false
+    ): Double {
+        val base = ln(weight.coerceAtLeast(1).toDouble()) - 14.5
+        val multiBonus = if (exactMultiSyllableBonus) 0.55 else 0.0
+        return base + multiBonus + extraPenalty
+    }
+}
+
+object EmptyLatticeLexiconBackend : LatticeLexiconBackend
+
+/**
+ * Full-coverage Syllable Lattice DAG + Top-K Beam Search sentence decoder.
+ * Runs in pure JVM `:core-engine` via [LatticeLexiconBackend] and [PinyinCollocationLm].
+ */
+object PinyinLatticeDecoder {
+
+    const val LATTICE_BEAM_WIDTH = 35
     private const val LATTICE_MAX_SPAN_CANDS = 8
-    internal const val LATTICE_MAX_SENTENCE_RESULTS = 8
+    const val LATTICE_MAX_SENTENCE_RESULTS = 8
     private const val SYLLABLE_CARVE_PENALTY = -4.2
     private const val CLEAN_FULL_CARVE_PENALTY = -7.5
     private const val CARVED_MID_O_PENALTY = -4.5
@@ -18,6 +88,10 @@ internal object PinyinLatticeDecoder {
     private const val FLAG_FUZZY_SINGLE = 1
     private const val FLAG_FUZZY_EDGE = 2
     private const val CARVE_COUNT_SHIFT = 2
+
+    @Volatile
+    var defaultBackend: LatticeLexiconBackend =
+        ServiceLoader.load(LatticeLexiconBackend::class.java).firstOrNull() ?: EmptyLatticeLexiconBackend
 
     private data class PrefixCacheKey(
         val version: Long,
@@ -30,7 +104,8 @@ internal object PinyinLatticeDecoder {
         val hidePersonNameCandidates: Boolean,
         val customPersonNameSet: Set<String>,
         val hasLm: Boolean,
-        val hasBigram: Boolean
+        val hasBigram: Boolean,
+        val backendIdentity: Int
     )
 
     private class PrefixCacheEntry(
@@ -49,18 +124,36 @@ internal object PinyinLatticeDecoder {
     private var cachedPrefix: PrefixCacheEntry? = null
 
     @Volatile
-    internal var lastReusedPrefixPositionsForTest: Int = 0
+    var lastReusedPrefixPositionsForTest: Int = 0
 
-    internal fun invalidatePrefixCache() {
+    fun invalidatePrefixCache() {
         PinyinLexiconEpoch.bump()
         clearPrefixCache()
     }
 
-    internal fun clearPrefixCache() {
+    fun clearPrefixCache() {
         synchronized(prefixCacheLock) {
             cachedPrefix = null
             lastReusedPrefixPositionsForTest = 0
         }
+    }
+
+    fun pruneLatticeSentences(
+        results: List<Pair<String, Double>>,
+        isMutatedOrInvalid: Boolean
+    ): List<Pair<String, Double>> {
+        if (results.size <= 1) return results
+        val bestScore = results[0].second
+        val maxGap = if (isMutatedOrInvalid) 3.4 else 11.0
+        val out = ArrayList<Pair<String, Double>>(results.size)
+        out.add(results[0])
+        for (i in 1 until results.size) {
+            val item = results[i]
+            if (bestScore - item.second <= maxGap) {
+                out.add(item)
+            }
+        }
+        return out
     }
 
     private fun commonBoundaryPrefixLength(
@@ -86,7 +179,6 @@ internal object PinyinLatticeDecoder {
         val s = edge.start
         val e = edge.end
         val n = clean.length
-        // Left-merge: e.g. `jin` + `g` = `jing`, `guan` + `g` = `guang`, `a` + `n` = `an`
         if (s > 0 && !hardBoundaries[s]) {
             val maxLeft = minOf(5, s)
             for (lLen in 1..maxLeft) {
@@ -99,7 +191,6 @@ internal object PinyinLatticeDecoder {
                 }
             }
         }
-        // Right-merge: e.g. `z` + `hu` = `zhu`, `z` + `hen` = `zhen`, `c` + `an` = `can`
         if (e < n && !hardBoundaries[e]) {
             val maxRight = minOf(5, n - e)
             for (rLen in 1..maxRight) {
@@ -115,61 +206,13 @@ internal object PinyinLatticeDecoder {
         return false
     }
 
-    internal data class LatticeSentence(
+    data class LatticeSentence(
         val text: String,
         val score: Double,
         val isUncollocatedGlue: Boolean
     )
 
-    /**
-     * Full-coverage Syllable Lattice DAG + Top-35 Beam Search sentence decoder over raw input
-     * character indices `0..n`.
-     */
-    fun composeLatticeSentences(
-        rawInput: String,
-        settings: PadKeySettings,
-        now: Long = System.currentTimeMillis(),
-        beamWidth: Int = LATTICE_BEAM_WIDTH,
-        maxResults: Int = LATTICE_MAX_SENTENCE_RESULTS,
-        allowPhraseCalibration: Boolean = true,
-        contextWord: String = "",
-        customPersonNameSet: Set<String> = emptySet(),
-        secondaryContextWord: String = ""
-    ): List<Pair<String, Double>> = composeLatticeSentencesDetailed(
-        rawInput = rawInput,
-        options = DecoderOptions.from(settings),
-        now = now,
-        beamWidth = beamWidth,
-        maxResults = maxResults,
-        allowPhraseCalibration = allowPhraseCalibration,
-        contextWord = contextWord,
-        customPersonNameSet = customPersonNameSet,
-        secondaryContextWord = secondaryContextWord
-    ).map { it.text to it.score }
-
     fun composeLatticeSentencesDetailed(
-        rawInput: String,
-        settings: PadKeySettings,
-        now: Long = System.currentTimeMillis(),
-        beamWidth: Int = LATTICE_BEAM_WIDTH,
-        maxResults: Int = LATTICE_MAX_SENTENCE_RESULTS,
-        allowPhraseCalibration: Boolean = true,
-        contextWord: String = "",
-        customPersonNameSet: Set<String> = emptySet(),
-        secondaryContextWord: String = ""
-    ): List<LatticeSentence> = composeLatticeSentencesDetailed(
-        rawInput = rawInput,
-        options = DecoderOptions.from(settings),
-        now = now,
-        beamWidth = beamWidth,
-        maxResults = maxResults,
-        allowPhraseCalibration = allowPhraseCalibration,
-        contextWord = contextWord,
-        customPersonNameSet = customPersonNameSet,
-        secondaryContextWord = secondaryContextWord
-    )
-
-    internal fun composeLatticeSentencesDetailed(
         rawInput: String,
         options: DecoderOptions,
         now: Long = System.currentTimeMillis(),
@@ -178,7 +221,8 @@ internal object PinyinLatticeDecoder {
         allowPhraseCalibration: Boolean = options.allowPhraseCalibration,
         contextWord: String = "",
         customPersonNameSet: Set<String> = emptySet(),
-        secondaryContextWord: String = ""
+        secondaryContextWord: String = "",
+        backend: LatticeLexiconBackend = defaultBackend
     ): List<LatticeSentence> {
         val lattice = PinyinSegmenter.buildSyllableLattice(rawInput)
         val n = lattice.length
@@ -186,7 +230,7 @@ internal object PinyinLatticeDecoder {
 
         val hasApostrophe = rawInput.contains('\'')
         val hasLm = PinyinCollocationLm.isLoaded()
-        val hasBigram = PinyinBigramIndex.isLoaded()
+        val hasBigram = backend.isBigramLoaded()
         val primarySeg = PinyinSegmenter.segment(lattice.cleanInput)
         val primaryInvalidCount = PinyinSegmenter.countInvalidFragments(primarySeg)
         val isCleanFull = !hasApostrophe && primaryInvalidCount == 0
@@ -205,7 +249,8 @@ internal object PinyinLatticeDecoder {
             hidePersonNameCandidates = options.hidePersonNameCandidates,
             customPersonNameSet = customPersonNameSet,
             hasLm = hasLm,
-            hasBigram = hasBigram
+            hasBigram = hasBigram,
+            backendIdentity = System.identityHashCode(backend)
         )
         val prevSnapshot = cachedPrefix
         val matchedPrefixLen = if (
@@ -227,15 +272,12 @@ internal object PinyinLatticeDecoder {
         val safePrefixEnd = if (matchedPrefixLen >= 8) matchedPrefixLen - 6 else 0
         val canReusePrefix = safePrefixEnd > 0
 
-        // Custom person names are ALWAYS preserved inside multi-word sentence DAGs even when the filter is ON.
         val hidePersonNames = options.hidePersonNameCandidates
         fun isFilteredName(word: String, weight: Int): Boolean =
             hidePersonNames &&
                 word !in customPersonNameSet &&
                 ChinesePersonNameFilter.isLikelyPersonName(word, weight)
 
-        // Step 1: Collect multi-candidate word edges starting at every character position i in 0 until n.
-        // Stream paths directly from DFS without copying ArrayList(acc) per path, and reuse end-buckets.
         val wordEdgesFrom = Array<List<SpanWordCand>>(n) { emptyList() }
         val endBucketPool = Array(n + 1) { LatticeEndBucket() }
         val activeEnds = IntArray(n + 1)
@@ -349,45 +391,35 @@ internal object PinyinLatticeDecoder {
                             else -> fuzzyPenalty * 1.80
                         }
                         val isFuzzySingle = (len == 1 && isFuzzyEdge)
-                        val userWords = PinyinEngine.lookupUserWords(code)
-                        if (userWords.isNotEmpty()) {
-                            for (ui in userWords.indices) {
-                                val uw = userWords[ui]
-                                if (!crossesInteriorHardBoundary || uw.word.length >= len) {
-                                    recordSpanWord(
-                                        end,
-                                        uw.word,
-                                        PinyinEngine.userChunkScore(uw, now, latticeFuzzyPenalty + carvedOPenalty),
-                                        isFuzzySingle = isFuzzySingle,
-                                        isFuzzyEdge = isFuzzyEdge
-                                    )
-                                }
-                            }
+                        val minUserLen = if (crossesInteriorHardBoundary) len else 0
+                        backend.forEachUserWord(code, now, latticeFuzzyPenalty + carvedOPenalty, minUserLen) { uwWord, uwScore ->
+                            recordSpanWord(
+                                end,
+                                uwWord,
+                                uwScore,
+                                isFuzzySingle = isFuzzySingle,
+                                isFuzzyEdge = isFuzzyEdge
+                            )
                         }
-                        val extWords = ExtensionDictManager.lookup(code)
-                        if (extWords.isNotEmpty()) {
-                            val extLimit = minOf(6, extWords.size)
-                            for (ei in 0 until extLimit) {
-                                val (extWord, extWeight) = extWords[ei]
-                                if (extWord.length == len && extWord.length >= 3 && !isFilteredName(extWord, extWeight)) {
-                                    val normWt = ExtensionDictManager.normalizedExtWeight(extWord, extWeight)
-                                    val isFullSpanWholeWord = (i == 0 && end == n && fuzzyPenalty == 0.0)
-                                    val tier3Discount = when {
-                                        isFullSpanWholeWord -> if (extWeight < 100) -0.4 else 0.0
-                                        extWeight < 1_500 -> -1.5
-                                        else -> 0.0
-                                    }
-                                    val exactPhrase = allowPhraseCalibration && fuzzyPenalty == 0.0 && len >= 2
-                                    val coherence = if (hasLm && fuzzyPenalty == 0.0 && len in 3..4) {
-                                        PinyinCollocationLm.wordCoherenceBonus(extWord)
-                                    } else 0.0
-                                    recordSpanWord(
-                                        end,
-                                        extWord,
-                                        PinyinEngine.dictChunkScore(normWt, latticeFuzzyPenalty + tier3Discount + coherence, exactMultiSyllableBonus = exactPhrase),
-                                        isFuzzyEdge = isFuzzyEdge
-                                    )
+                        backend.forEachExtWord(code, limit = 6) { extWord, extWeight ->
+                            if (extWord.length == len && extWord.length >= 3 && !isFilteredName(extWord, extWeight)) {
+                                val normWt = backend.normalizedExtWeight(extWord, extWeight)
+                                val isFullSpanWholeWord = (i == 0 && end == n && fuzzyPenalty == 0.0)
+                                val tier3Discount = when {
+                                    isFullSpanWholeWord -> if (extWeight < 100) -0.4 else 0.0
+                                    extWeight < 1_500 -> -1.5
+                                    else -> 0.0
                                 }
+                                val exactPhrase = allowPhraseCalibration && fuzzyPenalty == 0.0 && len >= 2
+                                val coherence = if (hasLm && fuzzyPenalty == 0.0 && len in 3..4) {
+                                    PinyinCollocationLm.wordCoherenceBonus(extWord)
+                                } else 0.0
+                                recordSpanWord(
+                                    end,
+                                    extWord,
+                                    backend.dictChunkScore(normWt, latticeFuzzyPenalty + tier3Discount + coherence, exactMultiSyllableBonus = exactPhrase),
+                                    isFuzzyEdge = isFuzzyEdge
+                                )
                             }
                         }
                         val dictLimit = when {
@@ -397,7 +429,7 @@ internal object PinyinLatticeDecoder {
                         }
                         val canSplitSingleSyl = len == 2 && !hasApostrophe && PinyinSegmenter.isValidSyllable(code)
                         var accepted = 0
-                        PinyinDictIndex.forEachFullWord(code, len) { dwWord, dwWeight ->
+                        backend.forEachFullWord(code, len) { dwWord, dwWeight ->
                             if (isFilteredName(dwWord, dwWeight)) return@forEachFullWord true
                             val splitSyllablePenalty = if (canSplitSingleSyl) {
                                 when {
@@ -412,7 +444,7 @@ internal object PinyinLatticeDecoder {
                             recordSpanWord(
                                 end,
                                 dwWord,
-                                PinyinEngine.dictChunkScore(
+                                backend.dictChunkScore(
                                     dwWeight,
                                     latticeFuzzyPenalty + splitSyllablePenalty + coherence + carvedOPenalty,
                                     exactMultiSyllableBonus = len >= 2
@@ -424,7 +456,6 @@ internal object PinyinLatticeDecoder {
                             accepted < dictLimit
                         }
                     }
-                    // Allow shorthand `o` -> `ou` inside lattice spans (e.g. `wodeoxiang` -> `我的偶像`)
                     if (len in 2..4) {
                         var hasO = false
                         for (si in 0 until len) {
@@ -441,12 +472,12 @@ internal object PinyinLatticeDecoder {
                                 }
                             }
                             var ouAccepted = 0
-                            PinyinDictIndex.forEachFullWord(ouSpanCode, len) { dwWord, dwWeight ->
+                            backend.forEachFullWord(ouSpanCode, len) { dwWord, dwWeight ->
                                 if (isFilteredName(dwWord, dwWeight)) return@forEachFullWord true
                                 recordSpanWord(
                                     end,
                                     dwWord,
-                                    PinyinEngine.dictChunkScore(dwWeight, -0.85, exactMultiSyllableBonus = true)
+                                    backend.dictChunkScore(dwWeight, -0.85, exactMultiSyllableBonus = true)
                                 )
                                 ouAccepted++
                                 ouAccepted < 4
@@ -480,21 +511,19 @@ internal object PinyinLatticeDecoder {
                     var taken = 0
                     val fuzzyAbbrs = PinyinDisplayFormatter.expandFuzzyAbbrs(spanSyllablesBuf, effectiveOptions)
                     for (ai in fuzzyAbbrs.indices) {
-                        val abbrMatches = PinyinDictIndex.lookupAbbr(fuzzyAbbrs[ai])
-                        for (mi in abbrMatches.indices) {
-                            val dw = abbrMatches[mi]
-                            val mixPenalty = PinyinDisplayFormatter.matchMixedSyllables(dw.pyField, spanSyllablesBuf, effectiveOptions)
+                        backend.forEachAbbrWord(fuzzyAbbrs[ai]) { dwWord, dwWeight, dwPyField ->
+                            val mixPenalty = PinyinDisplayFormatter.matchMixedSyllables(dwPyField, spanSyllablesBuf, effectiveOptions)
                             if (mixPenalty != null) {
                                 recordSpanWord(
                                     end,
-                                    dw.word,
-                                    PinyinEngine.dictChunkScore(dw.weight, mixPenalty + allAbbrExtra + carvePenalty),
+                                    dwWord,
+                                    backend.dictChunkScore(dwWeight, mixPenalty + allAbbrExtra + carvePenalty),
                                     isFuzzyEdge = !forbidFuzzyOnCarved && mixPenalty < exactInitFloor,
                                     carveCount = carveCount
                                 )
                                 taken++
-                                if (taken >= 14) break
                             }
+                            taken < 14
                         }
                         if (taken >= 14) break
                     }
@@ -506,26 +535,22 @@ internal object PinyinLatticeDecoder {
                         if (isCleanFull) CLEAN_FULL_CARVE_PENALTY else SYLLABLE_CARVE_PENALTY
                     } else 0.0
                     val initPenalty = (if (end == n) -1.65 else -2.75) + carvePenalty
-                    val initChars = PinyinDictIndex.lookupInitialSingleChars(e0.text[0], limit = 6)
-                    for (ci in initChars.indices) {
-                        val dw = initChars[ci]
+                    backend.forEachInitialSingleChar(e0.text[0], limit = 6) { dwWord, dwWeight ->
                         recordSpanWord(
                             end,
-                            dw.word,
-                            PinyinEngine.dictChunkScore(dw.weight, initPenalty),
+                            dwWord,
+                            backend.dictChunkScore(dwWeight, initPenalty),
                             carveCount = carveCount
                         )
                     }
                 } else if (len == 1 && path[0].isPrefix && end == n) {
-                    val prefList = PinyinDictIndex.lookupPrefix(path[0].text, limit = 24)
                     var prefTaken = 0
-                    for (pi in prefList.indices) {
-                        val dw = prefList[pi]
-                        if (dw.syllableCount == 1 && !isFilteredName(dw.word, dw.weight)) {
-                            recordSpanWord(end, dw.word, PinyinEngine.dictChunkScore(dw.weight, -2.1))
+                    backend.forEachPrefixWord(path[0].text, limit = 24) { dwWord, dwWeight, syllableCount ->
+                        if (syllableCount == 1 && !isFilteredName(dwWord, dwWeight)) {
+                            recordSpanWord(end, dwWord, backend.dictChunkScore(dwWeight, -2.1))
                             prefTaken++
-                            if (prefTaken >= 3) break
                         }
+                        prefTaken < 3
                     }
                 }
             }
@@ -588,7 +613,6 @@ internal object PinyinLatticeDecoder {
                     val bucket = endBucketPool[end]
                     val scoresMap = bucket.scores
                     var topCount = 0
-                    // Keep Top-LATTICE_MAX_SPAN_CANDS without sorting full entry list
                     for ((w, sc) in scoresMap) {
                         if (topCount < LATTICE_MAX_SPAN_CANDS) {
                             var ins = topCount
@@ -620,8 +644,8 @@ internal object PinyinLatticeDecoder {
                                 end = end,
                                 word = w,
                                 score = topScoresBuf[k],
-                                wordId = PinyinBigramIndex.resolveWordId(w),
-                                lastCharId = PinyinBigramIndex.resolveLastCharId(w),
+                                wordId = backend.resolveWordId(w),
+                                lastCharId = backend.resolveLastCharId(w),
                                 isFuzzySingleChar = (flags and FLAG_FUZZY_SINGLE) != 0,
                                 isFuzzyEdge = (flags and FLAG_FUZZY_EDGE) != 0,
                                 carveCount = flags ushr CARVE_COUNT_SHIFT
@@ -648,7 +672,6 @@ internal object PinyinLatticeDecoder {
             }
         }
 
-        // Step 2: Top-K Beam Search over character indices 0..n with linked-list LatticeBeamState (zero String concat)
         val beams = Array<ArrayList<LatticeBeamState>?>(n + 1) { null }
         val rootBeam = ArrayList<LatticeBeamState>(1)
         rootBeam.add(
@@ -657,8 +680,8 @@ internal object PinyinLatticeDecoder {
                 word = "",
                 textLen = 0,
                 textHash = 0L,
-                lastWordId = PinyinBigramIndex.resolveWordId(contextWord),
-                lastCharId = PinyinBigramIndex.resolveLastCharId(contextWord),
+                lastWordId = backend.resolveWordId(contextWord),
+                lastCharId = backend.resolveLastCharId(contextWord),
                 score = 0.0
             )
         )
@@ -683,7 +706,7 @@ internal object PinyinLatticeDecoder {
                         continue
                     }
                     val bgBonus = if (contextWord.isNotEmpty()) {
-                        PinyinBigramIndex.contextualBigramBonus(contextWord, secondaryContextWord, edge.word)
+                        backend.contextualBigramBonus(contextWord, secondaryContextWord, edge.word)
                     } else 0.0
                     val lmBonus = if (hasLm) {
                         PinyinCollocationLm.transitionBonus(ctxText, edge.word, isSentenceEnd = (!hasIncompleteTrailingPrefix && edge.end == n))
@@ -718,7 +741,6 @@ internal object PinyinLatticeDecoder {
                 continue
             }
 
-            // Deduplicate and prune current position to Top-beamWidth using zero-alloc sameText()
             prunedBuf.clear()
             if (currentBeam.size > 1) {
                 currentBeam.sortWith(LatticeBeamState.scoreDescComparator)
@@ -740,7 +762,6 @@ internal object PinyinLatticeDecoder {
                 prunedBuf.add(currentBeam[0])
             }
 
-            // Build deduplicated 3-char tail table using packed 64-bit Long keys (minimal String allocs)
             var uCount = 0
             if (hasLm) {
                 uniqueTails.clear()
@@ -781,7 +802,7 @@ internal object PinyinLatticeDecoder {
                     if (isCleanFull && (nextCarveCount >= 2 || (nextCarveCount >= 1 && nextHasFuzzy))) {
                         continue
                     }
-                    val bgBonus = PinyinBigramIndex.bigramBonusFast(
+                    val bgBonus = backend.bigramBonusFast(
                         state.word, state.lastWordId, state.lastCharId, edgeWord, edge.wordId
                     )
                     val lmBonus = if (hasLm) {
@@ -855,7 +876,7 @@ internal object PinyinLatticeDecoder {
         val isNoisyInvalidInput = primaryInvalidCount > 0 &&
             !hasIncompleteTrailingPrefix &&
             !PinyinSegmenter.isValidMixedSegmentation(primarySeg)
-        val kept = PinyinCandidatePruner.pruneLatticeSentences(
+        val kept = pruneLatticeSentences(
             results = rawResults.map { it.text to it.score },
             isMutatedOrInvalid = !allowPhraseCalibration || isNoisyInvalidInput
         )

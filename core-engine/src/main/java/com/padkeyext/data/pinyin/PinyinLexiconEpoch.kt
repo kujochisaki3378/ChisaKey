@@ -9,7 +9,7 @@ import java.util.concurrent.atomic.AtomicLong
  * [PinyinLatticeDecoder] embeds [current] into its prefix-cache key so callers never need
  * to reach into the decoder directly when lexicon state mutates.
  */
-internal object PinyinLexiconEpoch {
+object PinyinLexiconEpoch {
     private val epoch = AtomicLong(0L)
 
     fun current(): Long = epoch.get()

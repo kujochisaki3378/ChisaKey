@@ -39,8 +39,9 @@ class AppUpdateAndExternalGramTest {
         Base64.getEncoder().encodeToString(kp.public.encoded)
 
     private fun signManifestJson(rawUnsignedJson: String, kp: KeyPair): String {
-        val scalars = AppUpdateChecker.parseFlatJsonScalars(rawUnsignedJson)
-        val payload = AppUpdateChecker.canonicalManifestPayload(scalars)
+        val obj = SimpleJson.parseObject(rawUnsignedJson)
+            ?: error("Test manifest must be valid JSON")
+        val payload = AppUpdateChecker.canonicalManifestPayload(obj)
         val sigBytes = Signature.getInstance("SHA256withECDSA").run {
             initSign(kp.private)
             update(payload)
@@ -82,18 +83,18 @@ class AppUpdateAndExternalGramTest {
             }
         """.trimIndent()
 
-        val parsed = AppUpdateChecker.parseFlatJsonStrings(json)
-        assertEquals("1.8.2", parsed["version"])
-        assertEquals("v1.8.2", parsed["tag"])
-        assertEquals("ChisaKey v1.8.2", parsed["title"])
-        assertEquals("line1\nline2", parsed["notes"])
+        val parsed = SimpleJson.parseObject(json)!!
+        assertEquals("1.8.2", SimpleJson.optString(parsed, "version"))
+        assertEquals("v1.8.2", SimpleJson.optString(parsed, "tag"))
+        assertEquals("ChisaKey v1.8.2", SimpleJson.optString(parsed, "title"))
+        assertEquals("line1\nline2", SimpleJson.optString(parsed, "notes"))
         assertEquals(
             "https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.2/ChisaKey-v1.8.2-release.apk",
-            parsed["apk_url"]
+            SimpleJson.optString(parsed, "apk_url")
         )
         assertEquals(
             "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.2",
-            parsed["release_url"]
+            SimpleJson.optString(parsed, "release_url")
         )
 
         val kp = generateTestEcKeyPair()
@@ -536,7 +537,8 @@ class AppUpdateAndExternalGramTest {
                 dest = part1,
                 partMetaFile = meta1,
                 packId = "ckbf_test",
-                fallbackTotalBytes = goodPayload.size.toLong()
+                fallbackTotalBytes = goodPayload.size.toLong(),
+                requireHttps = false
             )
             assertEquals("Expected 1 Range request for matching cross-mirror resume", 1, rangeRequests.get())
             assertEquals("Expected 0 full re-downloads when overlap matched", 0, fullRequests.get())
@@ -565,7 +567,8 @@ class AppUpdateAndExternalGramTest {
                 dest = part2,
                 partMetaFile = meta2,
                 packId = "ckbf_test",
-                fallbackTotalBytes = goodPayload.size.toLong()
+                fallbackTotalBytes = goodPayload.size.toLong(),
+                requireHttps = false
             )
             assertEquals("Expected initial Range probe before detecting mismatch", 1, rangeRequests.get())
             assertEquals("Expected automatic clean full retry after overlap mismatch", 1, fullRequests.get())
@@ -588,7 +591,8 @@ class AppUpdateAndExternalGramTest {
                 dest = part3,
                 partMetaFile = meta3,
                 packId = "ckbf_test",
-                fallbackTotalBytes = goodPayload.size.toLong()
+                fallbackTotalBytes = goodPayload.size.toLong(),
+                requireHttps = false
             )
             assertEquals("HTML partial must be wiped before attempting Range", 0, rangeRequests.get())
             assertEquals("Expected direct full download after wiping HTML partial", 1, fullRequests.get())

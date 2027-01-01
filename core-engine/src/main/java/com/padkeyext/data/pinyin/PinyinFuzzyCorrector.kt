@@ -1,7 +1,5 @@
 package com.padkeyext.data.pinyin
 
-import com.padkeyext.data.prefs.PadKeySettings
-
 /**
  * Handles physical-keyboard typing transpositions (e.g. zhneg -> zheng)
  * and configurable Chinese fuzzy-pinyin expansion (en<->eng, an<->ang, z<->zh, n<->l, f<->h).
@@ -37,7 +35,7 @@ object PinyinFuzzyCorrector {
         'n' to "bhjm", 'm' to "njk"
     )
 
-    internal fun hasTripleRepeat(s: String): Boolean {
+    fun hasTripleRepeat(s: String): Boolean {
         if (s.length < 3) return false
         for (i in 2 until s.length) {
             if (s[i] == s[i - 1] && s[i] == s[i - 2]) return true
@@ -170,8 +168,6 @@ object PinyinFuzzyCorrector {
                 val chars = cumulative.toCharArray()
 
                 // 2b. Accidental duplicate / adjacent extra key deletion
-                // When the input is already a valid mixed initial+full parse (e.g. `mming` -> `m'ming`,
-                // `sshi` -> `s'shi`), penalize deletion heavily so single-char `ming`/`shi` never hijacks #1!
                 val delPenalty = if (baseIsValidMixed) -4.8 else -2.0
                 for (i in regionIndices) {
                     val ch = chars[i]
@@ -194,8 +190,6 @@ object PinyinFuzzyCorrector {
                 }
 
                 // 2c. QWERTY adjacent-key substitution
-                // Guard against overly aggressive leading-letter rewrites (e.g. consonant->vowel `so` -> `ao`,
-                // or input-initial consonant rewrite `soliyo` -> `woliyo`) while keeping internal typos light.
                 val subResults = ArrayList<Triple<String, Int, Double>>()
                 for (i in regionIndices) {
                     val orig = chars[i]
@@ -224,8 +218,6 @@ object PinyinFuzzyCorrector {
                     }
 
                 // 2d. Missing-vowel insertion for short vowel-less invalid fragments
-                // Same valid-mixed guard as 2b/2c: don't let an inserted-vowel short word outrank a
-                // legitimately parsed mixed long form.
                 val insertPenalty = if (baseIsValidMixed) -4.2 else -2.4
                 var pos = 0
                 for (part in baseSeg) {
@@ -293,10 +285,7 @@ object PinyinFuzzyCorrector {
         return indices
     }
 
-    fun expandSyllable(syl: String, settings: PadKeySettings): List<Pair<String, Double>> =
-        expandSyllable(syl, DecoderOptions.from(settings))
-
-    internal fun expandSyllable(syl: String, options: DecoderOptions): List<Pair<String, Double>> {
+    fun expandSyllable(syl: String, options: DecoderOptions): List<Pair<String, Double>> {
         if (syl.isEmpty()) return listOf(syl to 0.0)
         val c0 = syl[0]
         val cLast = syl[syl.length - 1]
@@ -326,7 +315,7 @@ object PinyinFuzzyCorrector {
         if (syl == "ni") addIfValid("nin", -0.55)
         if (syl == "nin") addIfValid("ni", -3.80)
 
-        // Retroflex: zh <-> z, ch <-> c, sh <-> s (calibrated so exact spelling stays #1 for common words)
+        // Retroflex: zh <-> z, ch <-> c, sh <-> s
         if (mayRetro) {
             val baseList = map.entries.toList()
             for ((k, p) in baseList) {
@@ -422,12 +411,6 @@ object PinyinFuzzyCorrector {
     }
 
     fun expandChunkCodes(
-        syllables: List<String>,
-        settings: PadKeySettings,
-        maxCombos: Int = 20
-    ): List<Pair<String, Double>> = expandChunkCodes(syllables, DecoderOptions.from(settings), maxCombos)
-
-    internal fun expandChunkCodes(
         syllables: List<String>,
         options: DecoderOptions,
         maxCombos: Int = 20

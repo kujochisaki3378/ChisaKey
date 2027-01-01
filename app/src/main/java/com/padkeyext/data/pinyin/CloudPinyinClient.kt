@@ -1,6 +1,7 @@
 package com.padkeyext.data.pinyin
 
 import android.util.Log
+import com.padkeyext.data.net.NetworkClient
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.CloudPinyinProvider
 import com.padkeyext.data.prefs.CrashGuard
@@ -12,10 +13,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.ConnectException
-import java.net.HttpURLConnection
 import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
-import java.net.URL
 import java.net.URLEncoder
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
@@ -303,26 +302,22 @@ object CloudPinyinClient {
     }
 
     private fun executeHttpGet(requestUrl: String, source: String): FetchOutcome {
-        var conn: HttpURLConnection? = null
         return try {
-            val url = URL(requestUrl)
-            conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 900
-                readTimeout = 900
-                setRequestProperty("User-Agent", "Mozilla/5.0")
-            }
-            val code = conn.responseCode
-            if (code != HttpURLConnection.HTTP_OK) {
-                FetchOutcome.Failure("HTTP $code")
+            val resp = NetworkClient.get(
+                url = requestUrl,
+                headers = mapOf("User-Agent" to "Mozilla/5.0"),
+                maxBytes = MAX_RESPONSE_BYTES,
+                connectTimeoutMs = 900,
+                readTimeoutMs = 900,
+                requireHttps = true
+            )
+            if (resp.code != 200) {
+                FetchOutcome.Failure("HTTP ${resp.code}")
             } else {
-                val body = readTextBounded(conn.inputStream, MAX_RESPONSE_BYTES)
-                FetchOutcome.Success(body)
+                FetchOutcome.Success(resp.bodyAsText())
             }
         } catch (e: Exception) {
             FetchOutcome.Failure(classifyError(e, source))
-        } finally {
-            conn?.disconnect()
         }
     }
 
@@ -442,94 +437,27 @@ object CloudPinyinClient {
     }
 
     /**
-     * Pure Kotlin parser for Google Input Tools JSON array response:
+     * Pure Kotlin parser for Google Input Tools JSON array response powered by [SimpleJson]:
      * `["SUCCESS",[["nihao",["你好","拟好",...]]]]`
      *
      * Returns `null` if the payload is malformed or status != `"SUCCESS"`.
      */
     internal fun parseGoogleInputToolsResponse(body: String): List<String>? {
-        var idx = skipWs(body, 0)
-        if (idx >= body.length || body[idx] != '[') return null
-        idx = skipWs(body, idx + 1)
+        if (body.isBlank()) return null
+        val root = SimpleJson.parseArray(body) ?: return null
+        if (root.size < 2 || root[0] != "SUCCESS") return null
+        val entries = root[1] as? List<*> ?: return null
+        if (entries.isEmpty()) return emptyList()
+        val firstEntry = entries[0] as? List<*> ?: return null
+        if (firstEntry.size < 2 || firstEntry[0] !is String) return null
+        val rawCandidates = firstEntry[1] as? List<*> ?: return null
 
-        val statusPair = readJsonString(body, idx) ?: return null
-        if (statusPair.first != "SUCCESS") return null
-        idx = skipWs(body, statusPair.second)
-        if (idx >= body.length || body[idx] != ',') return null
-        idx = skipWs(body, idx + 1)
-
-        // Outer entries array: [ [ "input", [ "cand1", "cand2", ... ], ... ] ]
-        if (idx >= body.length || body[idx] != '[') return null
-        idx = skipWs(body, idx + 1)
-        if (idx < body.length && body[idx] == ']') return emptyList()
-        if (idx >= body.length || body[idx] != '[') return null
-        idx = skipWs(body, idx + 1)
-
-        // First element of entry is the echoed query string
-        val queryPair = readJsonString(body, idx) ?: return null
-        idx = skipWs(body, queryPair.second)
-        if (idx >= body.length || body[idx] != ',') return null
-        idx = skipWs(body, idx + 1)
-
-        // Second element of entry is the candidates string array
-        if (idx >= body.length || body[idx] != '[') return null
-        idx = skipWs(body, idx + 1)
-        val out = ArrayList<String>(5)
-        if (idx < body.length && body[idx] == ']') return out
-
-        while (idx < body.length) {
-            val candPair = readJsonString(body, idx) ?: return null
-            val word = candPair.first.trim()
+        val out = ArrayList<String>(rawCandidates.size)
+        for (item in rawCandidates) {
+            val rawText = item as? String ?: return null
+            val word = rawText.trim()
             if (word.isNotEmpty()) out.add(word)
-            idx = skipWs(body, candPair.second)
-            if (idx >= body.length) return null
-            when (body[idx]) {
-                ',' -> idx = skipWs(body, idx + 1)
-                ']' -> return out
-                else -> return null
-            }
         }
-        return null
-    }
-
-    private fun skipWs(s: String, start: Int): Int {
-        var i = start
-        while (i < s.length && s[i].isWhitespace()) i++
-        return i
-    }
-
-    private fun readJsonString(s: String, start: Int): Pair<String, Int>? {
-        if (start >= s.length || s[start] != '"') return null
-        val sb = StringBuilder()
-        var i = start + 1
-        while (i < s.length) {
-            val c = s[i]
-            when (c) {
-                '"' -> return sb.toString() to (i + 1)
-                '\\' -> {
-                    if (i + 1 >= s.length) return null
-                    when (val esc = s[i + 1]) {
-                        '"', '\\', '/' -> { sb.append(esc); i += 2 }
-                        'b' -> { sb.append('\b'); i += 2 }
-                        'f' -> { sb.append('\u000C'); i += 2 }
-                        'n' -> { sb.append('\n'); i += 2 }
-                        'r' -> { sb.append('\r'); i += 2 }
-                        't' -> { sb.append('\t'); i += 2 }
-                        'u' -> {
-                            if (i + 6 > s.length) return null
-                            val hex = s.substring(i + 2, i + 6).toIntOrNull(16) ?: return null
-                            sb.append(hex.toChar())
-                            i += 6
-                        }
-                        else -> return null
-                    }
-                }
-                else -> {
-                    sb.append(c)
-                    i++
-                }
-            }
-        }
-        return null
+        return out
     }
 }

@@ -43,22 +43,8 @@ internal object PinyinCandidatePruner {
     fun pruneLatticeSentences(
         results: List<Pair<String, Double>>,
         isMutatedOrInvalid: Boolean
-    ): List<Pair<String, Double>> {
-        if (results.size <= 1) return results
-        val bestScore = results[0].second
-        // Tighten pruning on mutated/invalid inputs (stops carved garbage); keep clean full sentences
-        // wide enough so homophone variants (e.g. 他/她/它, 的/地) are never dropped from Top-K.
-        val maxGap = if (isMutatedOrInvalid) 3.4 else 11.0
-        val out = ArrayList<Pair<String, Double>>(results.size)
-        out.add(results[0])
-        for (i in 1 until results.size) {
-            val item = results[i]
-            if (bestScore - item.second <= maxGap) {
-                out.add(item)
-            }
-        }
-        return out
-    }
+    ): List<Pair<String, Double>> =
+        PinyinLatticeDecoder.pruneLatticeSentences(results, isMutatedOrInvalid)
 
     /**
      * Emits ranked full-length candidates before Step-4 prefix partials while reserving prompt slots

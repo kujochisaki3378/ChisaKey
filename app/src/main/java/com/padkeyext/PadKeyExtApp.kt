@@ -2,12 +2,19 @@ package com.padkeyext
 
 import android.app.Application
 import android.content.ComponentCallbacks2
+import com.padkeyext.core.AndroidEngineLogger
+import com.padkeyext.core.EngineLog
 import com.padkeyext.data.db.AppDatabase
 import com.padkeyext.data.english.EnglishBigramIndex
 import com.padkeyext.data.english.EnglishDictIndex
 import com.padkeyext.data.japanese.JapaneseDictIndex
+import com.padkeyext.data.pinyin.AppLatticeLexiconBackend
+import com.padkeyext.data.pinyin.AppPinyinDisplayHooks
+import com.padkeyext.data.pinyin.AppVModeDataProvider
 import com.padkeyext.data.pinyin.ChineseScriptConverter
+import com.padkeyext.data.pinyin.PinyinDisplayFormatter
 import com.padkeyext.data.pinyin.PinyinLatticeDecoder
+import com.padkeyext.data.pinyin.VModeEngine
 import com.padkeyext.data.prefs.AppPrefs
 import com.padkeyext.data.prefs.CrashGuard
 import com.padkeyext.data.symbol.RadicalDictIndex
@@ -20,6 +27,10 @@ class PadKeyExtApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        EngineLog.logger = AndroidEngineLogger
+        PinyinDisplayFormatter.hooks = AppPinyinDisplayHooks
+        VModeEngine.dataProvider = AppVModeDataProvider
+        PinyinLatticeDecoder.defaultBackend = AppLatticeLexiconBackend
         CrashGuard.install(this)
         runCatching { AppPrefs.init(this) }
     }

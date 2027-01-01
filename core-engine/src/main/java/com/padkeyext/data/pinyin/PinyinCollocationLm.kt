@@ -1,27 +1,24 @@
 package com.padkeyext.data.pinyin
 
-import android.content.Context
-import android.util.Log
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.padkeyext.core.BinaryBufferSource
+import com.padkeyext.core.EngineLog
+import com.padkeyext.core.FileBinaryBufferSource
 import java.io.File
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.channels.FileChannel
 
 /**
- * Zero-GC memory-mapped offline Chinese Collocation Language Model (`pinyin_lm.bin`, magic "CKLM" v2).
+ * Pure-JVM zero-GC memory-mapped offline Chinese Collocation Language Model core
+ * supporting `CKBF v1` (Binary Fuse 16), `CKLM v2`, and external `Rime::Grammar/1.0` (`.gram`).
  *
- * Distilled from CC-BY-4.0 `wanxiang-lts-zh-hans.gram`, this table stores ~5.5M high-signal
- * cross-boundary collocations (2..5 chars) plus trailing sentence-end markers (`*$`) using a
- * 16-bit prefix bucket index and 24-bit domain-tagged FNV-1a key (40-bit effective hash) with a
- * 7-bit quantized score packed into 4 bytes per entry (~21.2 MB uncompressed).
+ * Android `Context` asset loading lives in `:app` (`PinyinCollocationLm.ensureLoaded(Context)`)
+ * via [BinaryBufferSource] and [EngineLog].
  */
 object PinyinCollocationLm {
 
     private const val TAG = "PadKeyExtCollocLm"
-    private const val ASSET_NAME = "pinyin_lm.bin"
+    const val ASSET_NAME = "pinyin_lm.bin"
     private const val MAGIC_CKLM = 0x4D4C4B43 // "CKLM" LE
     private const val MAGIC_CKBF = 0x46424B43 // "CKBF" LE (Binary Fuse 16 Static Retrieval)
     private const val VERSION_V2 = 2
@@ -33,19 +30,19 @@ object PinyinCollocationLm {
     private const val GRAM_MAGIC_PREFIX = "Rime::Grammar/1.0"
 
     // Aligned with wanxiang.schema.yaml (collocation_penalty=-14, non_collocation=-6, rear=-18)
-    internal const val SCORE_FLOOR = 8.0
-    internal const val COLLOCATION_SCALE = 0.42
+    const val SCORE_FLOOR = 8.0
+    const val COLLOCATION_SCALE = 0.42
     /** Higher weight when full 60M+ external `.gram` is mounted (no pruning holes). */
-    internal const val GRAM_COLLOCATION_SCALE = 0.55
-    internal const val SENTENCE_END_FLOOR = 10.2
-    internal const val SENTENCE_END_SCALE = 0.24
-    internal const val SENTENCE_END_CAP = 1.45
+    const val GRAM_COLLOCATION_SCALE = 0.55
+    const val SENTENCE_END_FLOOR = 10.2
+    const val SENTENCE_END_SCALE = 0.24
+    const val SENTENCE_END_CAP = 1.45
     private const val WORD_COHERENCE_FLOOR = 12.0
     private const val WORD_COHERENCE_SCALE = 0.20
     private const val WORD_COHERENCE_CAP = 1.25
 
     @Volatile
-    internal var gramScaleOverrideForTest: Double? = null
+    var gramScaleOverrideForTest: Double? = null
 
     private class MappedLm(
         val buf: ByteBuffer,
@@ -82,10 +79,8 @@ object PinyinCollocationLm {
 
     /**
      * Zero-GC memory-mapped `Rime::Grammar/1.0` (`.gram`) Double-Array Trie reader.
-     * Supports external full-coverage language models (e.g. CC-BY-4.0 `wanxiang-lts-zh-hans.gram`)
-     * with incremental prefix traversal and zero heap allocations per lookup.
      */
-    internal class MappedRimeGram(
+    class MappedRimeGram(
         val buf: ByteBuffer,
         val daSize: Int,
         val daStart: Int
@@ -216,7 +211,6 @@ object PinyinCollocationLm {
 
     /**
      * Zero-GC O(1) 3-wise Binary Fuse 16 Static Retrieval reader (`CKBF` v1).
-     * Each 16-bit slot packs an 11-bit fingerprint (0.0488% FPR) + 5-bit per-stratum score (31 levels).
      */
     private class MappedBinaryFuseLm(
         val buf: ByteBuffer,
@@ -276,6 +270,8 @@ object PinyinCollocationLm {
 
     @Volatile
     private var externalGramPath: String? = null
+
+    fun isBuiltInLoaded(): Boolean = mappedBuiltInBf != null || mapped != null
 
     fun isLoaded(): Boolean = mappedGram != null || mappedExternalBf != null || mappedBuiltInBf != null || mapped != null
 
@@ -353,9 +349,7 @@ object PinyinCollocationLm {
             if (len < GRAM_HEADER_MIN_SIZE || len > Int.MAX_VALUE.toLong()) return false
             return try {
                 val startMs = System.currentTimeMillis()
-                val mb = FileInputStream(file).use { fis ->
-                    fis.channel.map(FileChannel.MapMode.READ_ONLY, 0, len)
-                }
+                val mb = FileBinaryBufferSource(file).openReadOnlyBuffer() ?: return false
                 val parsedBf = parseMappedBinaryFuse(mb)
                 if (parsedBf != null) {
                     mappedExternalBf = parsedBf
@@ -363,7 +357,7 @@ object PinyinCollocationLm {
                     externalGramPath = file.absolutePath
                     PinyinLexiconEpoch.bump()
                     val elapsed = System.currentTimeMillis() - startMs
-                    Log.i(TAG, "Mapped external CKBF v1 (${parsedBf.entryCount} entries) in ${elapsed}ms: ${file.name}")
+                    EngineLog.i(TAG, "Mapped external CKBF v1 (${parsedBf.entryCount} entries) in ${elapsed}ms: ${file.name}")
                     return true
                 }
                 val parsedGram = parseMappedGram(mb)
@@ -373,12 +367,12 @@ object PinyinCollocationLm {
                     externalGramPath = file.absolutePath
                     PinyinLexiconEpoch.bump()
                     val elapsed = System.currentTimeMillis() - startMs
-                    Log.i(TAG, "Mapped external Rime .gram (${parsedGram.daSize} DA units) in ${elapsed}ms: ${file.name}")
+                    EngineLog.i(TAG, "Mapped external Rime .gram (${parsedGram.daSize} DA units) in ${elapsed}ms: ${file.name}")
                     return true
                 }
                 false
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to map external LM: ${file.absolutePath}", e)
+                EngineLog.w(TAG, "Failed to map external LM: ${file.absolutePath}", e)
                 false
             }
         }
@@ -395,7 +389,7 @@ object PinyinCollocationLm {
         }
     }
 
-    internal fun parseMappedGram(rawBuf: ByteBuffer): MappedRimeGram? {
+    fun parseMappedGram(rawBuf: ByteBuffer): MappedRimeGram? {
         val buf = rawBuf.duplicate().order(ByteOrder.LITTLE_ENDIAN)
         if (buf.capacity() < GRAM_HEADER_MIN_SIZE) return null
         for (i in GRAM_MAGIC_PREFIX.indices) {
@@ -410,69 +404,44 @@ object PinyinCollocationLm {
         return MappedRimeGram(buf = buf, daSize = daSize, daStart = daStart)
     }
 
-    suspend fun ensureLoaded(context: Context) {
-        if (mappedBuiltInBf == null && mapped == null) {
-            withContext(Dispatchers.IO) {
-                synchronized(loadLock) {
-                    if (mappedBuiltInBf != null || mapped != null) return@synchronized
-                    val startMs = System.currentTimeMillis()
-                    try {
-                        val buf = mapAssetOrRead(context, ASSET_NAME)
-                        val bf = parseMappedBinaryFuse(buf)
-                        if (bf != null) {
-                            mappedBuiltInBf = bf
-                            mapped = null
-                            PinyinLexiconEpoch.bump()
-                            val elapsed = System.currentTimeMillis() - startMs
-                            Log.i(TAG, "Mapped ${bf.entryCount} collocations in ${elapsed}ms (zero-GC O(1) CKBF v1)")
-                        } else {
-                            mapped = parseMapped(buf)
-                            PinyinLexiconEpoch.bump()
-                            val elapsed = System.currentTimeMillis() - startMs
-                            val m = mapped
-                            if (m != null) {
-                                Log.i(TAG, "Mapped ${m.entryCount} collocations in ${elapsed}ms (zero-GC mmap v2)")
-                            }
-                        }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Failed to map $ASSET_NAME", e)
-                    }
-                }
-            }
-        }
-        withContext(Dispatchers.IO) {
-            ExternalGramManager.init(context)
-        }
-    }
-
-    internal fun loadFromFileForTest(file: File) {
+    /**
+     * Loads the built-in `CKBF v1` / `CKLM v2` model from a platform-neutral [BinaryBufferSource].
+     * Safe to invoke from Android (`AssetBinaryBufferSource`) or pure JVM tests (`FileBinaryBufferSource`).
+     */
+    fun loadBuiltInFromSource(source: BinaryBufferSource, forceReload: Boolean = false): Boolean {
         synchronized(loadLock) {
-            FileInputStream(file).use { fis ->
-                val ch = fis.channel
-                val mb = ch.map(FileChannel.MapMode.READ_ONLY, 0, file.length())
-                val bf = parseMappedBinaryFuse(mb)
+            if (!forceReload && (mappedBuiltInBf != null || mapped != null)) return true
+            val startMs = System.currentTimeMillis()
+            return try {
+                val buf = source.openReadOnlyBuffer() ?: return false
+                val bf = parseMappedBinaryFuse(buf)
                 if (bf != null) {
                     mappedBuiltInBf = bf
                     mapped = null
+                    PinyinLexiconEpoch.bump()
+                    val elapsed = System.currentTimeMillis() - startMs
+                    EngineLog.i(TAG, "Mapped ${bf.entryCount} collocations in ${elapsed}ms (zero-GC O(1) CKBF v1)")
+                    true
                 } else {
+                    val m = parseMapped(buf)
                     mappedBuiltInBf = null
-                    mapped = parseMapped(mb)
+                    mapped = m
+                    PinyinLexiconEpoch.bump()
+                    val elapsed = System.currentTimeMillis() - startMs
+                    if (m != null) {
+                        EngineLog.i(TAG, "Mapped ${m.entryCount} collocations in ${elapsed}ms (zero-GC mmap v2)")
+                    }
+                    m != null
                 }
-                PinyinLexiconEpoch.bump()
+            } catch (e: Exception) {
+                EngineLog.w(TAG, "Failed to map built-in LM from source", e)
+                false
             }
         }
     }
 
-    private fun mapAssetOrRead(context: Context, assetName: String): ByteBuffer {
-        return try {
-            context.assets.openFd(assetName).use { afd ->
-                FileInputStream(afd.fileDescriptor).use { fis ->
-                    fis.channel.map(FileChannel.MapMode.READ_ONLY, afd.startOffset, afd.declaredLength)
-                }
-            }
-        } catch (_: Exception) {
-            context.assets.open(assetName).use { ByteBuffer.wrap(it.readBytes()) }
-        }
+    fun loadFromFileForTest(file: File) {
+        loadBuiltInFromSource(FileBinaryBufferSource(file), forceReload = true)
     }
 
     private fun parseMapped(rawBuf: ByteBuffer): MappedLm? {
@@ -580,10 +549,6 @@ object PinyinCollocationLm {
         return m.lookupByHash(fnv1a64WithDomain(text, isEnd))
     }
 
-    /**
-     * Zero-allocation lookup of `left[leftStart until leftEnd] + right[rightStart until rightEnd]`
-     * (optionally followed by `'$'` for sentence-end collocations).
-     */
     fun lookupConcatScore(
         left: String,
         leftStart: Int,
@@ -603,11 +568,6 @@ object PinyinCollocationLm {
         return lookupConcatScoreInternal(m, left, leftStart, leftEnd, right, rightStart, rightEnd, appendDollar)
     }
 
-    /**
-     * Computes a log-probability transition bonus across the `(prevText | word)` boundary by
-     * probing concatenated character windows (length 2..5 when external `.gram`/full CKBF is loaded,
-     * length 2..4 on built-in `CKBF v1` / `CKLM v2`) plus optional sentence-end (`*$`) cues.
-     */
     fun transitionBonus(prevText: String, word: String, isSentenceEnd: Boolean): Double {
         val g = mappedGram
         if (g != null) {
@@ -702,10 +662,6 @@ object PinyinCollocationLm {
         return bestCross + endBonus
     }
 
-    /**
-     * Gentle coherence lift for whole 3-4 char words present in CKLM / external `.gram` so intact
-     * multi-char dictionary words are not out-farmed by shredded multi-boundary splits.
-     */
     fun wordCoherenceBonus(word: String): Double {
         if (word.length !in 3..4 || !isLoaded()) return 0.0
         val sc = lookupScore(word)

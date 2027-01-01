@@ -1,13 +1,10 @@
 package com.padkeyext.data.pinyin
 
-import com.padkeyext.data.prefs.PadKeySettings
-
 /**
- * Lightweight immutable decoder configuration subset extracted from [PadKeySettings] (100+ fields).
- * Contains only the ~9 fields needed by lattice decoding, fuzzy expansion, and candidate filtering,
- * and caches by reference identity of [PadKeySettings] so repeated keystrokes incur zero copies.
+ * Lightweight immutable decoder configuration subset extracted from host settings.
+ * Contains only the ~9 fields needed by lattice decoding, fuzzy expansion, and candidate filtering.
  */
-internal data class DecoderOptions(
+data class DecoderOptions(
     val fuzzyRetroflex: Boolean = false,
     val fuzzyNasal: Boolean = false,
     val fuzzyInitialNLFR: Boolean = false,
@@ -68,6 +65,31 @@ internal data class DecoderOptions(
         return built
     }
 
+    /**
+     * Thread-safe single-reference identity cache (`@Volatile` immutable entry) so callers mapping
+     * arbitrary settings snapshots to [DecoderOptions] never experience dual-volatile torn reads.
+     */
+    class IdentityCache<K : Any> {
+        private class Entry<K : Any>(val key: K, val options: DecoderOptions)
+
+        @Volatile
+        private var cached: Entry<K>? = null
+
+        fun getOrBuild(key: K, builder: (K) -> DecoderOptions): DecoderOptions {
+            val snapshot = cached
+            if (snapshot != null && snapshot.key === key) {
+                return snapshot.options
+            }
+            val built = builder(key)
+            cached = Entry(key, built)
+            return built
+        }
+
+        fun clear() {
+            cached = null
+        }
+    }
+
     companion object {
         private const val MASK_Z_ZH = 1 shl 0
         private const val MASK_C_CH = 1 shl 1
@@ -78,28 +100,5 @@ internal data class DecoderOptions(
         private const val MASK_N_L = 1 shl 6
         private const val MASK_R_L = 1 shl 7
         private const val MASK_F_H = 1 shl 8
-
-        @Volatile
-        private var lastSettingsRef: PadKeySettings? = null
-
-        @Volatile
-        private var lastOptions: DecoderOptions? = null
-
-        fun from(settings: PadKeySettings): DecoderOptions {
-            if (lastSettingsRef === settings) {
-                lastOptions?.let { return it }
-            }
-            val built = DecoderOptions(
-                fuzzyRetroflex = settings.fuzzyRetroflex,
-                fuzzyNasal = settings.fuzzyNasal,
-                fuzzyInitialNLFR = settings.fuzzyInitialNLFR,
-                fuzzyDisabledPairs = settings.fuzzyDisabledPairs,
-                hidePersonNameCandidates = settings.hidePersonNameCandidates,
-                enablePinyinTypoCorrection = settings.enablePinyinTypoCorrection
-            )
-            lastSettingsRef = settings
-            lastOptions = built
-            return built
-        }
     }
 }

@@ -16,19 +16,9 @@ import com.padkeyext.data.symbol.SymbolRepository
  */
 internal object PinyinExtraRecall {
 
-    private val urlTriggerPrefixes = setOf(
-        "www", "http", "https", "ftp", "mail", "api", "docs", "github", "localhost", "m"
-    )
+    fun isUrlOrEmailRaw(raw: String): Boolean = PinyinUrlDetector.isUrlOrEmailRaw(raw)
 
-    fun isUrlOrEmailRaw(raw: String): Boolean {
-        return raw.contains('@') || raw.contains('.') || raw.contains("://")
-    }
-
-    fun isUrlTriggerPrefix(raw: String): Boolean {
-        if (raw.isEmpty()) return false
-        if (isUrlOrEmailRaw(raw) || raw.any { it.isDigit() }) return true
-        return raw.lowercase() in urlTriggerPrefixes
-    }
+    fun isUrlTriggerPrefix(raw: String): Boolean = PinyinUrlDetector.isUrlTriggerPrefix(raw)
 
     fun formatRadicalComposingDisplay(rawInput: String): ComposingDisplayInfo {
         val q = rawInput.substring(1)

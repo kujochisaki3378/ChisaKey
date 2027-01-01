@@ -1,9 +1,5 @@
 package com.padkeyext.data.sync
 
-import com.padkeyext.data.db.SymbolUsageEntity
-import com.padkeyext.data.db.UserBigramEntity
-import com.padkeyext.data.db.UserWordEntity
-import com.padkeyext.data.prefs.ChisaBackupManager
 import com.padkeyext.data.prefs.LearnedWordRecord
 import com.padkeyext.data.prefs.SymbolUsageRecord
 import com.padkeyext.data.prefs.UserBigramRecord
@@ -28,15 +24,41 @@ data class SyncMergeOutcome(
 
 /**
  * Deterministic CRDT-lite merge engine with 90-day tombstone anti-resurrection.
- * Reuses [ChisaBackupManager.mergeLearnedWord], [ChisaBackupManager.mergeUserBigram],
- * and [ChisaBackupManager.mergeSymbolUsage] so offline backup restore and cloud sync
- * obey identical idempotent, commutative convergence semantics.
+ * Pure Kotlin / zero Android dependency; `:app`'s `ChisaBackupManager` delegates its
+ * entity merges to [mergeLearnedWordRecord], [mergeUserBigramRecord], and
+ * [mergeSymbolUsageRecord] so offline backup restore and cloud sync obey identical
+ * idempotent, commutative convergence semantics.
  */
 object SyncMergeEngine {
 
     const val MAX_USER_BIGRAMS = 512
     private const val MAX_CUSTOM_PERSON_NAMES = 120
     private const val MAX_NEXT_WORD_VALUES_PER_KEY = 12
+
+    fun mergeLearnedWordRecord(existing: LearnedWordRecord?, incoming: LearnedWordRecord): LearnedWordRecord {
+        if (existing == null) return incoming
+        return existing.copy(
+            weight = maxOf(existing.weight, incoming.weight),
+            useCount = maxOf(existing.useCount, incoming.useCount),
+            lastUsedAt = maxOf(existing.lastUsedAt, incoming.lastUsedAt)
+        )
+    }
+
+    fun mergeUserBigramRecord(existing: UserBigramRecord?, incoming: UserBigramRecord): UserBigramRecord {
+        if (existing == null) return incoming
+        return existing.copy(
+            useCount = maxOf(existing.useCount, incoming.useCount),
+            lastUsedAt = maxOf(existing.lastUsedAt, incoming.lastUsedAt)
+        )
+    }
+
+    fun mergeSymbolUsageRecord(existing: SymbolUsageRecord?, incoming: SymbolUsageRecord): SymbolUsageRecord {
+        if (existing == null) return incoming
+        return existing.copy(
+            useCount = maxOf(existing.useCount, incoming.useCount),
+            lastUsedAt = maxOf(existing.lastUsedAt, incoming.lastUsedAt)
+        )
+    }
 
     fun pruneExpiredTombstones(
         tombstones: Map<String, Long>,
@@ -95,11 +117,9 @@ object SyncMergeEngine {
             for ((k, rec) in candidates) {
                 val tombTs = activeWordTombstones[k]
                 if (tombTs != null && tombTs >= rec.updatedAt) {
-                    // Tombstone suppresses deleted word to prevent resurrection
                     continue
                 }
                 if (tombTs != null && rec.updatedAt > tombTs) {
-                    // Re-added after deletion: clear stale tombstone
                     activeWordTombstones.remove(k)
                 }
                 survived[k] = rec
@@ -120,7 +140,7 @@ object SyncMergeEngine {
             local.customWords
         }
 
-        // 3. Merge learning habits (learnedWords, userBigrams, symbolUsage, next-word rules, person names)
+        // 3. Merge learning habits
         var learnedWordsMerged = 0
         var bigramsMerged = 0
         val finalLearnedWords: List<LearnedWordRecord>
@@ -130,10 +150,10 @@ object SyncMergeEngine {
         val finalPersonNames: List<String>
 
         if (scope.includeLearningHabits) {
-            val localLearnedSnapshot = LinkedHashMap<String, UserWordEntity>()
+            val localLearnedSnapshot = LinkedHashMap<String, LearnedWordRecord>()
             for (lw in local.learnedWords) {
                 val k = SyncKeys.wordKey(lw.code, lw.word)
-                localLearnedSnapshot[k] = ChisaBackupManager.mergeLearnedWord(localLearnedSnapshot[k], lw)
+                localLearnedSnapshot[k] = mergeLearnedWordRecord(localLearnedSnapshot[k], lw)
             }
             val learnedMap = LinkedHashMap(localLearnedSnapshot)
             for (r in remotes) {
@@ -143,38 +163,30 @@ object SyncMergeEngine {
                     if (normCode.isEmpty() || normWord.isEmpty()) continue
                     val clean = lw.copy(code = normCode, word = normWord)
                     val k = SyncKeys.wordKey(clean.code, clean.word)
-                    learnedMap[k] = ChisaBackupManager.mergeLearnedWord(learnedMap[k], clean)
+                    learnedMap[k] = mergeLearnedWordRecord(learnedMap[k], clean)
                 }
             }
             val survivedLearned = ArrayList<LearnedWordRecord>()
-            for ((k, entity) in learnedMap) {
+            for ((k, rec) in learnedMap) {
                 val tombTs = activeWordTombstones[k]
-                if (tombTs != null && tombTs >= entity.lastUsedAt) {
+                if (tombTs != null && tombTs >= rec.lastUsedAt) {
                     continue
                 }
-                if (tombTs != null && entity.lastUsedAt > tombTs) {
+                if (tombTs != null && rec.lastUsedAt > tombTs) {
                     activeWordTombstones.remove(k)
                 }
                 val prevLocal = localLearnedSnapshot[k]
-                if (prevLocal == null || prevLocal != entity) {
+                if (prevLocal == null || prevLocal != rec) {
                     learnedWordsMerged++
                 }
-                survivedLearned.add(
-                    LearnedWordRecord(
-                        code = entity.code,
-                        word = entity.word,
-                        weight = entity.weight,
-                        useCount = entity.useCount,
-                        lastUsedAt = entity.lastUsedAt
-                    )
-                )
+                survivedLearned.add(rec)
             }
             finalLearnedWords = survivedLearned.sortedWith(compareBy<LearnedWordRecord>({ it.code }, { it.word }))
 
-            val bigramMap = LinkedHashMap<String, UserBigramEntity>()
+            val bigramMap = LinkedHashMap<String, UserBigramRecord>()
             for (b in local.userBigrams) {
                 val k = SyncKeys.bigramKey(b.prevWord, b.nextWord)
-                bigramMap[k] = ChisaBackupManager.mergeUserBigram(bigramMap[k], b)
+                bigramMap[k] = mergeUserBigramRecord(bigramMap[k], b)
             }
             for (r in remotes) {
                 for (b in r.userBigrams) {
@@ -184,7 +196,7 @@ object SyncMergeEngine {
                     val clean = b.copy(prevWord = prev, nextWord = next)
                     val k = SyncKeys.bigramKey(prev, next)
                     val before = bigramMap[k]
-                    val merged = ChisaBackupManager.mergeUserBigram(before, clean)
+                    val merged = mergeUserBigramRecord(before, clean)
                     if (before == null || before != merged) {
                         bigramsMerged++
                     }
@@ -193,30 +205,28 @@ object SyncMergeEngine {
             }
             finalBigrams = bigramMap.values
                 .sortedWith(
-                    compareByDescending<UserBigramEntity> { it.lastUsedAt }
+                    compareByDescending<UserBigramRecord> { it.lastUsedAt }
                         .thenByDescending { it.useCount }
                         .thenBy { it.prevWord }
                         .thenBy { it.nextWord }
                 )
                 .take(MAX_USER_BIGRAMS)
-                .map { UserBigramRecord(it.prevWord, it.nextWord, it.useCount, it.lastUsedAt) }
 
-            val usageMap = LinkedHashMap<String, SymbolUsageEntity>()
+            val usageMap = LinkedHashMap<String, SymbolUsageRecord>()
             for (u in local.symbolUsage) {
                 val sym = u.symbol.trim()
                 if (sym.isEmpty()) continue
-                usageMap[sym] = ChisaBackupManager.mergeSymbolUsage(usageMap[sym], u.copy(symbol = sym))
+                usageMap[sym] = mergeSymbolUsageRecord(usageMap[sym], u.copy(symbol = sym))
             }
             for (r in remotes) {
                 for (u in r.symbolUsage) {
                     val sym = u.symbol.trim()
                     if (sym.isEmpty()) continue
-                    usageMap[sym] = ChisaBackupManager.mergeSymbolUsage(usageMap[sym], u.copy(symbol = sym))
+                    usageMap[sym] = mergeSymbolUsageRecord(usageMap[sym], u.copy(symbol = sym))
                 }
             }
             finalSymbolUsage = usageMap.values
-                .sortedWith(compareByDescending<SymbolUsageEntity> { it.lastUsedAt }.thenBy { it.symbol })
-                .map { SymbolUsageRecord(it.symbol, it.useCount, it.lastUsedAt) }
+                .sortedWith(compareByDescending<SymbolUsageRecord> { it.lastUsedAt }.thenBy { it.symbol })
 
             val rulesMap = LinkedHashMap<String, LinkedHashSet<String>>()
             fun addRules(src: Map<String, List<String>>) {
@@ -344,7 +354,7 @@ object SyncMergeEngine {
             finalHiddenLww = local.hiddenSymbolLww
         }
 
-        // 5. General settings (only when scope enabled & remote timestamp strictly newer)
+        // 5. General settings
         var generalSettingsApplied = false
         var finalGeneralSettings = SyncSettingsSanitizer.sanitizeGeneralSettings(local.generalSettings)
         var finalGeneralSettingsUpdatedAt = local.generalSettingsUpdatedAt
@@ -364,7 +374,7 @@ object SyncMergeEngine {
             }
         }
 
-        // 6. Same-form-factor layout settings (strictly isolated: PHONE never reads TABLET, vice versa)
+        // 6. Same-form-factor layout settings
         var layoutApplied = false
         var finalLayoutSettings = SyncSettingsSanitizer.sanitizeLayoutSettings(local.layoutSettings)
         var finalLayoutUpdatedAt = local.layoutSettingsUpdatedAt
@@ -672,7 +682,6 @@ object SyncMergeEngine {
             if (sym.isEmpty()) continue
             if (state.hidden) out.add(sym) else out.remove(sym)
         }
-        // Also respect LWW entries for any item already in out
         val iter = out.iterator()
         while (iter.hasNext()) {
             val sym = iter.next()

@@ -27,7 +27,12 @@
 # Keep clean stack traces with source file and line numbers for crash diagnosis
 -keepattributes SourceFile,LineNumberTable
 
-# OkHttp / Okio (used by WebDAV cloud sync)
+# Preserve `:core-engine` ServiceLoader provider bindings in release builds
+-keep class com.padkeyext.data.pinyin.AppPinyinDisplayHooks { <init>(); }
+-keep class com.padkeyext.data.pinyin.AppVModeDataProvider { <init>(); }
+-keep class com.padkeyext.data.pinyin.AppLatticeLexiconBackend { <init>(); }
+
+# OkHttp / Okio (used by NetworkClient & WebDAV cloud sync)
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn javax.annotation.**

@@ -11,30 +11,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlin.math.ln
 
-data class ImeCandidate(
-    val text: String,
-    val annotation: String = "",
-    val consumedLength: Int,
-    val isFromUserDict: Boolean = false,
-    val isRadical: Boolean = false,
-    val isCloud: Boolean = false,
-    val commitText: String = text,
-    val isSymbol: Boolean = false,
-    val replaceBeforeCount: Int = 0,
-    val canonicalWord: String = commitText
-)
-
-data class ComposingDisplayInfo(
-    val displayText: String,
-    val correctedHint: String = ""
-)
-
-data class PinyinQueryResult(
-    val candidates: List<ImeCandidate>,
-    val displayInfo: ComposingDisplayInfo,
-    val cloudQuery: String
-)
-
 /**
  * Pure-Kotlin Pinyin Engine with:
  * - Physical-keyboard noisy-channel typo correction (transpositions, adjacent QWERTY hits, duplicates)

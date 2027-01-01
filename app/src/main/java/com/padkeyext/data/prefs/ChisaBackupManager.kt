@@ -8,6 +8,7 @@ import com.padkeyext.data.symbol.CustomSymbolRecord
 import com.padkeyext.data.symbol.CustomVGroupItem
 import com.padkeyext.data.symbol.CustomVGroupRecord
 import com.padkeyext.data.symbol.CustomWordRecord
+import com.padkeyext.data.sync.SyncMergeEngine
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,27 +18,6 @@ data class FullBackupSummary(
     val kaomojisRestored: Int,
     val symbolsRestored: Int,
     val launcherIconStyle: String
-)
-
-data class LearnedWordRecord(
-    val code: String,
-    val word: String,
-    val weight: Int = 50_000,
-    val useCount: Int = 1,
-    val lastUsedAt: Long = 0L
-)
-
-data class UserBigramRecord(
-    val prevWord: String,
-    val nextWord: String,
-    val useCount: Int = 1,
-    val lastUsedAt: Long = 0L
-)
-
-data class SymbolUsageRecord(
-    val symbol: String,
-    val useCount: Int = 1,
-    val lastUsedAt: Long = 0L
 )
 
 data class LearningProfilePayload(
@@ -327,52 +307,55 @@ object ChisaBackupManager {
 
     /** Deterministic CRDT-lite merge for learned words (never downgrades a custom word). */
     fun mergeLearnedWord(existing: UserWordEntity?, incoming: LearnedWordRecord): UserWordEntity {
-        if (existing == null) {
-            return UserWordEntity(
-                code = incoming.code,
-                word = incoming.word,
-                weight = incoming.weight,
-                useCount = incoming.useCount,
-                lastUsedAt = incoming.lastUsedAt,
-                isCustom = false
-            )
+        val existingRec = existing?.let {
+            LearnedWordRecord(it.code, it.word, it.weight, it.useCount, it.lastUsedAt)
         }
-        return existing.copy(
-            weight = maxOf(existing.weight, incoming.weight),
-            useCount = maxOf(existing.useCount, incoming.useCount),
-            lastUsedAt = maxOf(existing.lastUsedAt, incoming.lastUsedAt),
+        val merged = SyncMergeEngine.mergeLearnedWordRecord(existingRec, incoming)
+        return existing?.copy(
+            weight = merged.weight,
+            useCount = merged.useCount,
+            lastUsedAt = merged.lastUsedAt,
             isCustom = existing.isCustom
+        ) ?: UserWordEntity(
+            code = merged.code,
+            word = merged.word,
+            weight = merged.weight,
+            useCount = merged.useCount,
+            lastUsedAt = merged.lastUsedAt,
+            isCustom = false
         )
     }
 
     /** Deterministic CRDT-lite merge for user bigrams (keeps max count & latest timestamp). */
     fun mergeUserBigram(existing: UserBigramEntity?, incoming: UserBigramRecord): UserBigramEntity {
-        if (existing == null) {
-            return UserBigramEntity(
-                prevWord = incoming.prevWord,
-                nextWord = incoming.nextWord,
-                useCount = incoming.useCount,
-                lastUsedAt = incoming.lastUsedAt
-            )
+        val existingRec = existing?.let {
+            UserBigramRecord(it.prevWord, it.nextWord, it.useCount, it.lastUsedAt)
         }
-        return existing.copy(
-            useCount = maxOf(existing.useCount, incoming.useCount),
-            lastUsedAt = maxOf(existing.lastUsedAt, incoming.lastUsedAt)
+        val merged = SyncMergeEngine.mergeUserBigramRecord(existingRec, incoming)
+        return existing?.copy(
+            useCount = merged.useCount,
+            lastUsedAt = merged.lastUsedAt
+        ) ?: UserBigramEntity(
+            prevWord = merged.prevWord,
+            nextWord = merged.nextWord,
+            useCount = merged.useCount,
+            lastUsedAt = merged.lastUsedAt
         )
     }
 
     /** Deterministic CRDT-lite merge for symbol usage counts (keeps max count & latest timestamp). */
     fun mergeSymbolUsage(existing: SymbolUsageEntity?, incoming: SymbolUsageRecord): SymbolUsageEntity {
-        if (existing == null) {
-            return SymbolUsageEntity(
-                symbol = incoming.symbol,
-                useCount = incoming.useCount,
-                lastUsedAt = incoming.lastUsedAt
-            )
+        val existingRec = existing?.let {
+            SymbolUsageRecord(it.symbol, it.useCount, it.lastUsedAt)
         }
-        return existing.copy(
-            useCount = maxOf(existing.useCount, incoming.useCount),
-            lastUsedAt = maxOf(existing.lastUsedAt, incoming.lastUsedAt)
+        val merged = SyncMergeEngine.mergeSymbolUsageRecord(existingRec, incoming)
+        return existing?.copy(
+            useCount = merged.useCount,
+            lastUsedAt = merged.lastUsedAt
+        ) ?: SymbolUsageEntity(
+            symbol = merged.symbol,
+            useCount = merged.useCount,
+            lastUsedAt = merged.lastUsedAt
         )
     }
 
