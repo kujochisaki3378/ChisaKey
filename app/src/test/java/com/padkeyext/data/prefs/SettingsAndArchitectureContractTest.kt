@@ -564,6 +564,20 @@ class SettingsAndArchitectureContractTest {
         )
     }
 
+    @Test
+    fun bundledThirdPartyNoticesMatchesRootNotice() {
+        val rawNotice = resolveProjectFile("src/main/res/raw/third_party_notices.txt")
+        val rootNotice = listOf(File("NOTICE"), File("../NOTICE")).firstOrNull { it.isFile }
+            ?: error("Could not locate root NOTICE file")
+        val normRoot = rootNotice.readText(Charsets.UTF_8).replace("\r\n", "\n").trim()
+        val normRaw = rawNotice.readText(Charsets.UTF_8).replace("\r\n", "\n").trim()
+        assertEquals("app/src/main/res/raw/third_party_notices.txt must stay in sync with root NOTICE", normRoot, normRaw)
+        assertTrue("NOTICE must document Mozc BSD-3-Clause", normRoot.contains("BSD 3-Clause"))
+        assertTrue("NOTICE must document Unicode License v3", normRoot.contains("Unicode License v3"))
+        assertTrue("NOTICE must document OpenCC Apache-2.0", normRoot.contains("Apache License, Version 2.0"))
+        assertTrue("NOTICE must document Wanxiang CC-BY-4.0", normRoot.contains("CC-BY-4.0"))
+    }
+
     private fun resolveProjectFile(appRelativePath: String): File {
         val direct = File(appRelativePath)
         if (direct.exists()) return direct

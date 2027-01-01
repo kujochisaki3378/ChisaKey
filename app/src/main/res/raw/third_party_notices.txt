@@ -1,0 +1,219 @@
+ChisaKey Third-Party Data, Licenses & Attribution Notices
+=========================================================
+
+ChisaKey source code is licensed under the MIT License (see LICENSE).
+This NOTICE file documents all 12 offline assets bundled in
+`app/src/main/assets/` (100% free of GPLv3 / ShareAlike copyleft data),
+on-demand downloadable extension packs, and open-source libraries used by ChisaKey.
+
+===============================================================================
+1. Wanxiang Pinyin Dictionary & Language Model (`amzxyz/rime-wanxiang-data`)
+===============================================================================
+- Bundled Assets:
+  * `app/src/main/assets/pinyin_dict.bin` (`CKPD v4`, base simplified Chinese lexicon)
+  * `app/src/main/assets/pinyin_lm.bin` (`CKBF v1`, distilled collocation LM from `wanxiang-lts-zh-hans.gram`)
+  * `app/src/main/assets/pinyin_bigram.bin` (`CKBG v1`, statistical bigram transitions combined with ChisaKey grammar rules)
+  * Single-character frequency weights used when compiling `radical_pinyin.bin`
+- Source: https://github.com/amzxyz/rime-wanxiang-data
+- License: Creative Commons Attribution 4.0 International (CC-BY-4.0)
+  https://creativecommons.org/licenses/by/4.0/
+- Attribution & Modifications:
+  Tone-normalized, filtered, and compiled into ChisaKey's read-only memory-mapped
+  binary formats (`CKPD v4`, `CKBF v1`, `CKBG v1`). You are free to share and adapt
+  the data under the terms of CC-BY-4.0 with appropriate attribution.
+
+===============================================================================
+2. Google Mozc Japanese Open-Source Dictionary (`google/mozc`)
+===============================================================================
+- Bundled Assets:
+  * `app/src/main/assets/japanese_dict.bin` (compiled from `src/data/dictionary_oss/dictionary00..09.txt`)
+  * `app/src/main/assets/japanese_conn.bin` (POS connection matrix from `src/data/dictionary_oss/connection_single_column.txt`)
+  * `app/src/main/assets/japanese_single_kanji.bin` (single-kanji reading table from `src/data/single_kanji/single_kanji.tsv`)
+- Source: https://github.com/google/mozc
+- License: BSD 3-Clause License (Google Inc.) plus upstream dictionary sub-notices
+  (IPAdic License and Okinawa Dictionary notice, per `src/data/dictionary_oss/README.txt`).
+
+--- Mozc (BSD-3-Clause) ---
+Copyright 2010-2026, Google Inc.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+  * Redistributions of source code must retain the above copyright notice,
+    this list of conditions and the following disclaimer.
+  * Redistributions in binary form must reproduce the above copyright notice,
+    this list of conditions and the following disclaimer in the documentation
+    and/or other materials provided with the distribution.
+  * Neither the name of Google Inc. nor the names of its contributors may be
+    used to endorse or promote products derived from this software without
+    specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+--- IPAdic (`mecab-ipadic-2.7.0-20070801`, bundled within Mozc `dictionary_oss`) ---
+Copyright 2000, 2001, 2002, 2003 Nara Institute of Science and Technology.
+All Rights Reserved.
+
+Use, reproduction, and distribution of this software is permitted.
+Any copy of this software, whether in its original form or modified,
+must include both the above copyright notice and the following paragraphs.
+
+Nara Institute of Science and Technology (NAIST), the copyright holders,
+disclaims all warranties with regard to this software, including all implied
+warranties of merchantability and fitness, in no event shall NAIST be liable
+for any special, indirect or consequential damages or any damages whatsoever
+resulting from loss of use, data or profits, whether in an action of contract,
+negligence or other tortuous action, arising out of or in connection with the
+use or performance of this software.
+
+A large portion of the dictionary entries originate from ICOT Free Software.
+The following conditions for ICOT Free Software apply to the current dictionary
+as well: Each User may also freely distribute the Program, whether in its
+original form or modified, to any third party or parties, PROVIDED that the
+provisions of Section 3 ("NO WARRANTY") will ALWAYS appear on, or be attached
+to, the Program, which is distributed substantially in the same form as set
+out herein and that such intended distribution, if actually made, will neither
+violate or otherwise contravene any of the laws and regulations of the countries
+having jurisdiction over the User or the intended distribution itself.
+
+--- Okinawa Dictionary (included within Mozc `dictionary_oss`) ---
+Okinawa Dictionary entries integrated in Mozc `dictionary_oss` are redistributed
+under their original permissive terms as documented in Mozc's
+`src/data/dictionary_oss/README.txt` and `LICENSE`.
+
+===============================================================================
+3. Unicode Emoji & CLDR Annotations (`unicode-org/unicodetools`, `unicode-org/cldr`)
+===============================================================================
+- Bundled Asset:
+  * `app/src/main/assets/emoji_dict.bin` (built by `scripts/build_emoji_dict.py`
+    from Unicode 15.1 `emoji-test.txt` and Unicode CLDR `zh.xml` annotations,
+    merged with ChisaKey's hand-curated Chinese slang aliases)
+- Sources:
+  * https://github.com/unicode-org/unicodetools
+  * https://github.com/unicode-org/cldr
+- License: Unicode License v3 (Unicode-3.0)
+  https://www.unicode.org/license.txt
+
+--- Unicode License v3 (Summary & Notice) ---
+Copyright © 1991-2026 Unicode, Inc. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of the Unicode data files and any associated documentation (the "Data Files")
+or Unicode software and any associated documentation (the "Software") to deal
+in the Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell copies
+of the Data Files or Software, and to permit persons to whom the Data Files or
+Software are furnished to do so, provided that either:
+(a) this copyright and permission notice appear with all copies of the Data
+    Files or Software, or
+(b) this copyright and permission notice appear in associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF THIRD
+PARTY RIGHTS.
+
+===============================================================================
+4. SymSpell English Frequency & Bigram Dictionaries (`wolfgarbe/SymSpell`)
+   & English Tail Wordlist (`dwyl/english-words`)
+===============================================================================
+- Bundled Assets:
+  * `app/src/main/assets/english_dict.bin` (built by `scripts/build_english_dict.py`
+    from SymSpell `frequency_dictionary_en_82_765.txt` + `dwyl/english-words`
+    `words_alpha.txt` + ChisaKey modern tech/chat supplement)
+  * `app/src/main/assets/english_bigram.bin` (built by `scripts/build_english_bigram.py`
+    from SymSpell `frequency_bigramdictionary_en_243_342.txt`)
+- Sources & Licenses:
+  * https://github.com/wolfgarbe/SymSpell — MIT License
+  * https://github.com/dwyl/english-words — The Unlicense (Public Domain)
+
+Copyright (c) 2012-2026 Wolf Garbe
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED.
+
+===============================================================================
+5. OpenCC — Open Chinese Convert (`BYVoid/OpenCC`)
+===============================================================================
+- Bundled Asset:
+  * `app/src/main/assets/s2t_dict.bin` (built by `scripts/build_s2t_dict.py` from
+    `data/dictionary/STCharacters.txt`, `STPhrases.txt`, `TWVariants.txt`)
+- Source: https://github.com/BYVoid/OpenCC
+- License: Apache License, Version 2.0
+  https://www.apache.org/licenses/LICENSE-2.0
+
+Copyright 2010-2026 Carbo Kuo (BYVoid) and OpenCC contributors.
+Licensed under the Apache License, Version 2.0 (the "License"); you may not use
+these dictionary files except in compliance with the License. Unless required
+by applicable law or agreed to in writing, software distributed under the
+License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS
+OF ANY KIND, either express or implied.
+
+===============================================================================
+6. BabelStone CJK IDS (`IDS.TXT`) & `mozillazg/pinyin-data`
+===============================================================================
+- Bundled Asset:
+  * `app/src/main/assets/radical_pinyin.bin` (built clean-room by
+    `scripts/build_radical_pinyin.py` from BabelStone `IDS.TXT`,
+    `mozillazg/pinyin-data` `pinyin.txt`, and Wanxiang single-char weights)
+- Sources & Licenses:
+  * BabelStone `IDS.TXT` (Andrew West, https://www.babelstone.co.uk/CJK/IDS.TXT) —
+    Public Domain / non-copyrighted dataset (see Unicode UTC L2/21-118R)
+  * `mozillazg/pinyin-data` (https://github.com/mozillazg/pinyin-data) — MIT License
+
+Copyright (c) 2016-2026 mozillazg
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED.
+
+===============================================================================
+7. ChisaKey Project-Curated Assets
+===============================================================================
+- Bundled Asset:
+  * `app/src/main/assets/kaomoji_dict.bin` (196 curated common community
+    kaomoji / ASCII-art entries and Chinese pinyin aliases maintained by ChisaKey)
+- License: MIT License (see LICENSE)
+
+===============================================================================
+8. On-Demand User-Selected Extension Packs & Third-Party Libraries
+===============================================================================
+- Optional Extension Dictionaries (downloaded only upon explicit user action in
+  Settings -> Lexicon & Backup, pinned to specific upstream commits/releases
+  with SHA-256 verification):
+  * `gaboolic/rime-frost` (https://github.com/gaboolic/rime-frost, GPL-3.0)
+  * `amzxyz/rime-wanxiang-data` (https://github.com/amzxyz/rime-wanxiang-data, CC-BY-4.0)
+  * `iDvel/rime-ice` (https://github.com/iDvel/rime-ice, GPL-3.0)
+  * `outloudvi/mw2fcitx` (Moegirlpedia dictionary releases, CC-BY-NC-SA-3.0 / upstream terms)
+  * `akass-org/mict` (https://github.com/akass-org/mict, upstream terms)
+  These extension packs are NOT bundled in the ChisaKey APK and remain governed
+  by their respective upstream licenses.
+
+- Open-Source Runtime Libraries:
+  * AndroidX / Jetpack Compose / Room / Lifecycle — Apache License 2.0
+  * Kotlin Standard Library & Kotlinx Coroutines — Apache License 2.0
+  * Square OkHttp (https://square.github.io/okhttp/) — Apache License 2.0

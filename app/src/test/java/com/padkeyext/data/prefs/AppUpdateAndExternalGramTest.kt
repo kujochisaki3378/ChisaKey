@@ -19,10 +19,40 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class AppUpdateAndExternalGramTest {
+
+    private fun generateTestEcKeyPair(): KeyPair {
+        val kpg = KeyPairGenerator.getInstance("EC")
+        kpg.initialize(ECGenParameterSpec("secp256r1"))
+        return kpg.generateKeyPair()
+    }
+
+    private fun spkiBase64(kp: KeyPair): String =
+        Base64.getEncoder().encodeToString(kp.public.encoded)
+
+    private fun signManifestJson(rawUnsignedJson: String, kp: KeyPair): String {
+        val scalars = AppUpdateChecker.parseFlatJsonScalars(rawUnsignedJson)
+        val payload = AppUpdateChecker.canonicalManifestPayload(scalars)
+        val sigBytes = Signature.getInstance("SHA256withECDSA").run {
+            initSign(kp.private)
+            update(payload)
+            sign()
+        }
+        val sigB64 = Base64.getEncoder().encodeToString(sigBytes)
+        val trimmed = rawUnsignedJson.trimEnd()
+        val closeIdx = trimmed.lastIndexOf('}')
+        val prefix = trimmed.substring(0, closeIdx).trimEnd()
+        val comma = if (prefix.endsWith("{")) "" else ","
+        return "$prefix$comma\n  \"sig_alg\": \"ES256\",\n  \"signature\": \"$sigB64\"\n}"
+    }
 
     @After
     fun tearDown() {
@@ -66,9 +96,163 @@ class AppUpdateAndExternalGramTest {
             parsed["release_url"]
         )
 
-        val info = AppUpdateChecker.parseStaticManifest(json, "1.8.1", "test")
+        val kp = generateTestEcKeyPair()
+        val signedJson = signManifestJson(json, kp)
+        val info = AppUpdateChecker.parseStaticManifest(signedJson, "1.8.1", "test", spkiBase64(kp))
         assertTrue(info.hasUpdate)
         assertEquals("1.8.2", info.latestVersion)
+    }
+
+    @Test
+    fun parseStaticManifestAcceptsValidEcdsaP256SignatureAndMetadata() {
+        val kp = generateTestEcKeyPair()
+        val validSha = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+        val unsigned = """
+            {
+              "version": "1.8.3",
+              "version_code": 24,
+              "tag": "v1.8.3",
+              "title": "ChisaKey v1.8.3",
+              "notes": "• 加固更新清单 ECDSA P-256 签名校验\n• 扩展词库固定快照 SHA-256 校验",
+              "apk_name": "ChisaKey-v1.8.3-release.apk",
+              "apk_url": "https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.3/ChisaKey-v1.8.3-release.apk",
+              "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.3",
+              "sha256": "$validSha"
+            }
+        """.trimIndent()
+        val signed = signManifestJson(unsigned, kp)
+        val info = AppUpdateChecker.parseStaticManifest(signed, "1.8.2", "国内镜像 (gh-proxy.org)", spkiBase64(kp))
+        assertTrue(info.hasUpdate)
+        assertEquals("1.8.3", info.latestVersion)
+        assertEquals(24, info.versionCode)
+        assertEquals(validSha, info.apkSha256)
+        assertTrue(info.releaseNotes.contains("ECDSA P-256"))
+    }
+
+    @Test
+    fun parseStaticManifestRejectsAnySingleByteTamperingInProtectedFields() {
+        val kp = generateTestEcKeyPair()
+        val pubB64 = spkiBase64(kp)
+        val validSha = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+        val unsigned = """
+            {
+              "version": "1.8.3",
+              "version_code": 24,
+              "tag": "v1.8.3",
+              "title": "ChisaKey v1.8.3",
+              "notes": "Security update notes A",
+              "apk_name": "ChisaKey-v1.8.3-release.apk",
+              "apk_url": "https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.3/ChisaKey-v1.8.3-release.apk",
+              "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.3",
+              "sha256": "$validSha"
+            }
+        """.trimIndent()
+        val signed = signManifestJson(unsigned, kp)
+
+        val tamperedCases = listOf(
+            "notes 1-byte tamper" to signed.replace("Security update notes A", "Security update notes B"),
+            "apk_url 1-byte tamper" to signed.replace("ChisaKey-v1.8.3-release.apk\"", "ChisaKey-v1.8.4-release.apk\""),
+            "version 1-byte tamper" to signed.replace("\"version\": \"1.8.3\"", "\"version\": \"1.8.4\""),
+            "sha256 1-byte tamper" to signed.replace(validSha, "b" + validSha.substring(1)),
+            "version_code tamper" to signed.replace("\"version_code\": 24", "\"version_code\": 25")
+        )
+        for ((label, payload) in tamperedCases) {
+            try {
+                AppUpdateChecker.parseStaticManifest(payload, "1.8.2", "mirror", pubB64)
+                fail("Expected tampered manifest to be rejected with SecurityException: $label")
+            } catch (_: SecurityException) {
+                // Expected
+            }
+        }
+    }
+
+    @Test
+    fun parseStaticManifestRejectsMissingSignatureWrongAlgorithmOrEmptyKey() {
+        val kp = generateTestEcKeyPair()
+        val pubB64 = spkiBase64(kp)
+        val unsigned = """
+            {
+              "version": "1.8.3",
+              "tag": "v1.8.3",
+              "apk_url": "https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.3/ChisaKey-v1.8.3-release.apk",
+              "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.3"
+            }
+        """.trimIndent()
+        val signed = signManifestJson(unsigned, kp)
+
+        val badCases = listOf(
+            "missing signature" to (unsigned to pubB64),
+            "wrong sig_alg" to (signed.replace("\"ES256\"", "\"RS256\"") to pubB64),
+            "empty public key" to (signed to ""),
+            "wrong public key" to (signed to spkiBase64(generateTestEcKeyPair()))
+        )
+        for ((label, pair) in badCases) {
+            try {
+                AppUpdateChecker.parseStaticManifest(pair.first, "1.8.2", "mirror", pair.second)
+                fail("Expected SecurityException for case: $label")
+            } catch (_: SecurityException) {
+                // Expected
+            }
+        }
+    }
+
+    @Test
+    fun parseStaticManifestRejectsInvalidVersionCodeAndSha256() {
+        val kp = generateTestEcKeyPair()
+        val pubB64 = spkiBase64(kp)
+        val badVersionCode = signManifestJson(
+            """
+            {
+              "version": "1.8.3",
+              "version_code": 0,
+              "apk_url": "https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.3/app.apk",
+              "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.3"
+            }
+            """.trimIndent(),
+            kp
+        )
+        val badSha = signManifestJson(
+            """
+            {
+              "version": "1.8.3",
+              "version_code": 24,
+              "sha256": "not-a-valid-sha256",
+              "apk_url": "https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.3/app.apk",
+              "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.3"
+            }
+            """.trimIndent(),
+            kp
+        )
+        for (payload in listOf(badVersionCode, badSha)) {
+            try {
+                AppUpdateChecker.parseStaticManifest(payload, "1.8.2", "mirror", pubB64)
+                fail("Expected IllegalArgumentException for invalid metadata")
+            } catch (_: IllegalArgumentException) {
+                // Expected
+            }
+        }
+    }
+
+    @Test
+    fun githubMirrorRouterRejectsPlaintextHttpAndMalformedPrefixes() {
+        val rejected = listOf(
+            "http://evil.com/",
+            "http://evil.com",
+            "HTTP://EVIL.COM/",
+            "ftp://evil.com/",
+            "javascript:alert(1)",
+            "https://user:pass@evil.com/",
+            "https://evil.com:8080/",
+            "https://evil.com/?q=1",
+            "https://localhost/",
+            "https://evil.com/path with space/"
+        )
+        for (raw in rejected) {
+            assertEquals("Expected mirror prefix '$raw' to be rejected", "", GithubMirrorRouter.normalizeMirrorPrefix(raw))
+        }
+        assertEquals("https://my-worker.example.com/", GithubMirrorRouter.normalizeMirrorPrefix("my-worker.example.com"))
+        assertEquals("https://my-worker.example.com/", GithubMirrorRouter.normalizeMirrorPrefix("https://my-worker.example.com"))
+        assertEquals("https://my-worker.example.com/proxy/", GithubMirrorRouter.normalizeMirrorPrefix("https://my-worker.example.com/proxy"))
     }
 
     @Test
@@ -142,9 +326,11 @@ class AppUpdateAndExternalGramTest {
             """.trimIndent()
         )
 
+        val kp = generateTestEcKeyPair()
+        val pubB64 = spkiBase64(kp)
         for ((label, payload) in evilCases) {
             try {
-                AppUpdateChecker.parseStaticManifest(payload, "1.8.1", "compromised-mirror")
+                AppUpdateChecker.parseStaticManifest(signManifestJson(payload, kp), "1.8.1", "compromised-mirror", pubB64)
                 fail("Expected untrusted manifest to be rejected for case: $label")
             } catch (_: IllegalArgumentException) {
                 // Expected
@@ -156,7 +342,10 @@ class AppUpdateAndExternalGramTest {
 
     @Test
     fun parseStaticManifestAcceptsTrustedMirrorAndCustomMirrorUrls() {
-        val trustedManifest = """
+        val kp = generateTestEcKeyPair()
+        val pubB64 = spkiBase64(kp)
+        val trustedManifest = signManifestJson(
+            """
             {
               "version": "1.8.2",
               "tag": "v1.8.2",
@@ -164,8 +353,10 @@ class AppUpdateAndExternalGramTest {
               "mirror_apk_url": "https://edgeone.gh-proxy.org/https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.2/ChisaKey-v1.8.2-release.apk",
               "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.2"
             }
-        """.trimIndent()
-        val info = AppUpdateChecker.parseStaticManifest(trustedManifest, "1.8.1", "国内镜像 (EdgeOne)")
+            """.trimIndent(),
+            kp
+        )
+        val info = AppUpdateChecker.parseStaticManifest(trustedManifest, "1.8.1", "国内镜像 (EdgeOne)", pubB64)
         assertTrue(info.hasUpdate)
         assertEquals(
             "https://edgeone.gh-proxy.org/https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.2/ChisaKey-v1.8.2-release.apk",
@@ -175,7 +366,8 @@ class AppUpdateAndExternalGramTest {
 
         // User-configured custom mirror prefix pointing to official repo is also accepted
         GithubMirrorRouter.setCustomMirrorPrefixForTest("my-worker.example.com")
-        val customManifest = """
+        val customManifest = signManifestJson(
+            """
             {
               "version": "1.8.2",
               "tag": "v1.8.2",
@@ -183,8 +375,10 @@ class AppUpdateAndExternalGramTest {
               "mirror_apk_url": "https://my-worker.example.com/https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.2/ChisaKey-v1.8.2-release.apk",
               "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.2"
             }
-        """.trimIndent()
-        val customInfo = AppUpdateChecker.parseStaticManifest(customManifest, "1.8.1", "自定义镜像源")
+            """.trimIndent(),
+            kp
+        )
+        val customInfo = AppUpdateChecker.parseStaticManifest(customManifest, "1.8.1", "自定义镜像源", pubB64)
         assertTrue(customInfo.mirrorApkDownloadUrl.startsWith("https://my-worker.example.com/"))
     }
 
@@ -481,5 +675,22 @@ class AppUpdateAndExternalGramTest {
             PinyinCollocationLm.clearExternalGram()
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun repoSignedLatestVersionManifestPassesJavaEcdsaVerification() {
+        val manifestFile = listOf(File("docs/latest_version.json"), File("../docs/latest_version.json"))
+            .firstOrNull { it.isFile }
+            ?: error("Could not locate docs/latest_version.json")
+        val body = manifestFile.readText(Charsets.UTF_8)
+        val info = AppUpdateChecker.parseStaticManifest(
+            body = body,
+            currentVersionName = "1.8.0",
+            sourceLabel = "repo-manifest"
+        )
+        assertTrue(info.latestVersion.isNotBlank())
+        assertTrue(info.apkSha256.length == 64)
+        assertNotNull(info.versionCode)
+        assertTrue(info.hasUpdate)
     }
 }

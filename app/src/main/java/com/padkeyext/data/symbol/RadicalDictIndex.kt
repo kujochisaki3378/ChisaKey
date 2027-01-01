@@ -36,8 +36,9 @@ data class CombinedRadicalQuery(
 )
 
 /**
- * Zero-GC `mmap` index (`CKRD v1`) with in-memory fallback over the Rime radical_pinyin dictionary
- * (~132K entries with tone-marked pinyin).
+ * Zero-GC `mmap` index (`CKRD v1`) with in-memory fallback over ChisaKey's clean-room
+ * radical-pinyin dictionary (`radical_pinyin.bin`, built from BabelStone IDS + mozillazg/pinyin-data
+ * + Wanxiang single-char weights, ~140K+ entries with tone-marked pinyin).
  * Supports exact / prefix / multi-token radical lookup (<5ms), numeric shorthand (`2mu`, `3shui`,
  * `sanmu`, `shuangmu`), fuzzy component spelling, and combined `u<部件>v<读音>` lookup.
  */

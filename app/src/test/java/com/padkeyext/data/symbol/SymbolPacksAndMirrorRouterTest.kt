@@ -15,6 +15,10 @@ import java.io.File
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.GZIPOutputStream
 
@@ -126,7 +130,10 @@ class SymbolPacksAndMirrorRouterTest {
 
     @Test
     fun appUpdateCheckerParsesStaticManifestWithProxyFreeMirrorUrls() {
-        val json = """
+        val kpg = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }
+        val kp = kpg.generateKeyPair()
+        val pubB64 = Base64.getEncoder().encodeToString(kp.public.encoded)
+        val unsigned = """
             {
               "version": "1.8.1",
               "tag": "v1.8.1",
@@ -137,15 +144,24 @@ class SymbolPacksAndMirrorRouterTest {
               "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.1"
             }
         """.trimIndent()
+        val payload = AppUpdateChecker.canonicalManifestPayload(AppUpdateChecker.parseFlatJsonScalars(unsigned))
+        val sigB64 = Base64.getEncoder().encodeToString(
+            Signature.getInstance("SHA256withECDSA").run {
+                initSign(kp.private)
+                update(payload)
+                sign()
+            }
+        )
+        val json = unsigned.dropLast(1) + ",\n  \"sig_alg\": \"ES256\",\n  \"signature\": \"$sigB64\"\n}"
 
-        val info = AppUpdateChecker.parseStaticManifest(json, "1.8.0", "国内 CDN (Gcore)")
+        val info = AppUpdateChecker.parseStaticManifest(json, "1.8.0", "国内 CDN (Gcore)", pubB64)
         assertTrue(info.hasUpdate)
         assertEquals("1.8.1", info.latestVersion)
         assertEquals("国内 CDN (Gcore)", info.sourceLabel)
         assertTrue(info.mirrorApkDownloadUrl.startsWith("https://gh-proxy.org/https://github.com/"))
         assertTrue(info.backupMirrorApkUrl.startsWith("https://edgeone.gh-proxy.org/https://github.com/"))
 
-        val sameVer = AppUpdateChecker.parseStaticManifest(json, "1.8.1", "国内 CDN (Gcore)")
+        val sameVer = AppUpdateChecker.parseStaticManifest(json, "1.8.1", "国内 CDN (Gcore)", pubB64)
         assertFalse(sameVer.hasUpdate)
     }
 

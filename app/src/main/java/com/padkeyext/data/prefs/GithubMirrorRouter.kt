@@ -2,6 +2,8 @@ package com.padkeyext.data.prefs
 
 import android.content.Context
 import java.io.File
+import java.net.URI
+import java.util.Locale
 
 /**
  * Unified proxy-free China mirror & CDN router for GitHub releases, raw repo files, and update metadata.
@@ -67,17 +69,36 @@ object GithubMirrorRouter {
         customMirrorPrefix = normalizeMirrorPrefix(rawPrefix)
     }
 
+    /**
+     * Normalizes a user-supplied custom mirror prefix and strictly enforces HTTPS-only transport.
+     * Any explicit non-HTTPS scheme (`http://`, `ftp://`, `javascript:`, etc.), embedded userinfo,
+     * non-standard port, whitespace, or invalid host is rejected (returns `""`).
+     */
     internal fun normalizeMirrorPrefix(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return ""
-        val withScheme = if (trimmed.startsWith("https://", ignoreCase = true) ||
-            trimmed.startsWith("http://", ignoreCase = true)
-        ) {
-            trimmed
-        } else {
-            "https://$trimmed"
+        if (trimmed.any { it.isWhitespace() || it.code < 0x20 }) return ""
+        val withScheme = when {
+            trimmed.startsWith("https://", ignoreCase = true) -> "https://" + trimmed.substring(8)
+            "://" in trimmed -> return ""
+            // Also reject scheme-like prefixes without `//` such as `javascript:...` or `http:...`
+            trimmed.substringBefore('/').contains(':') -> return ""
+            else -> "https://$trimmed"
         }
-        return if (withScheme.endsWith("/")) withScheme else "$withScheme/"
+        val uri = runCatching { URI(withScheme) }.getOrNull() ?: return ""
+        if (!uri.scheme.equals("https", ignoreCase = true)) return ""
+        if (uri.userInfo != null) return ""
+        if (uri.port != -1 && uri.port != 443) return ""
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return ""
+        if (host.isEmpty() || '.' !in host) return ""
+        if (uri.rawQuery != null || uri.rawFragment != null) return ""
+        val path = uri.rawPath.orEmpty()
+        val normalizedPath = when {
+            path.isEmpty() -> "/"
+            path.endsWith("/") -> path
+            else -> "$path/"
+        }
+        return "https://$host$normalizedPath"
     }
 
     private fun mirrorFile(context: Context): File =

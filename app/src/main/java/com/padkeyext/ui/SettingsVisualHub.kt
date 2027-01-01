@@ -87,6 +87,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsQuickSearchEntry> = listOf(
     // ── 首页 ──
     SettingsQuickSearchEntry("新手演练场 & 点哪改哪：直接点击键盘区域快速调整", "演练场 新手 点哪改哪 键盘区域 快速 调整 yanlianchang diandangai", "home"),
     SettingsQuickSearchEntry("问题排查与诊断日志（一键复制机型环境与最近崩溃日志）", "问题排查 诊断日志 崩溃 闪退 复制诊断 机型 环境 日志 wenanti zhenduan rizhi", "home"),
+    SettingsQuickSearchEntry("关于与开源许可（查看 MIT 及第三方词库 NOTICE 版权声明）", "关于 开源 许可 协议 版权 声明 notice license mit mozc opencc guanyu kaiyuan xuke banquan", "home"),
     // ── 拼音与候选 ──
     SettingsQuickSearchEntry("双拼方案（小鹤 / 自然码 / 微软 / 搜狗）、显示拼音/显示键位与模糊音总开关", "拼音 双拼 方案 小鹤 自然码 微软 搜狗 显示键位 显示拼音 编码 模糊音 shuangpin fangan jianwei xianshi mohuyin pinyin", "pinyin"),
     SettingsQuickSearchEntry("模糊音单对精细调整（z↔zh / c↔ch / s↔sh / an↔ang / en↔eng / in↔ing / n↔l / f↔h / r↔l）", "模糊音 单对 精细 调整 平舌 翘舌 前后鼻音 南方 mohuyin danhui jingxi", "pinyin", sectionKey = SettingsSectionKeys.PINYIN_FUZZY_PAIRS),
@@ -885,9 +886,7 @@ internal fun SettingsExtDictPacksCard() {
                                                     )
                                                 }
                                             }
-                                        ) {
-                                            Text(if (isBusy) "下载中..." else "下载")
-                                        }
+                                        ) { Text(if (isBusy) "下载中..." else "下载") }
                                     }
                                 }
                             }

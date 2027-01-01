@@ -18,6 +18,9 @@ keystore.properties
 *.jks
 *.keystore
 *.p12
+*.pem
+*.key
+manifest_signing_key*
 release/
 *.apk
 *.aab

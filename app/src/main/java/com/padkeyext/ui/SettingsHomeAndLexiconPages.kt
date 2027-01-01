@@ -21,10 +21,14 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -52,6 +56,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.padkeyext.R
 import com.padkeyext.data.db.AppDatabase
 import com.padkeyext.data.db.UserWordEntity
 import com.padkeyext.data.prefs.AppPrefs
@@ -295,6 +300,77 @@ internal fun SettingsHomeDashboard(
                 }) { Text("复制诊断与崩溃日志") }
             }
         }
+    }
+
+    // 7. About & Third-Party Open-Source Notices Card
+    SettingsAboutNoticesCard()
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SettingsAboutNoticesCard() {
+    val context = LocalContext.current
+    val versionName = remember(context) {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.8.2" }
+            .getOrDefault("1.8.2")
+    }
+    var showNoticesDialog by remember { mutableStateOf(false) }
+    val noticesText = remember(showNoticesDialog) {
+        if (!showNoticesDialog) "" else runCatching {
+            context.resources.openRawResource(R.raw.third_party_notices)
+                .bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
+        }.getOrElse { "无法读取开源许可声明文件：${it.message}" }
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("关于与开源许可", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "ChisaKey v$versionName · 源代码采用 MIT License 开源；离线词库与语言模型遵守各自上游开源协议（CC-BY-4.0 / BSD-3-Clause / IPAdic / Unicode-3.0 / Apache-2.0 / MIT）。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = { showNoticesDialog = true }) {
+                    Text("查看开源许可与版权声明")
+                }
+            }
+        }
+    }
+
+    if (showNoticesDialog) {
+        AlertDialog(
+            onDismissRequest = { showNoticesDialog = false },
+            title = { Text("第三方开源许可与版权声明") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = noticesText,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showNoticesDialog = false }) { Text("关闭") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("ChisaKeyNotices", noticesText))
+                    Toast.makeText(context, "开源许可声明已复制到剪贴板", Toast.LENGTH_SHORT).show()
+                }) { Text("复制全文") }
+            }
+        )
     }
 }
 

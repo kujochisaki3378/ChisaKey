@@ -7,8 +7,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -19,17 +17,6 @@ import java.nio.ByteOrder
 import java.text.Normalizer
 import java.util.Locale
 
-data class ExtDictPackSpec(
-    val id: String,
-    val title: String,
-    val category: String,
-    val description: String,
-    val sizeHint: String,
-    val rawUrls: List<String> = emptyList(),
-    val githubReleaseApiUrl: String? = null,
-    val releaseAssetName: String? = null
-)
-
 data class ExtDictPackStatus(
     val downloaded: Boolean,
     val enabled: Boolean,
@@ -37,8 +24,9 @@ data class ExtDictPackStatus(
 )
 
 /**
- * On-demand downloadable specialty dictionary pack manager (2026 active sources: Wanxiang, Rime-Frost,
- * Rime-Ice, Moegirlpedia) + native local `.dict.yaml` / `.txt` / Sogou `.scel` binary import!
+ * On-demand downloadable specialty dictionary pack manager (pinned upstream snapshots with
+ * mandatory SHA-256 verification and bounded streaming/parsing) + native local `.dict.yaml` /
+ * `.txt` / Sogou `.scel` binary import.
  *
  * Supports:
  * - 2/3-column Rime `.dict.yaml` (including tone-marked Wanxiang pinyin & `;aux` codes)
@@ -48,138 +36,13 @@ data class ExtDictPackStatus(
  */
 object ExtensionDictManager {
 
-    val catalog: List<ExtDictPackSpec> = listOf(
-        // ── 理工学科 ──
-        ExtDictPackSpec(
-            id = "frost_computer",
-            title = "白霜 · 计算机与编程词库",
-            category = "理工学科",
-            description = "来自 gaboolic/rime-frost 现役细胞库：AI、大模型、编程、算法与硬件术语",
-            sizeHint = "~420 KB",
-            rawUrls = listOf("https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/computer.dict.yaml")
-        ),
-        ExtDictPackSpec(
-            id = "frost_shulihua",
-            title = "白霜 · 数理化综合词库",
-            category = "理工学科",
-            description = "数学、物理、化学高频学科名词（白霜现代语料重校）",
-            sizeHint = "~350 KB",
-            rawUrls = listOf("https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/shulihua.dict.yaml")
-        ),
-        ExtDictPackSpec(
-            id = "wanxiang_huaxue",
-            title = "万象 · 化学与化工全库",
-            category = "理工学科",
-            description = "来自 amzxyz/rime-wanxiang-data 日更表：化合物、试剂与有机/无机化学",
-            sizeHint = "~1.4 MB",
-            rawUrls = listOf("https://raw.githubusercontent.com/amzxyz/rime-wanxiang-data/main/dicts/huaxue.dict.yaml")
-        ),
-        ExtDictPackSpec(
-            id = "frost_geography",
-            title = "白霜 · 地理与地质词库",
-            category = "理工学科",
-            description = "地貌、地质、气候与地理专业名词（白霜现役细胞库）",
-            sizeHint = "~260 KB",
-            rawUrls = listOf("https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/geography.dict.yaml")
-        ),
-        // ── 医学健康 ──
-        ExtDictPackSpec(
-            id = "wanxiang_medicine",
-            title = "万象 · 医学与药品专业全库",
-            category = "医学健康",
-            description = "万象日更医学表 + 药品表：临床病症、解剖、西药/中成药名称",
-            sizeHint = "~1.9 MB",
-            rawUrls = listOf(
-                "https://raw.githubusercontent.com/amzxyz/rime-wanxiang-data/main/dicts/yixue.dict.yaml",
-                "https://raw.githubusercontent.com/amzxyz/rime-wanxiang-data/main/dicts/yaopin.dict.yaml"
-            )
-        ),
-        ExtDictPackSpec(
-            id = "frost_medication",
-            title = "白霜 · 医药轻享细胞库",
-            category = "医学健康",
-            description = "白霜精校医药高频词（体积更轻、日常看病/查药够用）",
-            sizeHint = "~460 KB",
-            rawUrls = listOf("https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/medication.dict.yaml")
-        ),
-        // ── 动漫游戏 ──
-        ExtDictPackSpec(
-            id = "moegirl",
-            title = "萌娘百科（动漫 · 新番 · 声优 · 热梗）",
-            category = "动漫游戏",
-            description = "自动拉取 outloudvi/mw2fcitx 最新 Release，涵盖新番、角色与 ACGN 梗",
-            sizeHint = "~4.2 MB",
-            githubReleaseApiUrl = "https://api.github.com/repos/outloudvi/mw2fcitx/releases/latest",
-            releaseAssetName = "moegirl.dict.yaml"
-        ),
-        ExtDictPackSpec(
-            id = "frost_game",
-            title = "白霜 · 游戏综合 + 二游词库（原神 · 星铁）",
-            category = "动漫游戏",
-            description = "白霜现役游戏细胞库 + 原神 / 崩坏：星穹铁道专有名词",
-            sizeHint = "~1.1 MB",
-            rawUrls = listOf(
-                "https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/game.dict.yaml",
-                "https://raw.githubusercontent.com/akass-org/mict/master/genshin_impact.dict.yaml",
-                "https://raw.githubusercontent.com/akass-org/mict/master/honkai_star_rail.dict.yaml"
-            )
-        ),
-        // ── 热词百科 ──
-        ExtDictPackSpec(
-            id = "frost_exthot",
-            title = "白霜 · 现代网络热词与影视传媒",
-            category = "热词百科",
-            description = "白霜持续维护的社区流行语、新梗、影视综艺与媒体词汇",
-            sizeHint = "~850 KB",
-            rawUrls = listOf(
-                "https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/exthot.dict.yaml",
-                "https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/media.dict.yaml"
-            )
-        ),
-        ExtDictPackSpec(
-            id = "frost_life",
-            title = "白霜 · 美食 · 体育 · 音乐 · 历史文史",
-            category = "热词百科",
-            description = "涵盖日常美食、体育赛事、音乐、成语与文史精选细胞词库",
-            sizeHint = "~1.2 MB",
-            rawUrls = listOf(
-                "https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/food.dict.yaml",
-                "https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/sport.dict.yaml",
-                "https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/music.dict.yaml",
-                "https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts_cell/idiom.dict.yaml"
-            )
-        ),
-        ExtDictPackSpec(
-            id = "wanxiang_diming",
-            title = "万象 · 全国地名与古诗词词库",
-            category = "热词百科",
-            description = "万象日更全国省市县乡地名 + 生物物种 + 名人表",
-            sizeHint = "~6.2 MB",
-            rawUrls = listOf(
-                "https://raw.githubusercontent.com/amzxyz/rime-wanxiang-data/main/dicts/diming.dict.yaml",
-                "https://raw.githubusercontent.com/amzxyz/rime-wanxiang-data/main/dicts/mingren.dict.yaml"
-            )
-        ),
-        ExtDictPackSpec(
-            id = "frost_tencent",
-            title = "白霜 · 腾讯大模型语料大词库",
-            category = "热词百科",
-            description = "来自 gaboolic/rime-frost 的高质量现代互联网词频扩展大表",
-            sizeHint = "~12.5 MB",
-            rawUrls = listOf("https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts/tencent.dict.yaml")
-        ),
-        ExtDictPackSpec(
-            id = "rime_ext",
-            title = "雾凇 · 全学科长尾扩展大词库",
-            category = "热词百科",
-            description = "来自 iDvel/rime-ice 扩展表，覆盖物理、科技与长尾百科词",
-            sizeHint = "~11.9 MB",
-            rawUrls = listOf("https://raw.githubusercontent.com/iDvel/rime-ice/main/cn_dicts/ext.dict.yaml")
-        )
-    )
+    val catalog: List<ExtDictPackSpec> = ExtensionDictCatalog.packs
 
     private const val MAX_ACTIVE_WORDS = ExtensionDictCkedCodec.DEFAULT_MAX_ACTIVE_WORDS
-    private const val MAX_DOWNLOAD_TEXT_BYTES = 24 * 1024 * 1024
+    internal const val MAX_DOWNLOAD_TEXT_BYTES = ExtensionDictCatalog.MAX_DOWNLOAD_TEXT_BYTES
+    internal const val MAX_PARSED_LINES = ExtensionDictCatalog.MAX_PARSED_LINES
+    internal const val MAX_LINE_LENGTH = ExtensionDictCatalog.MAX_LINE_LENGTH
+    internal const val MAX_PARSED_ENTRIES = ExtensionDictCatalog.MAX_PARSED_ENTRIES
     private const val CACHE_DIR_NAME = "ext_dict_cache"
     private val reloadLock = Any()
 
@@ -406,26 +269,12 @@ object ExtensionDictManager {
                 if (cacheDir == null) {
                     cacheDir = File(context.applicationContext.noBackupFilesDir, CACHE_DIR_NAME).apply { mkdirs() }
                 }
-                val urls = ArrayList<String>(spec.rawUrls)
-                if (spec.githubReleaseApiUrl != null && spec.releaseAssetName != null) {
-                    val resolved = runCatching {
-                        resolveGithubReleaseAssetUrl(spec.githubReleaseApiUrl, spec.releaseAssetName)
-                    }.getOrNull()
-                    if (resolved != null) {
-                        urls.add(resolved)
-                    } else {
-                        // Direct `/releases/latest/download/<asset>` fallback (works via domestic mirrors even if api.github.com is blocked)
-                        val repoPath = spec.githubReleaseApiUrl
-                            .removePrefix("https://api.github.com/repos/")
-                            .removeSuffix("/releases/latest")
-                        urls.add("https://github.com/$repoPath/releases/latest/download/${spec.releaseAssetName}")
-                    }
-                }
-                if (urls.isEmpty()) error("未配置下载地址")
+                if (spec.sources.isEmpty()) error("未配置下载地址")
 
                 val parsedMap = LinkedHashMap<String, Pair<Int, String>>(4096) // "code\tword" -> (weight, abbr)
-                for (u in urls) {
-                    val rawText = downloadTextWithMirrors(u)
+                for (source in spec.sources) {
+                    val rawBytes = downloadVerifiedSource(source)
+                    val rawText = rawBytes.toString(Charsets.UTF_8)
                     parseRimeOrWordListIntoWithAbbr(rawText, parsedMap)
                 }
                 if (parsedMap.isEmpty()) error("下载成功但未解析到有效词条")
@@ -468,6 +317,9 @@ object ExtensionDictManager {
     suspend fun importLocalDictBytes(context: Context, bytes: ByteArray): Result<Int> =
         withContext(Dispatchers.IO) {
             runCatching {
+                if (bytes.size > MAX_DOWNLOAD_TEXT_BYTES) {
+                    throw IOException("本地词库体积超过 ${MAX_DOWNLOAD_TEXT_BYTES / (1024 * 1024)} MB 上限，已拒绝导入")
+                }
                 PinyinDictIndex.ensureLoaded(context)
                 if (isSogouScelBytes(bytes)) {
                     val parsed = LinkedHashMap<String, Pair<Int, String>>(2048)
@@ -653,11 +505,22 @@ object ExtensionDictManager {
     internal fun parseRimeOrWordListIntoWithAbbr(
         rawText: String,
         out: MutableMap<String, Pair<Int, String>>,
-        charPinyinLookup: (Char) -> String? = { ch -> PinyinDictIndex.lookupPinyinsForChar(ch).firstOrNull() }
+        charPinyinLookup: (Char) -> String? = { ch -> PinyinDictIndex.lookupPinyinsForChar(ch).firstOrNull() },
+        maxLines: Int = MAX_PARSED_LINES,
+        maxLineLength: Int = MAX_LINE_LENGTH,
+        maxEntries: Int = MAX_PARSED_ENTRIES
     ) {
         var inYamlHeader = false
         var sawYamlStart = false
+        var lineCount = 0
         for (rawLine in rawText.lineSequence()) {
+            lineCount++
+            if (lineCount > maxLines) {
+                throw IOException("词库行数超过 $maxLines 行上限，已中止解析")
+            }
+            if (rawLine.length > maxLineLength) {
+                throw IOException("词库第 $lineCount 行超过 $maxLineLength 字符上限，已中止解析")
+            }
             val line = rawLine.trim()
             if (line.isEmpty() || line.startsWith("#")) continue
             if (line == "---") {
@@ -714,7 +577,10 @@ object ExtensionDictManager {
             if (pinyinCode.length in 2..64) {
                 val key = "$pinyinCode\t$col0"
                 val prev = out[key]
-                if (prev == null || weight > prev.first) {
+                if (prev == null) {
+                    if (out.size >= maxEntries) continue
+                    out[key] = weight to abbrCode
+                } else if (weight > prev.first) {
                     out[key] = weight to abbrCode
                 }
             }
@@ -779,52 +645,56 @@ object ExtensionDictManager {
         return out
     }
 
-    private fun resolveGithubReleaseAssetUrl(apiUrl: String, assetName: String): String? {
-        val jsonStr = downloadText(apiUrl)
-        val obj = JSONObject(jsonStr)
-        val assets = obj.optJSONArray("assets") ?: return null
-        for (i in 0 until assets.length()) {
-            val item = assets.optJSONObject(i) ?: continue
-            if (item.optString("name").equals(assetName, ignoreCase = true)) {
-                return item.optString("browser_download_url").takeIf { it.isNotBlank() }
-            }
-        }
-        return null
-    }
-
     internal fun buildMirrorCandidates(urlStr: String): List<String> =
         com.padkeyext.data.prefs.GithubMirrorRouter.buildUrlCandidates(urlStr)
 
-    private fun downloadTextWithMirrors(urlStr: String): String {
-        val candidates = buildMirrorCandidates(urlStr)
+    internal fun downloadVerifiedSource(
+        source: ExtDictSource,
+        candidates: List<String> = buildMirrorCandidates(source.url),
+        fetcher: (String, Int) -> ByteArray = { url, maxBytes ->
+            downloadBytes(url, maxBytes = maxBytes, connectTimeoutMs = 7_500, readTimeoutMs = 22_000)
+        }
+    ): ByteArray {
         var lastErr: Throwable? = null
         for (cand in candidates) {
-            val res = runCatching { downloadText(cand, connectTimeoutMs = 7_500, readTimeoutMs = 22_000) }
+            val res = runCatching {
+                val bytes = fetcher(cand, source.maxBytes)
+                if (bytes.size > source.maxBytes) {
+                    throw IOException("扩展词库响应超过 ${source.maxBytes} 字节上限，已拒绝")
+                }
+                ExtensionDictCatalog.verifySha256(bytes, source.expectedSha256, requireHash = true)
+                bytes
+            }
             if (res.isSuccess) return res.getOrThrow()
             lastErr = res.exceptionOrNull()
         }
-        throw (lastErr ?: IllegalStateException("所有镜像源均下载失败"))
+        throw (lastErr ?: IOException("所有镜像源均下载或校验失败"))
     }
 
-    private fun downloadText(
+    private fun downloadBytes(
         urlStr: String,
+        maxBytes: Int = MAX_DOWNLOAD_TEXT_BYTES,
         connectTimeoutMs: Int = 8_000,
         readTimeoutMs: Int = 22_000
-    ): String {
+    ): ByteArray {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "ChisaKey-IME/1.7")
-            setRequestProperty("Accept", "application/vnd.github+json, text/plain, */*")
+            setRequestProperty("User-Agent", "ChisaKey-IME/1.8")
+            setRequestProperty("Accept", "text/plain, */*")
         }
         try {
             val code = conn.responseCode
             if (code !in 200..299) {
                 error("HTTP $code")
             }
-            return readTextBounded(conn.inputStream, MAX_DOWNLOAD_TEXT_BYTES)
+            val declaredLen = conn.contentLengthLong
+            if (declaredLen > maxBytes.toLong()) {
+                throw IOException("扩展词库 Content-Length ($declaredLen B) 超过 $maxBytes 字节上限，已拒绝下载")
+            }
+            return ExtensionDictCatalog.readBytesBounded(conn.inputStream, maxBytes)
         } finally {
             conn.disconnect()
         }
@@ -838,16 +708,5 @@ object ExtensionDictManager {
  * Aborts with a clear [IOException] as soon as the cap is exceeded instead of buffering
  * an unbounded / hostile HTTP response into memory.
  */
-internal fun readTextBounded(input: InputStream, maxBytes: Int): String {
-    val buffer = ByteArray(16 * 1024)
-    val out = ByteArrayOutputStream(32 * 1024)
-    var total = 0
-    while (true) {
-        val read = input.read(buffer)
-        if (read < 0) break
-        total += read
-        if (total > maxBytes) throw IOException("响应内容超过 ${maxBytes} 字节上限，已中止读取")
-        out.write(buffer, 0, read)
-    }
-    return out.toByteArray().toString(Charsets.UTF_8)
-}
+internal fun readTextBounded(input: InputStream, maxBytes: Int): String =
+    ExtensionDictCatalog.readBytesBounded(input, maxBytes).toString(Charsets.UTF_8)

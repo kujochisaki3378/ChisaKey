@@ -5,5 +5,9 @@
   "notes": "• 新增离线 OpenCC 繁简转换输出、键盘内快捷设置面板与可选输入框内联预览\n• 云拼音新增百度候选源，支持源切换、连通性检测与异常自动回退\n• u 模式拆字升级倒排检索、自动过滤豆腐块缺字，并在软键盘上方显示拼音注音\n• 性能优化：后台异步解码、软键盘防整盘重组、日语 CKJD v1 本地 mmap 缓存与并行冷启动\n• 修复 Gemini 光标闪烁、日语假名光标对齐、大写锁定/输网址空格/双拼分号、多行字符画 (#2)、剪贴板并发去重及平板侧边栏溢出等问题",
   "apk_name": "ChisaKey-v1.8.2-release.apk",
   "apk_url": "https://github.com/kujochisaki3378/ChisaKey/releases/download/v1.8.2/ChisaKey-v1.8.2-release.apk",
-  "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.2"
+  "release_url": "https://github.com/kujochisaki3378/ChisaKey/releases/tag/v1.8.2",
+  "version_code": 23,
+  "sha256": "33dbdbadcd3c11045c11354cfb4e0c12f91c644d47690ea3e47b5feb078ab81c",
+  "sig_alg": "ES256",
+  "signature": "MEQCIHjWbLt1ymHc8sV7llOvI6n6YzwY9RdnnH7A4n+BRrkJAiBlTcujWKeAbXD4aRwOblRJPn7h7kfnj9+lMvtTW8QzSg=="
 }
